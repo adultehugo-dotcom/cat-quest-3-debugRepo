@@ -6,14 +6,14 @@ import { createCanvas } from './palette';
 // ============================================================================
 // Système d'Attachement Anatomique Hiérarchique & Calibration des Équipements
 // - Calibré sur les coordonnées réelles du héros félin (`hero_base_idle.png`, 512×512).
-// - Arbre d'os hiérarchique (`pelvis -> spine -> chest -> { head, leftArm -> leftHand,
-//   rightArm -> rightHand, collar, trinket }, waist, leftLeg -> leftFoot, rightLeg -> rightFoot`).
-// - Registre centralisé pour les 27 équipements (+ lanterne) : os parent, pivot UV exact
-//   (ex. garde de l'épée dans la patte, anneau de la lanterne, couronne du casque),
+// - Arbre d'os hiérarchique (`pelvis -> spine -> chest -> { head, leftShoulder -> leftHand,
+//   rightShoulder -> rightHand, collar }, waist, leftHip -> leftFoot, rightHip -> rightFoot`).
+// - Registre centralisé des équipements (+ lanterne) : os parent, pivot UV exact
+//   (ex. garde de l'arme dans la patte, anneau de la lanterne, couronne du casque),
 //   dimensions cibles, orientation canonique et profil PBR réel (`roughness`, `metalness`,
 //   émissif HDR et lumière réelle éventuelle).
 // - Normalisation universelle sans génération d'image : recadrage des marges transparentes
-//   et alignement de pivot sur les PNG existants.
+//   et alignement de pivot sur les PNG existants ou canvas procéduraux d'armes.
 // ============================================================================
 
 export type HeroBoneId =
@@ -23,7 +23,6 @@ export type HeroBoneId =
   | 'neck'
   | 'head'
   | 'collar'
-  | 'trinket'
   | 'waist'
   | 'leftShoulder'
   | 'leftHand'
@@ -70,7 +69,6 @@ export const HERO_SKELETON_SPEC: Readonly<Record<HeroBoneId, BoneHierarchyNode>>
   neck: { id: 'neck', parent: 'chest', restX: -0.006, restY: 0.076, restZ: 0.004 },
   head: { id: 'head', parent: 'neck', restX: -0.008, restY: 0.298, restZ: 0.01 },
   collar: { id: 'collar', parent: 'chest', restX: -0.004, restY: 0.074, restZ: -0.012 },
-  trinket: { id: 'trinket', parent: 'chest', restX: 0.002, restY: 0.056, restZ: 0.008 },
   waist: { id: 'waist', parent: 'pelvis', restX: 0.148, restY: 0.048, restZ: 0.022 },
   leftShoulder: { id: 'leftShoulder', parent: 'chest', restX: -0.068, restY: 0.024, restZ: 0.004 },
   leftHand: { id: 'leftHand', parent: 'leftShoulder', restX: -0.053, restY: -0.02, restZ: 0.008 },
@@ -89,7 +87,6 @@ export const HERO_BONE_ORDER: readonly HeroBoneId[] = [
   'neck',
   'head',
   'collar',
-  'trinket',
   'waist',
   'leftShoulder',
   'leftHand',
@@ -145,7 +142,7 @@ export interface EquipmentCalibrationEntry {
   };
   /** Évide l'ombre sombre intérieure des casques ouverts afin que les yeux du chat restent visibles */
   readonly carveOpenFaceMask?: boolean;
-  /** Pour bottes/gants : signe miroir gauche/droite (1 = tel quel, -1 = symétrie horizontale) */
+  /** Signe miroir gauche/droite optionnel (1 = tel quel, -1 = symétrie horizontale) */
   readonly leftMirrorSign?: 1 | -1;
   readonly rightMirrorSign?: 1 | -1;
   /** Pour les casques/chapeaux : occlusion arrière + visibilité des oreilles félines */
@@ -165,7 +162,6 @@ export interface EquipmentCalibrationEntry {
 
 export const EQUIPMENT_NORMALIZED_FILL = 0.88;
 
-const MAT_LEATHER: EquipmentPbrProfile = { roughness: 0.82, metalness: 0.06 };
 const MAT_CLOTH: EquipmentPbrProfile = { roughness: 0.86, metalness: 0.04 };
 const MAT_WOOD: EquipmentPbrProfile = { roughness: 0.84, metalness: 0.05 };
 const MAT_IRON: EquipmentPbrProfile = { roughness: 0.30, metalness: 0.76 };
@@ -176,12 +172,6 @@ const MAT_ARCANE_CLOTH: EquipmentPbrProfile = {
   emissiveHex: 0x5cd4ff,
   emissiveIntensity: 0.42,
 };
-const MAT_ARCANE_GEAR: EquipmentPbrProfile = {
-  roughness: 0.38,
-  metalness: 0.34,
-  emissiveHex: 0x66e0ff,
-  emissiveIntensity: 0.52,
-};
 const MAT_DRAGON_PLATE: EquipmentPbrProfile = {
   roughness: 0.28,
   metalness: 0.74,
@@ -190,7 +180,7 @@ const MAT_DRAGON_PLATE: EquipmentPbrProfile = {
 };
 
 /**
- * Registre centralisé et extensible des 27 pièces d'équipement du héros.
+ * Registre centralisé et extensible des pièces d'équipement du héros.
  * Chaque pièce a sa calibration morphologique, son pivot mécanique et ses paramètres PBR.
  */
 export const EQUIPMENT_CALIBRATION_REGISTRY: Readonly<Record<string, EquipmentCalibrationEntry>> = {
@@ -295,7 +285,7 @@ export const EQUIPMENT_CALIBRATION_REGISTRY: Readonly<Record<string, EquipmentCa
     pivotV: 0.38,
     carveOpenFaceMask: true,
     helmetOcclusion: {
-      earVisibility: 0.14,
+      earVisibility: 0,
       backLayerAlpha: 0.82,
       backTintHex: 0x2c3442,
       backScaleX: 0.96,
@@ -318,7 +308,7 @@ export const EQUIPMENT_CALIBRATION_REGISTRY: Readonly<Record<string, EquipmentCa
     pivotU: 0.5,
     pivotV: 0.80,
     helmetOcclusion: {
-      earVisibility: 0.32,
+      earVisibility: 1.0,
       backLayerAlpha: 0.86,
       backTintHex: 0x1d264a,
       backScaleX: 1.02,
@@ -342,7 +332,7 @@ export const EQUIPMENT_CALIBRATION_REGISTRY: Readonly<Record<string, EquipmentCa
     pivotV: 0.44,
     carveOpenFaceMask: true,
     helmetOcclusion: {
-      earVisibility: 0.12,
+      earVisibility: 0,
       backLayerAlpha: 0.85,
       backTintHex: 0x3b1814,
       backScaleX: 0.98,
@@ -350,153 +340,6 @@ export const EQUIPMENT_CALIBRATION_REGISTRY: Readonly<Record<string, EquipmentCa
       backOffsetY: -0.01,
     },
     renderOrder: 8,
-    pbr: MAT_DRAGON_PLATE,
-  },
-
-  // --- BOTTES (Pieds gauche & droit — 1 botte isolée par pied, orteils vers l'extérieur) ---
-  boots_leather: {
-    itemId: 'boots_leather',
-    slot: 'boots',
-    bone: 'leftFoot',
-    targetW: 0.106,
-    targetH: 0.112,
-    offsetX: -0.004,
-    offsetY: -0.012,
-    offsetZ: 0.005,
-    baseRotZ: 0,
-    pivotU: 0.54,
-    pivotV: 0.62,
-    leftMirrorSign: 1,
-    rightMirrorSign: -1,
-    renderOrder: 2,
-    pbr: MAT_LEATHER,
-  },
-  boots_iron: {
-    itemId: 'boots_iron',
-    slot: 'boots',
-    bone: 'leftFoot',
-    targetW: 0.108,
-    targetH: 0.116,
-    offsetX: -0.004,
-    offsetY: -0.012,
-    offsetZ: 0.005,
-    baseRotZ: 0,
-    pivotU: 0.56,
-    pivotV: 0.62,
-    cropRegion: { u0: 0.20, v0: 0.15, u1: 1.0, v1: 1.0 },
-    leftMirrorSign: 1,
-    rightMirrorSign: -1,
-    renderOrder: 2,
-    pbr: MAT_IRON,
-  },
-  boots_arcane: {
-    itemId: 'boots_arcane',
-    slot: 'boots',
-    bone: 'leftFoot',
-    targetW: 0.112,
-    targetH: 0.102,
-    offsetX: -0.004,
-    offsetY: -0.010,
-    offsetZ: 0.005,
-    baseRotZ: 0,
-    pivotU: 0.54,
-    pivotV: 0.60,
-    leftMirrorSign: 1,
-    rightMirrorSign: -1,
-    renderOrder: 2,
-    pbr: MAT_ARCANE_GEAR,
-  },
-  boots_dragon: {
-    itemId: 'boots_dragon',
-    slot: 'boots',
-    bone: 'leftFoot',
-    targetW: 0.110,
-    targetH: 0.118,
-    offsetX: -0.004,
-    offsetY: -0.012,
-    offsetZ: 0.005,
-    baseRotZ: 0,
-    pivotU: 0.56,
-    pivotV: 0.62,
-    cropRegion: { u0: 0.20, v0: 0.15, u1: 1.0, v1: 1.0 },
-    leftMirrorSign: 1,
-    rightMirrorSign: -1,
-    renderOrder: 2,
-    pbr: MAT_DRAGON_PLATE,
-  },
-
-  // --- GANTS (Mains gauche & droite — 1 gant isolé par patte, orienté dans l'axe du bras) ---
-  gloves_leather: {
-    itemId: 'gloves_leather',
-    slot: 'gloves',
-    bone: 'rightHand',
-    targetW: 0.088,
-    targetH: 0.084,
-    offsetX: -0.004,
-    offsetY: -0.004,
-    offsetZ: 0.006,
-    baseRotZ: -0.26,
-    pivotU: 0.5,
-    pivotV: 0.5,
-    flipContentX: true,
-    cropRegion: { u0: 0.0, v0: 0.06, u1: 0.64, v1: 0.72 },
-    leftMirrorSign: -1,
-    rightMirrorSign: 1,
-    renderOrder: 6,
-    pbr: MAT_LEATHER,
-  },
-  gloves_iron: {
-    itemId: 'gloves_iron',
-    slot: 'gloves',
-    bone: 'rightHand',
-    targetW: 0.090,
-    targetH: 0.088,
-    offsetX: -0.004,
-    offsetY: -0.004,
-    offsetZ: 0.006,
-    baseRotZ: -0.32,
-    pivotU: 0.52,
-    pivotV: 0.5,
-    cropRegion: { u0: 0.16, v0: 0.18, u1: 1.0, v1: 1.0 },
-    leftMirrorSign: -1,
-    rightMirrorSign: 1,
-    renderOrder: 6,
-    pbr: MAT_IRON,
-  },
-  gloves_arcane: {
-    itemId: 'gloves_arcane',
-    slot: 'gloves',
-    bone: 'rightHand',
-    targetW: 0.090,
-    targetH: 0.088,
-    offsetX: -0.004,
-    offsetY: -0.004,
-    offsetZ: 0.006,
-    baseRotZ: -0.32,
-    pivotU: 0.52,
-    pivotV: 0.5,
-    cropRegion: { u0: 0.16, v0: 0.18, u1: 1.0, v1: 1.0 },
-    leftMirrorSign: -1,
-    rightMirrorSign: 1,
-    renderOrder: 6,
-    pbr: MAT_ARCANE_GEAR,
-  },
-  gloves_dragon: {
-    itemId: 'gloves_dragon',
-    slot: 'gloves',
-    bone: 'rightHand',
-    targetW: 0.092,
-    targetH: 0.090,
-    offsetX: -0.004,
-    offsetY: -0.004,
-    offsetZ: 0.006,
-    baseRotZ: -0.32,
-    pivotU: 0.52,
-    pivotV: 0.5,
-    cropRegion: { u0: 0.16, v0: 0.18, u1: 1.0, v1: 1.0 },
-    leftMirrorSign: -1,
-    rightMirrorSign: 1,
-    renderOrder: 6,
     pbr: MAT_DRAGON_PLATE,
   },
 
@@ -607,27 +450,163 @@ export const EQUIPMENT_CALIBRATION_REGISTRY: Readonly<Record<string, EquipmentCa
       realLight: { colorHex: 0xff6828, intensity: 2.1, distance: 7.0 },
     },
   },
-
-  // --- BIJOU / ACCESSOIRE (Poitrine — attaché à `trinket`) ---
-  trinket_yarn: {
-    itemId: 'trinket_yarn',
-    slot: 'trinket',
-    bone: 'trinket',
-    targetW: 0.068,
-    targetH: 0.064,
-    offsetX: 0,
-    offsetY: 0,
-    offsetZ: 0.008,
-    baseRotZ: 0,
-    pivotU: 0.5,
-    pivotV: 0.22,
-    renderOrder: 5,
+  axe_iron: {
+    itemId: 'axe_iron',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.295,
+    targetH: 0.295,
+    offsetX: 0.015,
+    offsetY: 0.004,
+    offsetZ: 0.014,
+    baseRotZ: -0.22,
+    pivotU: 0.26,
+    pivotV: 0.76,
+    renderOrder: 10,
+    pbr: MAT_IRON,
+  },
+  hammer_frost: {
+    itemId: 'hammer_frost',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.305,
+    targetH: 0.302,
+    offsetX: 0.016,
+    offsetY: 0.004,
+    offsetZ: 0.014,
+    baseRotZ: -0.24,
+    pivotU: 0.26,
+    pivotV: 0.76,
+    renderOrder: 10,
     pbr: {
-      roughness: 0.58,
-      metalness: 0.14,
-      emissiveHex: 0xffe070,
-      emissiveIntensity: 0.30,
-      realLight: { colorHex: 0xffdd78, intensity: 1.0, distance: 3.8 },
+      roughness: 0.32,
+      metalness: 0.48,
+      emissiveHex: 0x68e3ff,
+      emissiveIntensity: 0.45,
+      realLight: { colorHex: 0x68e3ff, intensity: 1.8, distance: 6.2 },
+    },
+  },
+  claws_lynx: {
+    itemId: 'claws_lynx',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.215,
+    targetH: 0.215,
+    offsetX: 0.012,
+    offsetY: 0.0,
+    offsetZ: 0.014,
+    baseRotZ: -0.18,
+    pivotU: 0.28,
+    pivotV: 0.74,
+    renderOrder: 10,
+    pbr: MAT_STEEL,
+  },
+  dagger_viper: {
+    itemId: 'dagger_viper',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.225,
+    targetH: 0.225,
+    offsetX: 0.012,
+    offsetY: 0.0,
+    offsetZ: 0.014,
+    baseRotZ: -0.18,
+    pivotU: 0.28,
+    pivotV: 0.74,
+    renderOrder: 10,
+    pbr: {
+      roughness: 0.38,
+      metalness: 0.34,
+      emissiveHex: 0x6be854,
+      emissiveIntensity: 0.42,
+      realLight: { colorHex: 0x6be854, intensity: 1.5, distance: 5.5 },
+    },
+  },
+  spear_fishbone: {
+    itemId: 'spear_fishbone',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.315,
+    targetH: 0.315,
+    offsetX: 0.018,
+    offsetY: 0.005,
+    offsetZ: 0.014,
+    baseRotZ: -0.25,
+    pivotU: 0.30,
+    pivotV: 0.70,
+    renderOrder: 10,
+    pbr: { roughness: 0.62, metalness: 0.16 },
+  },
+  halberd_royal: {
+    itemId: 'halberd_royal',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.325,
+    targetH: 0.325,
+    offsetX: 0.018,
+    offsetY: 0.006,
+    offsetZ: 0.014,
+    baseRotZ: -0.25,
+    pivotU: 0.30,
+    pivotV: 0.70,
+    renderOrder: 10,
+    pbr: MAT_STEEL,
+  },
+  staff_ember: {
+    itemId: 'staff_ember',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.310,
+    targetH: 0.310,
+    offsetX: 0.018,
+    offsetY: 0.006,
+    offsetZ: 0.014,
+    baseRotZ: -0.26,
+    pivotU: 0.30,
+    pivotV: 0.70,
+    renderOrder: 10,
+    pbr: {
+      roughness: 0.34,
+      metalness: 0.42,
+      emissiveHex: 0xff6e24,
+      emissiveIntensity: 0.50,
+      realLight: { colorHex: 0xff6e24, intensity: 2.0, distance: 6.5 },
+    },
+  },
+  bow_hunter: {
+    itemId: 'bow_hunter',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.255,
+    targetH: 0.275,
+    offsetX: 0.016,
+    offsetY: 0.002,
+    offsetZ: 0.014,
+    baseRotZ: -0.10,
+    pivotU: 0.48,
+    pivotV: 0.52,
+    renderOrder: 10,
+    pbr: MAT_WOOD,
+  },
+  crossbow_storm: {
+    itemId: 'crossbow_storm',
+    slot: 'weapon',
+    bone: 'rightHand',
+    targetW: 0.265,
+    targetH: 0.265,
+    offsetX: 0.016,
+    offsetY: 0.002,
+    offsetZ: 0.014,
+    baseRotZ: -0.10,
+    pivotU: 0.45,
+    pivotV: 0.55,
+    renderOrder: 10,
+    pbr: {
+      roughness: 0.30,
+      metalness: 0.68,
+      emissiveHex: 0x66d9ff,
+      emissiveIntensity: 0.44,
+      realLight: { colorHex: 0x66d9ff, intensity: 1.7, distance: 6.0 },
     },
   },
 
@@ -729,36 +708,6 @@ export function getEquipmentCalibration(itemId: string): EquipmentCalibrationEnt
       renderOrder: 8,
       pbr: MAT_IRON,
     },
-    boots: {
-      bone: 'leftFoot',
-      targetW: 0.092,
-      targetH: 0.092,
-      offsetX: 0,
-      offsetY: -0.005,
-      offsetZ: 0.005,
-      baseRotZ: 0,
-      pivotU: 0.52,
-      pivotV: 0.68,
-      leftMirrorSign: 1,
-      rightMirrorSign: -1,
-      renderOrder: 2,
-      pbr: MAT_LEATHER,
-    },
-    gloves: {
-      bone: 'rightHand',
-      targetW: 0.084,
-      targetH: 0.082,
-      offsetX: 0,
-      offsetY: 0,
-      offsetZ: 0.006,
-      baseRotZ: 0,
-      pivotU: 0.5,
-      pivotV: 0.5,
-      leftMirrorSign: -1,
-      rightMirrorSign: 1,
-      renderOrder: 6,
-      pbr: MAT_LEATHER,
-    },
     shield: {
       bone: 'leftHand',
       targetW: 0.168,
@@ -784,19 +733,6 @@ export function getEquipmentCalibration(itemId: string): EquipmentCalibrationEnt
       pivotV: 0.76,
       renderOrder: 10,
       pbr: MAT_STEEL,
-    },
-    trinket: {
-      bone: 'trinket',
-      targetW: 0.068,
-      targetH: 0.064,
-      offsetX: 0,
-      offsetY: 0,
-      offsetZ: 0.008,
-      baseRotZ: 0,
-      pivotU: 0.5,
-      pivotV: 0.25,
-      renderOrder: 5,
-      pbr: MAT_CLOTH,
     },
     cape: {
       bone: 'collar',
@@ -881,8 +817,9 @@ export function measureEquipmentBounds(
     contentH: 216,
   };
   if (!img || typeof document === 'undefined') return fallback;
-  const w = img instanceof HTMLImageElement ? img.naturalWidth || img.width : img.width;
-  const h = img instanceof HTMLImageElement ? img.naturalHeight || img.height : img.height;
+  const isImgEl = typeof HTMLImageElement !== 'undefined' && img instanceof HTMLImageElement;
+  const w = isImgEl ? img.naturalWidth || img.width : img.width;
+  const h = isImgEl ? img.naturalHeight || img.height : img.height;
   if (w <= 0 || h <= 0) return fallback;
 
   try {
@@ -948,17 +885,17 @@ export interface NormalizedEquipmentFit {
 }
 
 const normalizedEquipCanvasCache = new WeakMap<
-  HTMLImageElement,
+  HTMLImageElement | HTMLCanvasElement,
   Map<string, { canvas: HTMLCanvasElement; bounds: EquipmentContentBounds }>
 >();
 
 /**
- * Recadre proprement tout accessoire PNG existant (casque, bottes, gants, arme, bouclier,
- * bijou) autour de ses pixels opaques réels, applique la normalisation d'orientation
- * canonique (`flipContentX`), sans aucune génération d'image.
+ * Recadre proprement tout accessoire PNG ou canvas procédural (casque, arme, bouclier)
+ * autour de ses pixels opaques réels, applique la normalisation d'orientation
+ * canonique (`flipContentX`), sans aucune génération d'image IA.
  */
 export function createNormalizedEquipmentCanvas(
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   calibration: EquipmentCalibrationEntry,
 ): { canvas: HTMLCanvasElement; bounds: EquipmentContentBounds } {
   const cropKey = calibration.cropRegion
@@ -1140,8 +1077,24 @@ export function resolveWeaponAttackStyle(weaponId?: string): HeroWeaponAttackSty
       return 'arcane_sweep';
     case 'blade_dragon':
       return 'dragon_cleave';
-    default:
+    case 'sword_wood':
       return 'wood_slash';
+    default: {
+      const def = weaponId ? getEquipmentDefinition(weaponId) : undefined;
+      switch (def?.weaponFamily) {
+        case 'axe_hammer':
+          return 'dragon_cleave';
+        case 'spear':
+        case 'bow_crossbow':
+          return 'steel_thrust';
+        case 'staff':
+          return 'arcane_sweep';
+        case 'dagger_claws':
+        case 'sword':
+        default:
+          return 'wood_slash';
+      }
+    }
   }
 }
 
@@ -1255,7 +1208,6 @@ export function solveHeroBoneTransformsInto(
     out.rightShoulder.rotZ = breath * 0.026;
     out.rightHand.rotZ = breath * 0.02;
     out.leftShoulder.rotZ = -breath * 0.022;
-    out.trinket.rotZ = -breath * 0.035;
   } else if (state === 'walk') {
     // Foulée synchronisée à la vitesse réelle de déplacement (plus posée et fluide)
     const walkPhase = options?.stridePhase ?? phase;
@@ -1285,7 +1237,6 @@ export function solveHeroBoneTransformsInto(
     out.leftShoulder.x -= stride * 0.011;
     out.leftShoulder.rotZ = 0.03 * spd + stride * 0.10;
     out.waist.rotZ = stride * 0.09;
-    out.trinket.rotZ = -stride * 0.10;
   } else if (state === 'jump') {
     const arc = Math.sin(prog * Math.PI);
     out.pelvis.y += 0.025 + arc * 0.045;
@@ -1550,4 +1501,132 @@ export function solveHeroBoneTransformsInto(
   }
 
   return out;
+}
+
+export type HeroHeadMaskMode = 'none' | 'open_helmet' | 'closed_helmet';
+
+export interface HeroEquipmentMaskState {
+  torsoMasked: boolean;
+  torsoCenterU: number;
+  torsoCenterV: number;
+  torsoHalfW: number;
+  torsoHalfH: number;
+  torsoRotZ: number;
+  headMaskMode: HeroHeadMaskMode;
+  headMaskEnabled: boolean;
+  earVisibility: number;
+  headCenterU: number;
+  headCenterV: number;
+  headHalfW: number;
+  headHalfH: number;
+  headRotZ: number;
+  headBoneV: number;
+}
+
+function resolveBoneWorld2D(
+  pose: HeroSkeletonPose | undefined,
+  chain: readonly HeroBoneId[],
+): { x: number; y: number; rotZ: number } {
+  let wx = 0;
+  let wy = 0;
+  let wRot = 0;
+  let wScaleX = 1;
+  let wScaleY = 1;
+  for (let i = 0; i < chain.length; i++) {
+    const id = chain[i];
+    const b = pose ? pose[id] : undefined;
+    const spec = HERO_SKELETON_SPEC[id];
+    const lx = b ? b.x : spec.restX;
+    const ly = b ? b.y : spec.restY;
+    const lRot = b ? b.rotZ : 0;
+    const lsx = b ? b.scaleX : 1;
+    const lsy = b ? b.scaleY : 1;
+    const c = Math.cos(wRot);
+    const s = Math.sin(wRot);
+    const sx = lx * wScaleX;
+    const sy = ly * wScaleY;
+    wx += sx * c - sy * s;
+    wy += sx * s + sy * c;
+    wRot += lRot;
+    wScaleX *= lsx;
+    wScaleY *= lsy;
+  }
+  return { x: wx, y: wy, rotZ: wRot };
+}
+
+const CHEST_BONE_CHAIN: readonly HeroBoneId[] = ['pelvis', 'spine', 'chest'];
+const HEAD_BONE_CHAIN: readonly HeroBoneId[] = ['pelvis', 'spine', 'chest', 'neck', 'head'];
+
+/**
+ * Calcule l'état déterministe du masquage anatomique (torse sous plastron,
+ * haut du crâne + oreilles sous heaume fermé, oreilles préservées sous casque ouvert).
+ * Coordonnées exprimées en espace UV normalisé de cellule [0..1, 0..1] (u gauche->droite, v bas->haut).
+ */
+export function computeHeroEquipmentMaskState(
+  options: {
+    equipped: Partial<Record<EquipSlot, string>>;
+    heroState?: HeroAnimState;
+    bonePose?: HeroSkeletonPose;
+    showSocketEquip?: boolean;
+  },
+  out?: HeroEquipmentMaskState,
+): HeroEquipmentMaskState {
+  const target: HeroEquipmentMaskState = out ?? {
+    torsoMasked: false,
+    torsoCenterU: 0.463,
+    torsoCenterV: 0.283,
+    torsoHalfW: 0.068,
+    torsoHalfH: 0.072,
+    torsoRotZ: 0,
+    headMaskMode: 'none',
+    headMaskEnabled: false,
+    earVisibility: 1.0,
+    headCenterU: 0.449,
+    headCenterV: 0.745,
+    headHalfW: 0.178,
+    headHalfH: 0.158,
+    headRotZ: 0,
+    headBoneV: 0.657,
+  };
+
+  const socketsActive = options.showSocketEquip ?? true;
+  const poseUsable = socketsActive;
+
+  const chestW = resolveBoneWorld2D(options.bonePose, CHEST_BONE_CHAIN);
+  const headW = resolveBoneWorld2D(options.bonePose, HEAD_BONE_CHAIN);
+
+  const hasArmor = Boolean(options.equipped.armor && getEquipmentCalibration(options.equipped.armor));
+  target.torsoMasked = poseUsable && hasArmor;
+  target.torsoCenterU = 0.5 + chestW.x;
+  target.torsoCenterV = chestW.y;
+  target.torsoHalfW = 0.068;
+  target.torsoHalfH = 0.072;
+  target.torsoRotZ = chestW.rotZ;
+
+  const helmetId = options.equipped.helmet ?? '';
+  const helmCal = helmetId ? getEquipmentCalibration(helmetId) : null;
+  if (!helmetId || !helmCal) {
+    target.headMaskMode = 'none';
+    target.headMaskEnabled = false;
+    target.earVisibility = 1.0;
+  } else {
+    const earVis = helmCal.helmetOcclusion?.earVisibility ?? 1.0;
+    const isClosed = Boolean(helmCal.carveOpenFaceMask && earVis < 0.5);
+    target.headMaskMode = isClosed ? 'closed_helmet' : 'open_helmet';
+    target.earVisibility = isClosed ? 0 : earVis;
+    target.headMaskEnabled = poseUsable && isClosed;
+  }
+
+  // Centre de l'ellipse de masquage décalé vers le haut du crâne + oreilles le long de l'axe de tête
+  const headCapLocalY = 0.088;
+  const hc = Math.cos(headW.rotZ);
+  const hs = Math.sin(headW.rotZ);
+  target.headCenterU = 0.5 + headW.x - headCapLocalY * hs;
+  target.headCenterV = headW.y + headCapLocalY * hc;
+  target.headHalfW = 0.178;
+  target.headHalfH = 0.158;
+  target.headRotZ = headW.rotZ;
+  target.headBoneV = headW.y;
+
+  return target;
 }

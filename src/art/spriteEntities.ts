@@ -910,24 +910,34 @@ export function drawEnemyCanvas(
 
   switch (typeId) {
     case 'slime_yarn':
+    case 'swamp_toad':
       drawSlimeYarn(ctx);
       break;
     case 'mouse_goblin':
+    case 'corsair_crab':
+    case 'mimic':
       drawMouseGoblin(ctx);
       break;
     case 'thorn_wolf':
+    case 'dune_viper':
       drawThornWolf(ctx);
       break;
     case 'fishbone_skeleton':
+    case 'obsidian_spider':
       drawFishboneSkeleton(ctx);
       break;
     case 'frost_golem':
+    case 'lava_knight':
       drawFrostGolem(ctx);
       break;
     case 'boss_rat_king':
+    case 'boss_corsair_captain':
+    case 'boss_swamp_hydra':
       drawBossRatKing(ctx);
       break;
     case 'boss_dragon_claw':
+    case 'boss_sand_sphinx':
+    case 'boss_frost_colossus':
       drawBossDragonClaw(ctx, phase);
       break;
   }

@@ -7,27 +7,32 @@
 
 export const SAVE_STORAGE_KEY = 'felingard_cat_quest_save_v1';
 export const AUDIO_PREFS_STORAGE_KEY = 'felingard_audio_prefs_v1';
+export const GAME_OPTIONS_STORAGE_KEY = 'felingard_game_options_v1';
 export const MYSTERY_CHEST_COST = 120;
-export const MAX_PLAYER_LEVEL = 10;
+export const MAX_PLAYER_LEVEL = 20;
 export const MAX_SPELL_LEVEL = 5;
+export const MAX_FORGE_UPGRADE_LEVEL = 3 as const;
+
+export type ForgeUpgradeLevel = 0 | 1 | 2 | 3;
+
+export const FORGE_UPGRADE_MULTIPLIERS: Readonly<Record<ForgeUpgradeLevel, number>> = {
+  0: 1.0,
+  1: 1.15,
+  2: 1.32,
+  3: 1.55,
+};
 
 export const ALL_EQUIP_SLOTS: readonly EquipSlot[] = [
   'weapon',
   'shield',
   'helmet',
   'armor',
-  'boots',
-  'gloves',
   'cape',
-  'trinket',
 ];
 
 export const OPTIONAL_EQUIP_SLOTS: readonly EquipSlot[] = [
   'shield',
-  'boots',
-  'gloves',
   'cape',
-  'trinket',
 ];
 
 export const STARTING_EQUIPMENT: Record<EquipSlot, string> = {
@@ -35,19 +40,31 @@ export const STARTING_EQUIPMENT: Record<EquipSlot, string> = {
   shield: '',
   helmet: 'helm_bandana',
   armor: 'armor_tunic',
-  boots: '',
-  gloves: '',
   cape: '',
-  trinket: '',
 };
 
 // --- Types de base (Section 3 du cahier des charges) ---
 
 export type Vec2 = { x: number; z: number };
 
-export type ZoneId = 'overworld' | 'dungeon_ghost_cave' | 'dungeon_dragon_lair';
+export type ZoneId =
+  | 'overworld'
+  | 'dungeon_ghost_cave'
+  | 'dungeon_corsair_cove'
+  | 'dungeon_sunken_sanctum'
+  | 'dungeon_sphinx_tomb'
+  | 'dungeon_frost_forge'
+  | 'dungeon_dragon_lair';
 
-export type IslandId = 'felingard' | 'tropical' | 'mountain' | 'mystic' | 'wild' | 'archipelago';
+export type IslandId =
+  | 'felingard'
+  | 'tropical'
+  | 'mountain'
+  | 'mystic'
+  | 'wild'
+  | 'archipelago'
+  | 'desert'
+  | 'volcanic';
 
 export type BiomeId =
   | 'plains'
@@ -57,7 +74,11 @@ export type BiomeId =
   | 'tropical'
   | 'mountain'
   | 'mystic'
-  | 'wild';
+  | 'wild'
+  | 'desert'
+  | 'volcanic';
+
+export type HeroFacingDirection8 = 'S' | 'SE' | 'E' | 'NE' | 'N' | 'NW' | 'W' | 'SW';
 
 export type SpellId =
   | 'flamepurr'
@@ -72,13 +93,27 @@ export type EquipSlot =
   | 'shield'
   | 'helmet'
   | 'armor'
-  | 'boots'
-  | 'gloves'
-  | 'cape'
-  | 'trinket';
+  | 'cape';
 export type Rarity = 'common' | 'rare' | 'epic';
 
 export type TelegraphShape = 'circle' | 'cone' | 'line' | 'ring';
+export type TelegraphElement = 'physical' | 'frost' | 'fire' | 'poison' | 'spectral';
+export type EnemySkillBehavior =
+  | 'standard'
+  | 'slime_splatter'
+  | 'goblin_dagger_throw'
+  | 'thorn_burst'
+  | 'boomerang_bone'
+  | 'ice_spikes_wave'
+  | 'cheese_wheel'
+  | 'toxic_miasma'
+  | 'homing_orb'
+  | 'spectral_scythe'
+  | 'abyssal_fissure'
+  | 'flame_jet_sweep'
+  | 'meteor_rain'
+  | 'thermal_shockwave'
+  | 'inferno_cross';
 
 export type ShipSlot =
   | 'coque'
@@ -230,11 +265,20 @@ export interface TelegraphZone {
   resolved: boolean;
   patternId?: string;
   ownerTypeId?: EnemyTypeId;
+  statusProc?: WeaponStatusProc;
+  perfectDodged?: boolean;
+  delaySec?: number;
+  element?: TelegraphElement;
+  skillBehavior?: EnemySkillBehavior;
+  sweepProgress?: number;
+  sweepStartAngle?: number;
+  sweepEndAngle?: number;
 }
 
 export interface OwnedEquipment {
   id: string;
   level: number; // commence à 1, +1 à chaque doublon obtenu
+  upgradeLevel: ForgeUpgradeLevel; // amélioration Forge de Kit-Chat (0 à +3)
 }
 
 export interface PlayerStats {
@@ -289,6 +333,12 @@ export interface PlayerState {
   elevationY?: number;
   /** Vrai lorsque le personnage se tient sur le pont du voilier */
   onShipDeck?: boolean;
+  /** Effets de statut actifs (Phase 3) */
+  activeStatuses?: ActiveStatusEffect[];
+  /** Durée restante du bonus d'attaque +35 % après une esquive parfaite */
+  perfectDodgeBuffTimer?: number;
+  /** Direction 8-angles du héros 2D multi-angles (S, SE, E, NE, N, NW, W, SW) */
+  dir8?: HeroFacingDirection8;
 }
 
 export type EnemyTypeId =
@@ -297,10 +347,28 @@ export type EnemyTypeId =
   | 'thorn_wolf'
   | 'fishbone_skeleton'
   | 'frost_golem'
+  | 'corsair_crab'
+  | 'swamp_toad'
+  | 'dune_viper'
+  | 'obsidian_spider'
+  | 'lava_knight'
+  | 'mimic'
   | 'boss_rat_king'
+  | 'boss_corsair_captain'
+  | 'boss_swamp_hydra'
+  | 'boss_sand_sphinx'
+  | 'boss_frost_colossus'
   | 'boss_dragon_claw';
 
-export type EnemyAIState = 'idle' | 'chase' | 'windup' | 'recover' | 'dead';
+export type EnemyAIState =
+  | 'disguised'
+  | 'reveal'
+  | 'idle'
+  | 'chase'
+  | 'windup'
+  | 'recover'
+  | 'staggered'
+  | 'dead';
 
 export interface EnemyInstance {
   id: string;
@@ -333,9 +401,40 @@ export interface EnemyInstance {
   activeLungeAngle?: number;
   activeLungeDist?: number;
   aggroed?: boolean;
+  // Phase 3 : Statuts & Posture/Stagger
+  activeStatuses?: ActiveStatusEffect[];
+  stagger?: number;
+  maxStagger?: number;
+  staggeredTimer?: number;
+  staggerDecayDelay?: number;
+  // Phase 4 : Projection de mort, intro boss & souffles continus
+  deathTimer?: number;
+  deathDuration?: number;
+  introPlayed?: boolean;
+  activeSweepStartAngle?: number;
+  activeSweepEndAngle?: number;
+  activeSweepElapsed?: number;
+  activeSweepDuration?: number;
+  activeSweepTickAccum?: number;
+  activeSweepPatternId?: string;
+  /** Phase de micro-tremblement / clignement du couvercle pour les Mimics déguisés */
+  mimicTwitchPhase?: number;
 }
 
-export type QuestId = 'main_dragon_blood' | 'side_yarn_hunt' | 'side_lost_blade';
+export type QuestId =
+  | 'main_dragon_blood'
+  | 'side_yarn_hunt'
+  | 'side_lost_blade'
+  | 'side_corsair_bounty'
+  | 'side_lighthouse_chest'
+  | 'side_swamp_toads'
+  | 'side_sunken_relic'
+  | 'side_dune_vipers'
+  | 'side_oasis_treasure'
+  | 'side_mountain_golems'
+  | 'side_frost_forges'
+  | 'side_obsidian_spiders'
+  | 'side_volcanic_vanguard';
 export type QuestStatus = 'available' | 'active' | 'completed';
 
 export interface QuestProgress {
@@ -350,11 +449,18 @@ export type GameEventType =
   | 'hit_enemy'
   | 'hit_player'
   | 'enemy_died'
+  | 'enemy_telegraph'
+  | 'footstep'
+  | 'low_hp_alert'
   | 'spell_cast'
   | 'dodge_roll'
   | 'level_up'
   | 'chest_opened'
+  | 'gold_pickup'
+  | 'xp_pickup'
   | 'item_upgraded'
+  | 'forge_upgraded'
+  | 'equipment_purchased'
   | 'quest_updated'
   | 'quest_completed'
   | 'zone_transition'
@@ -377,7 +483,24 @@ export type GameEventType =
   | 'portal_enter'
   | 'portal_exit'
   | 'hero_death_start'
-  | 'boss_attack_sfx';
+  | 'boss_attack_sfx'
+  | 'perfect_dodge'
+  | 'status_applied'
+  | 'status_tick'
+  | 'status_purged'
+  | 'stagger_break'
+  | 'loot_bounce'
+  | 'loot_spawned'
+  | 'enemy_projectile_spawned'
+  | 'hazard_zone_spawned'
+  | 'boss_cinematic_start'
+  | 'boss_cinematic_stage'
+  | 'boss_cinematic_end'
+  | 'portal_vortex'
+  | 'companion_chime'
+  | 'decor_hit'
+  | 'shore_splash'
+  | 'mimic_reveal';
 
 export interface GameEvent {
   type: GameEventType;
@@ -388,48 +511,288 @@ export interface GameEvent {
   value?: number;
   text?: string;
   isCrit?: boolean;
+  blocked?: boolean;
+  absorbedByShield?: boolean;
   spellId?: SpellId;
   zoneId?: ZoneId;
   islandId?: IslandId;
   enemyId?: string;
   enemyTypeId?: EnemyTypeId;
+  enemyMaterial?: EnemyMaterialSound;
   itemId?: string;
   itemLevel?: number;
+  upgradeLevel?: ForgeUpgradeLevel;
   questId?: QuestId;
   comboStep?: 0 | 1 | 2;
   shape?: TelegraphShape;
   color?: string;
+  accentColor?: string;
   toastVariant?: 'info' | 'warning';
   weaponId?: string;
+  weaponFamily?: WeaponFamily;
+  materialSound?: MaterialSound;
+  terrain?: TerrainSurfaceId;
   patternId?: string;
   sfxId?: SfxId;
   targetX?: number;
   targetZ?: number;
   hitArc?: number;
+  statusId?: StatusEffectId;
+  attackShape?: WeaponAttackShape;
+  startAngle?: number;
+  endAngle?: number;
+  activeSec?: number;
+  windupSec?: number;
+  element?: string;
+  lootKind?: LootDropKind;
+  hazardKind?: HazardZoneKind;
+  projectileKind?: EnemyProjectileKind;
+  cinematicKind?: CinematicKind;
+  cinematicStage?: string;
+  knockbackVx?: number;
+  knockbackVz?: number;
+  companionTargetKind?: 'chest' | 'quest';
+  companionReactionKind?: CompanionReactionKind;
+  propId?: string;
+  propKind?: PropKind;
+  decorMaterial?: DecorMaterialKind;
 }
 
 // --- Équipement & Styles Visuels ---
+
+export type WeaponFamily =
+  | 'sword'
+  | 'axe_hammer'
+  | 'dagger_claws'
+  | 'spear'
+  | 'staff'
+  | 'bow_crossbow';
+
+export type MaterialSound =
+  | 'wood'
+  | 'steel'
+  | 'iron_heavy'
+  | 'bone'
+  | 'arcane'
+  | 'draconic'
+  | 'flame'
+  | 'frost';
+
+export type EnemyMaterialSound =
+  | 'gelatinous'
+  | 'flesh_fur'
+  | 'bone'
+  | 'stone_ice'
+  | 'spectral'
+  | 'dragon_scales';
+
+export type TerrainSurfaceId =
+  | 'grass'
+  | 'sand'
+  | 'rock'
+  | 'snow_ice'
+  | 'wood_deck'
+  | 'dungeon_tiles';
+
+export type WeaponAttackShape = 'arc' | 'thrust_line' | 'cleave' | 'projectile';
+
+export type StatusEffectId =
+  | 'burn'
+  | 'chill'
+  | 'poison'
+  | 'bleed'
+  | 'stun'
+  | 'shock'
+  | 'curse';
+
+export interface WeaponStatusProc {
+  statusId: StatusEffectId;
+  chance: number;
+  durationSec: number;
+  potency?: number;
+}
+
+export interface ActiveStatusEffect {
+  id: StatusEffectId;
+  remainingSec: number;
+  durationSec: number;
+  potency: number;
+  tickAccum: number;
+  sourceId?: string;
+}
+
+export interface AttackMetadata {
+  weaponId: string;
+  weaponFamily: WeaponFamily;
+  materialSound: MaterialSound;
+  attackShape: WeaponAttackShape;
+  comboStep: 0 | 1 | 2;
+  startAngle: number;
+  endAngle: number;
+  range: number;
+  windupSec: number;
+  activeSec: number;
+  element?: string;
+  color: string;
+  accentColor: string;
+}
+
+export interface PlayerProjectile {
+  id: string;
+  projectileId: string;
+  weaponId: string;
+  weaponFamily: WeaponFamily;
+  materialSound: MaterialSound;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  speed: number;
+  radius: number;
+  distanceTraveled: number;
+  maxRange: number;
+  damage: number;
+  isCrit: boolean;
+  knockback: number;
+  staggerPower: number;
+  hitstopSec: number;
+  mpGain: number;
+  comboStep: 0 | 1 | 2;
+  statusProc?: WeaponStatusProc;
+  canConsumePerfectDodgeBuff?: boolean;
+  color: string;
+  accentColor: string;
+}
+
+export type LootDropKind = 'gold' | 'xp';
+
+export interface LootDrop {
+  id: string;
+  kind: LootDropKind;
+  amount: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  collectDelay: number;
+  bounces: number;
+  magnetRange: number;
+  magnetized: boolean;
+}
+
+export type EnemyProjectileKind =
+  | 'dagger'
+  | 'fishbone'
+  | 'cheese_wheel'
+  | 'spectral_orb'
+  | 'spectral_scythe'
+  | 'ember_bolt';
+
+export interface EnemyProjectile {
+  id: string;
+  ownerId: string;
+  ownerTypeId: EnemyTypeId;
+  patternId?: string;
+  kind: EnemyProjectileKind;
+  x: number;
+  z: number;
+  startX: number;
+  startZ: number;
+  vx: number;
+  vz: number;
+  speed: number;
+  radius: number;
+  distanceTraveled: number;
+  maxRange: number;
+  age: number;
+  maxAge: number;
+  damage: number;
+  element: TelegraphElement;
+  color: string;
+  accentColor: string;
+  statusProc?: WeaponStatusProc;
+  homingTurnRate?: number;
+  isBoomerang?: boolean;
+  returning?: boolean;
+  hitPlayerOnOutbound?: boolean;
+  hitPlayerOnInbound?: boolean;
+  returnSpeed?: number;
+  piercing?: boolean;
+  spinAngle?: number;
+}
+
+export type HazardZoneKind =
+  | 'slime_puddle'
+  | 'thorn_patch'
+  | 'toxic_miasma'
+  | 'abyssal_fissure'
+  | 'scorch_crater'
+  | 'frost_patch';
+
+export interface HazardZone {
+  id: string;
+  ownerId: string;
+  ownerTypeId: EnemyTypeId;
+  patternId?: string;
+  kind: HazardZoneKind;
+  x: number;
+  z: number;
+  radius: number;
+  length?: number;
+  width?: number;
+  angle?: number;
+  elapsed: number;
+  duration: number;
+  tickInterval: number;
+  tickAccum: number;
+  damagePerTick: number;
+  slowFactor?: number;
+  statusProc?: WeaponStatusProc;
+  element: TelegraphElement;
+  color: string;
+}
+
+export type CinematicKind = 'boss_intro' | 'boss_death';
+
+export interface CinematicState {
+  id: string;
+  kind: CinematicKind;
+  bossId: string;
+  bossTypeId: EnemyTypeId;
+  stage: string;
+  stageIndex: number;
+  elapsed: number;
+  duration: number;
+  maxDuration: number;
+  focusX: number;
+  focusZ: number;
+  targetZoom: number;
+  heatDistortion: number;
+  lairBrighten: number;
+  completed: boolean;
+}
 
 export type WeaponShape =
   | 'wood_sword'
   | 'steel_saber'
   | 'arcane_staff'
   | 'dragon_blade'
+  | 'iron_axe'
+  | 'frost_hammer'
+  | 'lynx_claws'
+  | 'viper_dagger'
+  | 'bone_spear'
+  | 'royal_halberd'
+  | 'ember_staff'
+  | 'hunter_bow'
+  | 'storm_crossbow'
   | 'wood_shield'
-  | 'knight_shield'
-  | 'yarn_trinket';
+  | 'knight_shield';
 export type HelmetShape = 'bandana' | 'knight_helm' | 'mage_hat' | 'dragon_crown';
 export type ArmorShape = 'tunic' | 'mail' | 'star_robe' | 'dragon_plate';
-export type BootsShape =
-  | 'leather_boots'
-  | 'iron_greaves'
-  | 'arcane_slippers'
-  | 'dragon_boots';
-export type GlovesShape =
-  | 'leather_gloves'
-  | 'steel_gauntlets'
-  | 'arcane_gloves'
-  | 'dragon_gauntlets';
 export type CapeShape =
   | 'traveler_cloak'
   | 'knight_mantle'
@@ -441,8 +804,6 @@ export interface EquipmentVisualStyle {
     | WeaponShape
     | HelmetShape
     | ArmorShape
-    | BootsShape
-    | GlovesShape
     | CapeShape;
   primaryColor: string;
   secondaryColor: string;
@@ -469,6 +830,23 @@ export type WeaponAnimStyle =
 
 export interface WeaponCombatProfile {
   weaponId: string;
+  weaponFamily: WeaponFamily;
+  materialSound: MaterialSound;
+  range: number;
+  attackCooldown: number;
+  windupSec: number;
+  activeSec: number;
+  arcAngleDeg: number;
+  attackShape: WeaponAttackShape;
+  comboSteps: number;
+  comboMultipliers: readonly number[];
+  critBonus: number;
+  knockback: number;
+  hitstopSec: number;
+  staggerPower: number;
+  projectileSpeed?: number;
+  projectileId?: string;
+  statusProc?: WeaponStatusProc;
   animStyle: WeaponAnimStyle;
   reach: number;
   reachFinisher: number;
@@ -493,6 +871,11 @@ export interface EquipmentDefinition {
   description: string;
   baseStats: EquipmentStatBonuses;
   visualStyle: EquipmentVisualStyle;
+  weaponFamily?: WeaponFamily;
+  materialSound?: MaterialSound;
+  combatProfile?: WeaponCombatProfile;
+  statusProc?: WeaponStatusProc;
+  shopPrice?: number;
 }
 
 export interface MysteryChestResult {
@@ -566,6 +949,24 @@ export interface EnemyAttackPattern {
   lungeOnImpact?: boolean;  // si vrai, l'ennemi fonce vers l'avant à la résolution
   phaseMin?: 1 | 2;         // 2 si réservé à la phase 2
   color?: string;
+  statusProc?: WeaponStatusProc;
+  element?: TelegraphElement;
+  skillBehavior?: EnemySkillBehavior;
+  projectileSpeed?: number;
+  projectileRadius?: number;
+  projectileRange?: number;
+  projectileCount?: number;
+  projectileSpreadDeg?: number;
+  homingTurnRate?: number;
+  boomerangReturnSpeed?: number;
+  hazardDurationSec?: number;
+  hazardRadius?: number;
+  hazardDamagePerSec?: number;
+  hazardSlowFactor?: number;
+  sequentialCount?: number;
+  sequentialStepDelay?: number;
+  sequentialStepDist?: number;
+  sweepDurationSec?: number;
 }
 
 export interface EnemyDefinition {
@@ -582,10 +983,12 @@ export interface EnemyDefinition {
   leashRange: number;
   isBoss: boolean;
   isMiniBoss?: boolean;
+  maxStagger?: number;
   hasPhaseTwo?: boolean;
   phaseTwoThreshold?: number;
   phaseTwoSpeedMult?: number;
   phaseTwoDialogue?: string;
+  materialSound: EnemyMaterialSound;
   spriteScale: number;
   primaryColor: string;
   accentColor: string;
@@ -665,6 +1068,7 @@ export interface Interactable {
   requiresRunicKey?: boolean;
   npcId?: string;
   chestId?: string;
+  enemyId?: string;
   crystalId?: string;
   destinationIslandId?: IslandId;
   disabled?: boolean;
@@ -733,7 +1137,9 @@ export type MusicTrackId =
   | 'maritime'
   | 'dungeon'
   | 'combat'
-  | 'boss';
+  | 'boss'
+  | 'boss_phase2'
+  | 'victory';
 
 export type SfxId =
   | 'sword_swing'
@@ -775,6 +1181,14 @@ export type SfxId =
   | 'boss_rat_attack'
   | 'hero_death';
 
+export type DungeonThemeId =
+  | 'ghost_cave'
+  | 'corsair_cove'
+  | 'sunken_sanctum'
+  | 'sphinx_tomb'
+  | 'frost_forge'
+  | 'dragon_lair';
+
 export interface DungeonDefinition {
   id: Exclude<ZoneId, 'overworld'>;
   name: string;
@@ -782,7 +1196,7 @@ export interface DungeonDefinition {
   recommendedLevel: number;
   width: number;
   depth: number;
-  theme: 'ghost_cave' | 'dragon_lair';
+  theme: DungeonThemeId;
   floorColor: string;
   floorAccentColor: string;
   wallColor: string;
@@ -798,6 +1212,7 @@ export interface DungeonDefinition {
   chests: ChestDef[];
   traps: TrapDef[];
   healingCrystals: HealingCrystalDef[];
+  props?: WorldProp[];
   bossTypeId: EnemyTypeId;
   bossArenaCenter: Vec2;
   musicTrack: MusicTrackId;
@@ -809,13 +1224,28 @@ export type PropKind =
   | 'oak_tree'
   | 'twisted_tree'
   | 'snow_pine'
+  | 'palm_tree'
+  | 'cactus'
+  | 'swamp_willow'
   | 'rock'
   | 'snow_rock'
   | 'flower_patch'
   | 'mushroom'
   | 'house_cat'
   | 'signpost'
-  | 'fence';
+  | 'fence'
+  | 'bush'
+  | 'barrel'
+  | 'bonfire'
+  | 'tower'
+  | 'well'
+  | 'market_stand'
+  | 'mill'
+  | 'bell_tower'
+  | 'gazebo'
+  | 'bridge';
+
+export type DecorMaterialKind = 'wood' | 'stone' | 'foliage' | 'crystal';
 
 export interface WorldProp {
   id: string;
@@ -1002,8 +1432,36 @@ export interface SavedPlayerData {
   position?: Vec2;
 }
 
+export type WildlifeDensity = 'low' | 'normal' | 'high';
+export type GraphicsQualityPreset = 'ultra' | 'high' | 'medium' | 'performance';
+
+export interface GameOptions {
+  wildlifeDensity: WildlifeDensity;
+  /** Intensité du screen-shake de 0 (désactivé) à 1 (100 %). */
+  screenShakeIntensity: number;
+  /** Affiche ou masque les chiffres de dégâts flottants. */
+  showDamageNumbers: boolean;
+  /** Préréglage graphique PC (Ultra / Élevé / Moyen / Performance). */
+  graphicsQuality?: GraphicsQualityPreset;
+  /** Active le post-processing Bloom lumineux HDR. */
+  bloomEnabled?: boolean;
+  /** Active l'occlusion ambiante de contact (SSAO Diorama). */
+  ssaoEnabled?: boolean;
+  /** Active le léger flou maquette Tilt-Shift + vignette. */
+  tiltShiftEnabled?: boolean;
+  /** Multiplicateur de densité des particules PC (0.35 à 1.0). */
+  particleDensity?: number;
+}
+
+export interface BestiaryEntryProgress {
+  defeatedCount: number;
+  unlocked: boolean;
+}
+
+export type BestiaryState = Record<EnemyTypeId, BestiaryEntryProgress>;
+
 export interface SaveData {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   timestamp: number;
   islandId?: IslandId;
   player: SavedPlayerData;
@@ -1012,12 +1470,21 @@ export interface SaveData {
   trackedQuestId: QuestId | null;
   openedChestIds: string[];
   defeatedBossIds: EnemyTypeId[];
+  bestiary?: Partial<Record<EnemyTypeId, BestiaryEntryProgress>>;
   runStats: RunStats;
+  options?: Partial<GameOptions>;
 }
 
-export interface AudioPrefs {
+export interface AudioBusVolumes {
+  master: number; // 0 à 1 (synchronisé avec volume)
+  music: number; // 0 à 1
+  sfx: number; // 0 à 1
+  ambience: number; // 0 à 1
+}
+
+export interface AudioPrefs extends AudioBusVolumes {
   muted: boolean;
-  volume: number; // 0 à 1
+  volume: number; // 0 à 1 (alias rétrocompatible de master)
 }
 
 export interface StorageAdapter {
@@ -1038,7 +1505,13 @@ export type FloatingTextStyle =
   | 'gold'
   | 'player_damage'
   | 'level_up'
-  | 'info';
+  | 'info'
+  | 'status_burn'
+  | 'status_poison'
+  | 'status_bleed'
+  | 'perfect_dodge'
+  | 'stagger_break'
+  | 'status_purge';
 
 export interface FloatingTextEvent {
   id: string;
@@ -1098,6 +1571,8 @@ export interface PortalTransitionState {
   phase: 'entering' | 'exiting';
   elapsed: number;
   duration: number;
+  maxDuration?: number;
+  vortexEmitted?: boolean;
   portalX: number;
   portalZ: number;
   exitTargetX: number;
@@ -1122,6 +1597,16 @@ export interface DodgeGhost {
   duration: number;
 }
 
+export type CompanionMode =
+  | 'follow'
+  | 'guide_chest'
+  | 'guide_quest'
+  | 'react_crit'
+  | 'react_dodge'
+  | 'react_victory';
+
+export type CompanionReactionKind = 'crit' | 'perfect_dodge' | 'boss_victory';
+
 export interface CompanionState {
   x: number;
   z: number;
@@ -1130,6 +1615,14 @@ export interface CompanionState {
   y?: number;
   /** Vrai lorsque le compagnon est embarqué sur le pont */
   onShipDeck?: boolean;
+  mode?: CompanionMode;
+  guideTargetX?: number;
+  guideTargetZ?: number;
+  guideKind?: 'chest' | 'quest' | null;
+  guidePulse?: number;
+  reactionKind?: CompanionReactionKind | null;
+  reactionTimer?: number;
+  reactionDuration?: number;
 }
 
 export interface GameState {
@@ -1171,4 +1664,20 @@ export interface GameState {
   deathSequence?: DeathSequenceState | null;
   inCombat?: boolean;
   combatMusicTimer?: number;
+  // Phase 3 : TimeScale, Esquive Parfaite, PV Bas, Métadonnées d'attaque, Projectiles & Butin physique
+  timeScale: number;
+  perfectDodgeTimer: number;
+  lowHpActive: boolean;
+  lowHpIntensity: number;
+  lastAttackMeta: AttackMetadata | null;
+  playerProjectiles: PlayerProjectile[];
+  lootDrops: LootDrop[];
+  // Phase 4 : Projectiles ennemis, zones persistantes & cinématiques de boss
+  enemyProjectiles: EnemyProjectile[];
+  hazardZones: HazardZone[];
+  cinematic: CinematicState | null;
+  playedBossIntros: EnemyTypeId[];
+  // Phase 5 & 6 : Options (faune, screen-shake, chiffres de dégâts) & Bestiaire
+  options: GameOptions;
+  bestiary: BestiaryState;
 }

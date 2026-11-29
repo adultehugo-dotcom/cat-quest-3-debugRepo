@@ -5,7 +5,7 @@ import * as THREE from 'three';
  * Slots:
  * - 0..7 : 8 nearest real world lights (torches, lampposts, forge hearth, portals, crystals, golden chests)
  * - 8    : Hero lantern real PointLight
- * - 9    : Hero luminous weapon / trinket real PointLight
+ * - 9    : Hero luminous weapon real PointLight
  * - 10   : Companion Miaou-sprit real PointLight
  * - 11   : Nearest luminous boss / enemy real PointLight (or transient spell light)
  */
@@ -78,38 +78,108 @@ export function getSpriteLightSlotSnapshot(index: number): {
   };
 }
 
+export interface HeroSpriteMaskUniforms {
+  /** (centerU, centerV, halfW, halfH) en espace UV cellule [0..1] */
+  uHeroTorsoMask: { value: THREE.Vector4 };
+  /** (centerU, centerV, halfW, halfH) en espace UV cellule [0..1] */
+  uHeroHeadMask: { value: THREE.Vector4 };
+  /** (torsoEnabled, headEnabled, torsoRotZ, headRotZ) */
+  uHeroMaskMeta: { value: THREE.Vector4 };
+}
+
+export function createHeroMaskUniforms(): HeroSpriteMaskUniforms {
+  return {
+    uHeroTorsoMask: { value: new THREE.Vector4(0.463, 0.283, 0.068, 0.072) },
+    uHeroHeadMask: { value: new THREE.Vector4(0.449, 0.745, 0.178, 0.158) },
+    uHeroMaskMeta: { value: new THREE.Vector4(0, 0, 0, 0) },
+  };
+}
+
+export interface EnableSpriteLightingOptions {
+  heroMaskUniforms?: HeroSpriteMaskUniforms;
+}
+
 /**
  * Injects real shader-based dynamic lighting (physical inverse-square attenuation,
  * wrapped normal diffuse, and roughness/metalness-driven specular highlights) into
  * 2.5D PBR MeshStandardMaterial sprites. Replaces fake additive halo billboards.
  */
-export function enableSpriteLighting(material: THREE.MeshStandardMaterial): void {
+export function enableSpriteLighting(
+  material: THREE.MeshStandardMaterial,
+  options?: EnableSpriteLightingOptions,
+): void {
+  const heroMaskUniforms = options?.heroMaskUniforms;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, SPRITE_LIGHT_UNIFORMS);
+    if (heroMaskUniforms) {
+      Object.assign(shader.uniforms, heroMaskUniforms);
+    }
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
         varying vec3 vSpriteWorldPosition;
-        varying vec3 vSpriteWorldNormal;`,
+        varying vec3 vSpriteWorldNormal;${
+          heroMaskUniforms ? '\n        varying vec2 vHeroCellUv;' : ''
+        }`,
       )
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
         vSpriteWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        vSpriteWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+        vSpriteWorldNormal = normalize(mat3(modelMatrix) * objectNormal);${
+          heroMaskUniforms ? '\n        vHeroCellUv = uv;' : ''
+        }`,
       );
 
-    shader.fragmentShader = shader.fragmentShader
+    let fragShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         varying vec3 vSpriteWorldPosition;
         varying vec3 vSpriteWorldNormal;
         uniform vec4 uSpriteLightPositionRange[${SPRITE_LIGHT_COUNT}];
-        uniform vec4 uSpriteLightColorIntensity[${SPRITE_LIGHT_COUNT}];`,
-      )
+        uniform vec4 uSpriteLightColorIntensity[${SPRITE_LIGHT_COUNT}];${
+          heroMaskUniforms
+            ? `\n        varying vec2 vHeroCellUv;
+        uniform vec4 uHeroTorsoMask;
+        uniform vec4 uHeroHeadMask;
+        uniform vec4 uHeroMaskMeta;`
+            : ''
+        }`,
+      );
+
+    if (heroMaskUniforms) {
+      fragShader = fragShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        if (uHeroMaskMeta.x > 0.5) {
+          vec2 td = vHeroCellUv - uHeroTorsoMask.xy;
+          float tc = cos(-uHeroMaskMeta.z);
+          float ts = sin(-uHeroMaskMeta.z);
+          vec2 tLocal = vec2(td.x * tc - td.y * ts, td.x * ts + td.y * tc);
+          vec2 tNorm = tLocal / max(uHeroTorsoMask.zw, vec2(0.0001));
+          // Superellipse ajustée au torse : zéro découpe des épaules, bras ou queue
+          if (pow(abs(tNorm.x), 2.4) + pow(abs(tNorm.y), 2.4) <= 1.0) {
+            discard;
+          }
+        }
+        if (uHeroMaskMeta.y > 0.5) {
+          vec2 hd = vHeroCellUv - uHeroHeadMask.xy;
+          float hc = cos(-uHeroMaskMeta.w);
+          float hs = sin(-uHeroMaskMeta.w);
+          vec2 hLocal = vec2(hd.x * hc - hd.y * hs, hd.x * hs + hd.y * hc);
+          vec2 hNorm = hLocal / max(uHeroHeadMask.zw, vec2(0.0001));
+          // Masque le haut du crâne + oreilles tout en préservant les yeux et le museau
+          if (hLocal.y >= -uHeroHeadMask.w * 0.77 && dot(hNorm, hNorm) <= 1.0) {
+            discard;
+          }
+        }`,
+      );
+    }
+
+    shader.fragmentShader = fragShader
       .replace(
         '#include <opaque_fragment>',
         `// Plancher doux de lisibilité nocturne (préserve le contraste réel lumière/ombre)
@@ -156,6 +226,7 @@ export function enableSpriteLighting(material: THREE.MeshStandardMaterial): void
         #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => 'fel-ingard-sprite-lighting-pbr-v4';
+  material.customProgramCacheKey = () =>
+    heroMaskUniforms ? 'fel-ingard-hero-masked-pbr-v1' : 'fel-ingard-sprite-lighting-pbr-v4';
   material.needsUpdate = true;
 }

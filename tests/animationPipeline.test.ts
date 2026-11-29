@@ -185,7 +185,7 @@ describe('Pipeline Animation 2.5D/3D (30 FPS, 16 Spritesheets, Sockets, Lanterne
     expect(layerEntries).toHaveLength(27);
 
     const weapons = layerEntries.filter(([, meta]) => meta.slot === 'weapon');
-    expect(weapons).toHaveLength(4);
+    expect(weapons).toHaveLength(13);
     for (const [, meta] of weapons) {
       expect(meta.noBakedSlashArc).toBe(true);
     }
@@ -197,7 +197,7 @@ describe('Pipeline Animation 2.5D/3D (30 FPS, 16 Spritesheets, Sockets, Lanterne
       blocking: true,
     });
 
-    expect(Object.keys(idleSockets)).toHaveLength(12);
+    expect(Object.keys(idleSockets)).toHaveLength(11);
     // Durant l'attaque, l'arme s'avance et pivote fortement par rapport à idle
     expect(attackPeakSockets.weapon.x).toBeGreaterThan(idleSockets.weapon.x);
     expect(attackPeakSockets.weapon.rot).not.toBeCloseTo(idleSockets.weapon.rot, 2);

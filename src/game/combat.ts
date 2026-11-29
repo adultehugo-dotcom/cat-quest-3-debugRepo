@@ -4,6 +4,7 @@
 // Zéro import Three.js, zéro dépendance DOM.
 // ============================================================================
 
+import { getEnemyDefinition } from '../data/enemiesData';
 import { getWeaponCombatProfile } from '../data/equipmentData';
 import { getSpellDefinition, getSpellPower } from '../data/spellsData';
 import {
@@ -14,13 +15,24 @@ import {
   isPointInLine,
   normalize,
 } from './math';
+import {
+  applyStatusEffect,
+  getIncomingDamageMultiplier,
+  getOutgoingDamageMultiplier,
+  isEntityStunned,
+  purgeEntityStatuses,
+  reduceBurnOnDodge,
+} from './statusEffects';
 import type {
   ActiveSpellEffect,
+  AttackMetadata,
   DodgeGhost,
   EnemyInstance,
   GameEvent,
+  PlayerProjectile,
   PlayerState,
   SpellId,
+  TelegraphZone,
   Vec2,
 } from './types';
 
@@ -42,6 +54,18 @@ export const POST_HIT_IFRAMES = 0.45;
 export const CRIT_MULTIPLIER = 1.65;
 export const FREEZEPAW_SLOW_FACTOR = 0.4;
 export const HITSTOP_MAJOR_DURATION = 0.045;
+
+export const PERFECT_DODGE_WINDOW_SEC = 0.18;
+export const PERFECT_DODGE_TIMESCALE = 0.3;
+export const PERFECT_DODGE_SLOW_DURATION = 0.22;
+export const PERFECT_DODGE_BUFF_DURATION = 3.0;
+export const PERFECT_DODGE_MP_PCT = 0.15;
+export const PERFECT_DODGE_DAMAGE_MULT = 1.35;
+
+export const STAGGER_DURATION_SEC = 2.2;
+export const STAGGER_DAMAGE_MULT = 1.4;
+
+let nextProjectileId = 1;
 
 export interface MeleeComboStepConfig {
   step: 0 | 1 | 2;
@@ -117,7 +141,62 @@ export function calculateEnemyDamage(enemyAtk: number, playerDef: number): numbe
   return Math.max(1, Math.round(enemyAtk * (100 / (100 + def * 2.2))));
 }
 
-// --- Mêlée 3 coups + Recharge Mana ---
+// --- Mêlée 3 coups + Projectiles + Stagger + Recharge Mana ---
+
+export function applyEnemyStagger(
+  enemy: EnemyInstance,
+  amount: number,
+  telegraphs?: TelegraphZone[],
+  events?: GameEvent[],
+): boolean {
+  if (
+    amount <= 0 ||
+    !enemy.maxStagger ||
+    enemy.maxStagger <= 0 ||
+    enemy.state === 'dead' ||
+    enemy.hp <= 0 ||
+    (enemy.staggeredTimer ?? 0) > 0
+  ) {
+    return false;
+  }
+
+  enemy.stagger = Math.min(enemy.maxStagger, (enemy.stagger ?? 0) + amount);
+  enemy.staggerDecayDelay = 3.0;
+
+  if (enemy.stagger >= enemy.maxStagger) {
+    enemy.stagger = 0;
+    enemy.staggeredTimer = STAGGER_DURATION_SEC;
+    enemy.state = 'staggered';
+    enemy.stateTimer = STAGGER_DURATION_SEC;
+    enemy.attackCooldown = Math.max(enemy.attackCooldown, STAGGER_DURATION_SEC + 0.3);
+    enemy.activePatternId = undefined;
+    enemy.activeLungeAngle = undefined;
+    enemy.activeLungeDist = undefined;
+
+    if (telegraphs && telegraphs.length > 0) {
+      for (let i = telegraphs.length - 1; i >= 0; i--) {
+        if (telegraphs[i].ownerId === enemy.id) {
+          telegraphs[i].resolved = true;
+          telegraphs.splice(i, 1);
+        }
+      }
+    }
+
+    events?.push({
+      type: 'stagger_break',
+      x: enemy.x,
+      z: enemy.z,
+      enemyId: enemy.id,
+      enemyTypeId: enemy.typeId,
+      value: STAGGER_DURATION_SEC,
+      text: 'BRIS DE POSTURE !',
+    });
+
+    return true;
+  }
+
+  return false;
+}
 
 export interface MeleeAttackResult {
   executed: boolean;
@@ -126,6 +205,18 @@ export interface MeleeAttackResult {
   killedEnemies: EnemyInstance[];
   totalMpRestored: number;
   triggeredHitstop: boolean;
+  hitstopSec: number;
+  shakeAmount: number;
+  attackMeta?: AttackMetadata;
+  spawnedProjectile?: PlayerProjectile;
+}
+
+export interface ProjectileUpdateResult {
+  hitEnemies: EnemyInstance[];
+  killedEnemies: EnemyInstance[];
+  totalMpRestored: number;
+  triggeredHitstop: boolean;
+  hitstopSec: number;
   shakeAmount: number;
 }
 
@@ -163,10 +254,17 @@ export function executeMeleeAttack(
     applyDash?: (dx: number, dz: number) => void;
     autoAim?: boolean;
     autoAimRadius?: number;
+    projectiles?: PlayerProjectile[];
+    telegraphs?: TelegraphZone[];
   },
 ): MeleeAttackResult {
   const rng = options?.rng ?? Math.random;
-  if (player.hp <= 0 || player.attackCooldown > 0 || player.dodgeTimer > 0) {
+  if (
+    player.hp <= 0 ||
+    player.attackCooldown > 0 ||
+    player.dodgeTimer > 0 ||
+    isEntityStunned(player)
+  ) {
     return {
       executed: false,
       comboStep: player.comboStep,
@@ -174,6 +272,7 @@ export function executeMeleeAttack(
       killedEnemies: [],
       totalMpRestored: 0,
       triggeredHitstop: false,
+      hitstopSec: 0,
       shakeAmount: 0,
     };
   }
@@ -193,13 +292,20 @@ export function executeMeleeAttack(
   const weaponProfile = getWeaponCombatProfile(player.equipped.weapon);
   const actualReach = cfg.isFinisher ? weaponProfile.reachFinisher : weaponProfile.reach;
   const actualArc = cfg.isFinisher ? weaponProfile.arcAngleFinisher : weaponProfile.arcAngle;
-  const actualCooldown = Number((cfg.cooldown * weaponProfile.cooldownMult).toFixed(4));
+  const actualCooldown = Number(
+    (weaponProfile.attackCooldown * (cfg.cooldown / MELEE_COMBO_STEPS[0].cooldown)).toFixed(4),
+  );
+  const stepKnockback =
+    weaponProfile.knockback * (cfg.knockback / MELEE_COMBO_STEPS[0].knockback);
   const actualDashDist = cfg.dashDist * weaponProfile.dashMult;
+  const maxSteps = Math.max(1, Math.min(3, weaponProfile.comboSteps));
+  const stepDamageMult = weaponProfile.comboMultipliers[stepIndex] ?? cfg.damageMult;
+  const effectiveCritChance = Math.min(0.85, player.stats.critChance + weaponProfile.critBonus);
 
   player.attackCooldown = actualCooldown;
   player.attackAnimTimer = Math.min(actualCooldown, weaponProfile.animDuration);
   player.comboResetTimer = COMBO_RESET_WINDOW;
-  player.comboStep = ((stepIndex + 1) % 3) as 0 | 1 | 2;
+  player.comboStep = ((stepIndex + 1) % maxSteps) as 0 | 1 | 2;
   player.lastMeleeAngle = player.aimAngle;
   player.lastMeleeWeaponId = weaponProfile.weaponId;
 
@@ -219,6 +325,37 @@ export function executeMeleeAttack(
     player.z += dashZ;
   }
 
+  const sweepDir = stepIndex === 1 ? -1 : 1;
+  const halfSweep =
+    weaponProfile.attackShape === 'thrust_line'
+      ? weaponProfile.weaponId === 'halberd_royal' && cfg.isFinisher
+        ? actualArc * 0.5
+        : 0.32
+      : weaponProfile.attackShape === 'projectile'
+        ? 0.35
+        : actualArc * 0.5;
+  const startAngle = player.aimAngle - halfSweep * sweepDir;
+  const endAngle = player.aimAngle + halfSweep * sweepDir;
+  const element =
+    weaponProfile.statusProc?.statusId ??
+    (weaponProfile.materialSound === 'arcane' ? 'arcane' : 'physical');
+
+  const attackMeta: AttackMetadata = {
+    weaponId: weaponProfile.weaponId,
+    weaponFamily: weaponProfile.weaponFamily,
+    materialSound: weaponProfile.materialSound,
+    attackShape: weaponProfile.attackShape,
+    comboStep: stepIndex,
+    startAngle,
+    endAngle,
+    range: actualReach,
+    windupSec: weaponProfile.windupSec,
+    activeSec: weaponProfile.activeSec,
+    element,
+    color: weaponProfile.slashColor,
+    accentColor: weaponProfile.slashAccent,
+  };
+
   events.push({
     type: 'melee_swing',
     x: player.x,
@@ -228,8 +365,77 @@ export function executeMeleeAttack(
     hitArc: actualArc,
     comboStep: stepIndex,
     weaponId: weaponProfile.weaponId,
+    weaponFamily: weaponProfile.weaponFamily,
+    materialSound: weaponProfile.materialSound,
+    attackShape: weaponProfile.attackShape,
+    startAngle,
+    endAngle,
+    windupSec: weaponProfile.windupSec,
+    activeSec: weaponProfile.activeSec,
+    element,
     color: weaponProfile.slashColor,
+    accentColor: weaponProfile.slashAccent,
   });
+
+  const hasPerfectDodgeBuff = (player.perfectDodgeBuffTimer ?? 0) > 0;
+  const outgoingMult =
+    getOutgoingDamageMultiplier(player) *
+    (hasPerfectDodgeBuff ? PERFECT_DODGE_DAMAGE_MULT : 1.0);
+
+  // Armes à distance (Bâtons & Arcs/Arbalètes) : génère un vrai PlayerProjectile
+  if (weaponProfile.attackShape === 'projectile') {
+    const speed = weaponProfile.projectileSpeed ?? 18;
+    const { damage, isCrit } = calculatePlayerDamage(
+      player.stats.atk *
+        stepDamageMult *
+        weaponProfile.damageMult *
+        getOutgoingDamageMultiplier(player),
+      effectiveCritChance,
+      rng,
+    );
+
+    const proj: PlayerProjectile = {
+      id: `pproj_${nextProjectileId++}`,
+      projectileId: weaponProfile.projectileId ?? 'arcane_bolt',
+      weaponId: weaponProfile.weaponId,
+      weaponFamily: weaponProfile.weaponFamily,
+      materialSound: weaponProfile.materialSound,
+      x: player.x + dirX * 0.55,
+      z: player.z + dirZ * 0.55,
+      vx: dirX * speed,
+      vz: dirZ * speed,
+      speed,
+      radius: weaponProfile.weaponFamily === 'staff' ? 0.38 : 0.28,
+      distanceTraveled: 0,
+      maxRange: actualReach,
+      damage,
+      isCrit,
+      knockback: stepKnockback,
+      staggerPower: weaponProfile.staggerPower * (cfg.isFinisher ? 1.35 : 1.0),
+      hitstopSec: weaponProfile.hitstopSec,
+      mpGain: cfg.mpGain,
+      comboStep: stepIndex,
+      statusProc: weaponProfile.statusProc,
+      canConsumePerfectDodgeBuff: hasPerfectDodgeBuff,
+      color: weaponProfile.slashColor,
+      accentColor: weaponProfile.slashAccent,
+    };
+
+    options?.projectiles?.push(proj);
+
+    return {
+      executed: true,
+      comboStep: stepIndex,
+      hitEnemies: [],
+      killedEnemies: [],
+      totalMpRestored: 0,
+      triggeredHitstop: false,
+      hitstopSec: 0,
+      shakeAmount: 0.06,
+      attackMeta,
+      spawnedProjectile: proj,
+    };
+  }
 
   const hitEnemies: EnemyInstance[] = [];
   const killedEnemies: EnemyInstance[] = [];
@@ -240,21 +446,73 @@ export function executeMeleeAttack(
   for (const enemy of enemies) {
     if (enemy.state === 'dead' || enemy.hp <= 0) continue;
 
-    const inArc = isPointInCone(
-      enemy.x,
-      enemy.z,
-      player.x,
-      player.z,
-      player.aimAngle,
-      actualReach,
-      actualArc,
-      enemy.radius,
-    );
-    if (!inArc) continue;
+    let inShape = false;
+    if (weaponProfile.attackShape === 'thrust_line') {
+      const thrustWidth = weaponProfile.weaponId === 'halberd_royal' ? 1.85 : 1.35;
+      inShape = isPointInLine(
+        enemy.x,
+        enemy.z,
+        player.x,
+        player.z,
+        player.aimAngle,
+        actualReach,
+        thrustWidth,
+        enemy.radius,
+      );
+      if (!inShape && weaponProfile.weaponId === 'halberd_royal' && cfg.isFinisher) {
+        inShape = isPointInCone(
+          enemy.x,
+          enemy.z,
+          player.x,
+          player.z,
+          player.aimAngle,
+          actualReach,
+          actualArc,
+          enemy.radius,
+        );
+      }
+    } else if (weaponProfile.attackShape === 'cleave') {
+      inShape =
+        isPointInCone(
+          enemy.x,
+          enemy.z,
+          player.x,
+          player.z,
+          player.aimAngle,
+          actualReach,
+          actualArc,
+          enemy.radius,
+        ) ||
+        isPointInCircle(
+          enemy.x,
+          enemy.z,
+          player.x,
+          player.z,
+          PLAYER_RADIUS + 0.65,
+          enemy.radius,
+        );
+    } else {
+      inShape = isPointInCone(
+        enemy.x,
+        enemy.z,
+        player.x,
+        player.z,
+        player.aimAngle,
+        actualReach,
+        actualArc,
+        enemy.radius,
+      );
+    }
+
+    if (!inShape) continue;
+
+    const staggerMult = (enemy.staggeredTimer ?? 0) > 0 ? STAGGER_DAMAGE_MULT : 1.0;
+    const totalDmgMult =
+      outgoingMult * getIncomingDamageMultiplier(enemy) * staggerMult;
 
     const { damage, isCrit } = calculatePlayerDamage(
-      player.stats.atk * cfg.damageMult * weaponProfile.damageMult,
-      player.stats.critChance,
+      player.stats.atk * stepDamageMult * weaponProfile.damageMult * totalDmgMult,
+      effectiveCritChance,
       rng,
     );
 
@@ -262,10 +520,10 @@ export function executeMeleeAttack(
     enemy.hitFlashTimer = 0.12;
     enemy.aggroed = true;
 
-    // Knockback modulé par l'arme
+    // Knockback modulé par l'arme (combatProfile.knockback)
     const kbDir = normalize(enemy.x - player.x, enemy.z - player.z);
     const kbScale = enemy.isBoss ? 0.2 : 1.0;
-    const kbForce = cfg.knockback * weaponProfile.knockbackMult * kbScale;
+    const kbForce = stepKnockback * kbScale;
     enemy.knockbackVx = (kbDir.x || dirX) * kbForce;
     enemy.knockbackVz = (kbDir.z || dirZ) * kbForce;
 
@@ -283,8 +541,11 @@ export function executeMeleeAttack(
       isCrit,
       enemyId: enemy.id,
       enemyTypeId: enemy.typeId,
+      enemyMaterial: getEnemyDefinition(enemy.typeId).materialSound,
       comboStep: stepIndex,
       weaponId: weaponProfile.weaponId,
+      weaponFamily: weaponProfile.weaponFamily,
+      materialSound: weaponProfile.materialSound,
     });
 
     if (mpDelta > 0) {
@@ -295,6 +556,24 @@ export function executeMeleeAttack(
         value: mpDelta,
         text: `+${mpDelta} PM`,
       });
+    }
+
+    if (enemy.hp > 0) {
+      if (weaponProfile.statusProc) {
+        const applied = applyStatusEffect(enemy, weaponProfile.statusProc, events, {
+          rng,
+          sourceId: weaponProfile.weaponId,
+          enemyId: enemy.id,
+          enemyTypeId: enemy.typeId,
+        });
+        if (applied && weaponProfile.statusProc.statusId === 'shock') {
+          enemy.attackCooldown += 0.18;
+        }
+      }
+      const staggerGain = weaponProfile.staggerPower * (cfg.isFinisher ? 1.35 : 1.0);
+      if (applyEnemyStagger(enemy, staggerGain, options?.telegraphs, events)) {
+        triggeredHitstop = true;
+      }
     }
 
     hitEnemies.push(enemy);
@@ -312,6 +591,10 @@ export function executeMeleeAttack(
     }
   }
 
+  if (hitEnemies.length > 0 && hasPerfectDodgeBuff) {
+    player.perfectDodgeBuffTimer = 0;
+  }
+
   return {
     executed: true,
     comboStep: stepIndex,
@@ -319,6 +602,210 @@ export function executeMeleeAttack(
     killedEnemies,
     totalMpRestored,
     triggeredHitstop,
+    hitstopSec: triggeredHitstop ? weaponProfile.hitstopSec : 0,
+    shakeAmount,
+    attackMeta,
+  };
+}
+
+/**
+ * Met à jour les projectiles lancés par les armes à distance (Bâtons, Arcs, Arbalètes).
+ */
+export function updatePlayerProjectiles(
+  projectiles: PlayerProjectile[],
+  enemies: EnemyInstance[],
+  player: PlayerState,
+  events: GameEvent[],
+  options: {
+    dt: number;
+    rng?: () => number;
+    telegraphs?: TelegraphZone[];
+    isObstacleHit?: (x: number, z: number, radius: number) => boolean;
+  },
+): ProjectileUpdateResult {
+  const hitEnemies: EnemyInstance[] = [];
+  const killedEnemies: EnemyInstance[] = [];
+  let totalMpRestored = 0;
+  let triggeredHitstop = false;
+  let hitstopSec = 0;
+  let shakeAmount = 0;
+
+  const dt = options.dt;
+  if (projectiles.length === 0 || dt <= 0) {
+    return {
+      hitEnemies,
+      killedEnemies,
+      totalMpRestored,
+      triggeredHitstop,
+      hitstopSec,
+      shakeAmount,
+    };
+  }
+
+  const rng = options.rng ?? Math.random;
+
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    const prevX = p.x;
+    const prevZ = p.z;
+    const prevDistanceTraveled = p.distanceTraveled;
+    const stepDist = p.speed * dt;
+
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+    p.distanceTraveled += stepDist;
+
+    const dx = p.x - prevX;
+    const dz = p.z - prevZ;
+    const segLenSq = dx * dx + dz * dz;
+
+    let obstacleHitT = Infinity;
+    if (options.isObstacleHit) {
+      for (const sampleT of [0.25, 0.5, 0.75, 1.0]) {
+        if (options.isObstacleHit(prevX + dx * sampleT, prevZ + dz * sampleT, p.radius)) {
+          obstacleHitT = sampleT;
+          break;
+        }
+      }
+    }
+
+    const maxRangeT =
+      stepDist > 1e-8
+        ? Math.max(0, Math.min(1, (p.maxRange - prevDistanceTraveled) / stepDist))
+        : 1;
+    const maxValidT = Math.min(obstacleHitT, maxRangeT);
+
+    let hitEnemy: EnemyInstance | null = null;
+    let bestHitT = Infinity;
+    for (const enemy of enemies) {
+      if (enemy.state === 'dead' || enemy.hp <= 0) continue;
+      const sumR = p.radius + enemy.radius;
+      const fx = prevX - enemy.x;
+      const fz = prevZ - enemy.z;
+      const c = fx * fx + fz * fz - sumR * sumR;
+
+      let hitT: number | null = null;
+      if (c <= 0) {
+        hitT = 0;
+      } else if (segLenSq > 1e-12) {
+        const b = 2 * (fx * dx + fz * dz);
+        const disc = b * b - 4 * segLenSq * c;
+        if (disc >= 0) {
+          const tEntry = (-b - Math.sqrt(disc)) / (2 * segLenSq);
+          if (tEntry >= 0 && tEntry <= 1) {
+            hitT = tEntry;
+          }
+        }
+      }
+
+      if (hitT !== null && hitT <= maxValidT && hitT < bestHitT) {
+        bestHitT = hitT;
+        hitEnemy = enemy;
+      }
+    }
+
+    if (hitEnemy) {
+      const applyPerfectDodgeBuff =
+        p.canConsumePerfectDodgeBuff !== false && (player.perfectDodgeBuffTimer ?? 0) > 0;
+      const perfectDodgeMult = applyPerfectDodgeBuff ? PERFECT_DODGE_DAMAGE_MULT : 1.0;
+      if (applyPerfectDodgeBuff) {
+        player.perfectDodgeBuffTimer = 0;
+      }
+
+      const staggerMult = (hitEnemy.staggeredTimer ?? 0) > 0 ? STAGGER_DAMAGE_MULT : 1.0;
+      const incomingMult = getIncomingDamageMultiplier(hitEnemy);
+      const damage = Math.max(
+        1,
+        Math.round(p.damage * staggerMult * incomingMult * perfectDodgeMult),
+      );
+
+      hitEnemy.hp = Math.max(0, hitEnemy.hp - damage);
+      hitEnemy.hitFlashTimer = 0.12;
+      hitEnemy.aggroed = true;
+
+      const dir = normalize(p.vx, p.vz);
+      const kbScale = hitEnemy.isBoss ? 0.2 : 1.0;
+      hitEnemy.knockbackVx = dir.x * p.knockback * kbScale;
+      hitEnemy.knockbackVz = dir.z * p.knockback * kbScale;
+
+      const prevMp = player.mp;
+      player.mp = Math.min(player.maxMp, player.mp + p.mpGain);
+      const mpDelta = player.mp - prevMp;
+      totalMpRestored += mpDelta;
+
+      events.push({
+        type: 'hit_enemy',
+        x: hitEnemy.x,
+        z: hitEnemy.z,
+        value: damage,
+        isCrit: p.isCrit,
+        enemyId: hitEnemy.id,
+        enemyTypeId: hitEnemy.typeId,
+        enemyMaterial: getEnemyDefinition(hitEnemy.typeId).materialSound,
+        comboStep: p.comboStep,
+        weaponId: p.weaponId,
+        weaponFamily: p.weaponFamily,
+        materialSound: p.materialSound,
+      });
+
+      if (mpDelta > 0) {
+        events.push({
+          type: 'mp_gain',
+          x: player.x,
+          z: player.z,
+          value: mpDelta,
+          text: `+${mpDelta} PM`,
+        });
+      }
+
+      let brokeStagger = false;
+      if (hitEnemy.hp > 0) {
+        if (p.statusProc) {
+          const applied = applyStatusEffect(hitEnemy, p.statusProc, events, {
+            rng,
+            sourceId: p.weaponId,
+            enemyId: hitEnemy.id,
+            enemyTypeId: hitEnemy.typeId,
+          });
+          if (applied && p.statusProc.statusId === 'shock') {
+            hitEnemy.attackCooldown += 0.18;
+          }
+        }
+        brokeStagger = applyEnemyStagger(
+          hitEnemy,
+          p.staggerPower,
+          options.telegraphs,
+          events,
+        );
+      }
+
+      hitEnemies.push(hitEnemy);
+      if (hitEnemy.hp <= 0) {
+        killedEnemies.push(hitEnemy);
+      }
+
+      const isMajor = p.isCrit || p.comboStep === 2 || hitEnemy.hp <= 0 || brokeStagger;
+      if (isMajor) {
+        triggeredHitstop = true;
+        hitstopSec = Math.max(hitstopSec, p.hitstopSec);
+      }
+      shakeAmount = Math.max(shakeAmount, isMajor ? 0.2 : 0.1);
+
+      projectiles.splice(i, 1);
+      continue;
+    }
+
+    if (obstacleHitT <= 1 || p.distanceTraveled >= p.maxRange) {
+      projectiles.splice(i, 1);
+    }
+  }
+
+  return {
+    hitEnemies,
+    killedEnemies,
+    totalMpRestored,
+    triggeredHitstop,
+    hitstopSec,
     shakeAmount,
   };
 }
@@ -332,7 +819,12 @@ export function executeDodgeRoll(
   events: GameEvent[],
   dodgeGhosts?: DodgeGhost[],
 ): boolean {
-  if (player.hp <= 0 || player.dodgeCooldown > 0 || player.dodgeTimer > 0) {
+  if (
+    player.hp <= 0 ||
+    player.dodgeCooldown > 0 ||
+    player.dodgeTimer > 0 ||
+    isEntityStunned(player)
+  ) {
     return false;
   }
 
@@ -375,6 +867,9 @@ export function executeDodgeRoll(
     z: player.z,
     angle: Math.atan2(dirZ, dirX),
   });
+
+  // Contre-jeu actif : la roulade étouffe/réduit les brûlures actives
+  reduceBurnOnDodge(player, events);
 
   return true;
 }
@@ -456,6 +951,7 @@ export function applyStarfallWaveDamage(
   events: GameEvent[],
   waveScale = 0.45,
   rng: () => number = Math.random,
+  telegraphs?: TelegraphZone[],
 ): { hitEnemies: EnemyInstance[]; killedEnemies: EnemyInstance[]; triggeredHitstop: boolean } {
   const targetX = fx.targetX ?? fx.x;
   const targetZ = fx.targetZ ?? fx.z;
@@ -479,8 +975,10 @@ export function applyStarfallWaveDamage(
     if (!isPointInCircle(enemy.x, enemy.z, targetX, targetZ, fx.radius, enemy.radius)) {
       continue;
     }
+    const staggerMult = (enemy.staggeredTimer ?? 0) > 0 ? STAGGER_DAMAGE_MULT : 1.0;
+    const totalMult = getIncomingDamageMultiplier(enemy) * staggerMult;
     const { damage, isCrit } = calculatePlayerDamage(
-      basePower * waveScale,
+      basePower * waveScale * totalMult,
       critChance,
       rng,
     );
@@ -501,7 +999,13 @@ export function applyStarfallWaveDamage(
       spellId: 'meteor_paw',
       enemyId: enemy.id,
       enemyTypeId: enemy.typeId,
+      enemyMaterial: getEnemyDefinition(enemy.typeId).materialSound,
     });
+    if (enemy.hp > 0) {
+      if (applyEnemyStagger(enemy, 22, telegraphs, events)) {
+        triggeredHitstop = true;
+      }
+    }
     hitEnemies.push(enemy);
     if (isCrit || enemy.hp <= 0) triggeredHitstop = true;
     if (enemy.hp <= 0) killedEnemies.push(enemy);
@@ -522,10 +1026,11 @@ export function castSpell(
     clampTargetPoint?: (x: number, z: number) => { x: number; z: number };
     aimWorldPos?: Vec2 | null;
     rng?: () => number;
+    telegraphs?: TelegraphZone[];
   },
 ): SpellCastResult {
   const rng = options?.rng ?? Math.random;
-  if (player.hp <= 0) {
+  if (player.hp <= 0 || isEntityStunned(player)) {
     return {
       cast: false,
       spellId,
@@ -571,7 +1076,7 @@ export function castSpell(
   const level = player.spellLevels[spellId] ?? 1;
   const spellPower = getSpellPower(spellId, level, player.stats.mag);
 
-  // Sort 4 : Soin-velours
+  // Sort 4 : Soin-velours (+ purge immédiate des débuffs actifs)
   if (spellId === 'healing_paw') {
     const instantPct = def.instantHealPct ?? 0.25;
     const rawHeal = Math.round(player.maxHp * instantPct + spellPower);
@@ -581,6 +1086,8 @@ export function castSpell(
 
     player.regenTimer = def.regenDuration ?? 3.0;
     player.regenTickAccum = 0;
+
+    purgeEntityStatuses(player, events);
 
     options?.activeSpellEffects?.push({
       id: `spell_fx_${nextSpellEffectId++}`,
@@ -725,6 +1232,10 @@ export function castSpell(
       color: def.color,
     });
 
+    const hasPerfectDodgeBuff = (player.perfectDodgeBuffTimer ?? 0) > 0;
+    const outgoingMult =
+      getOutgoingDamageMultiplier(player) *
+      (hasPerfectDodgeBuff ? PERFECT_DODGE_DAMAGE_MULT : 1.0);
     const hitEnemies: EnemyInstance[] = [];
     const killedEnemies: EnemyInstance[] = [];
     let triggeredHitstop = false;
@@ -750,8 +1261,10 @@ export function castSpell(
       );
       if (!inLine && !inArrival) continue;
 
+      const staggerMult = (enemy.staggeredTimer ?? 0) > 0 ? STAGGER_DAMAGE_MULT : 1.0;
+      const totalDmgMult = outgoingMult * getIncomingDamageMultiplier(enemy) * staggerMult;
       const { damage, isCrit } = calculatePlayerDamage(
-        spellPower,
+        spellPower * totalDmgMult,
         player.stats.critChance,
         rng,
       );
@@ -771,10 +1284,18 @@ export function castSpell(
         spellId,
         enemyId: enemy.id,
         enemyTypeId: enemy.typeId,
+        enemyMaterial: getEnemyDefinition(enemy.typeId).materialSound,
       });
+      if (enemy.hp > 0 && applyEnemyStagger(enemy, 20, options?.telegraphs, events)) {
+        triggeredHitstop = true;
+      }
       hitEnemies.push(enemy);
       if (isCrit || enemy.hp <= 0) triggeredHitstop = true;
       if (enemy.hp <= 0) killedEnemies.push(enemy);
+    }
+
+    if (hitEnemies.length > 0 && hasPerfectDodgeBuff) {
+      player.perfectDodgeBuffTimer = 0;
     }
 
     return {
@@ -802,6 +1323,15 @@ export function castSpell(
     const targetZ = lockedTarget.z;
     const castAngle = angleBetween(player.x, player.z, targetX, targetZ);
 
+    const hasPerfectDodgeBuff = (player.perfectDodgeBuffTimer ?? 0) > 0;
+    const outgoingMult =
+      getOutgoingDamageMultiplier(player) *
+      (hasPerfectDodgeBuff ? PERFECT_DODGE_DAMAGE_MULT : 1.0);
+    const effectiveSpellPower = spellPower * outgoingMult;
+    if (hasPerfectDodgeBuff) {
+      player.perfectDodgeBuffTimer = 0;
+    }
+
     const starSeeds: number[] = [];
     for (let i = 0; i < 12; i += 1) {
       starSeeds.push(rng());
@@ -822,7 +1352,7 @@ export function castSpell(
       wavesTriggered: 1,
       waveInterval: STARFALL_WAVE_INTERVAL,
       starSeeds,
-      spellDamage: spellPower,
+      spellDamage: effectiveSpellPower,
       spellCritChance: player.stats.critChance,
     });
     events.push({
@@ -847,8 +1377,10 @@ export function castSpell(
       if (!isPointInCircle(enemy.x, enemy.z, targetX, targetZ, def.radius, enemy.radius)) {
         continue;
       }
+      const staggerMult = (enemy.staggeredTimer ?? 0) > 0 ? STAGGER_DAMAGE_MULT : 1.0;
+      const totalDmgMult = getIncomingDamageMultiplier(enemy) * staggerMult;
       const { damage, isCrit } = calculatePlayerDamage(
-        spellPower,
+        effectiveSpellPower * totalDmgMult,
         player.stats.critChance,
         rng,
       );
@@ -869,7 +1401,11 @@ export function castSpell(
         spellId,
         enemyId: enemy.id,
         enemyTypeId: enemy.typeId,
+        enemyMaterial: getEnemyDefinition(enemy.typeId).materialSound,
       });
+      if (enemy.hp > 0 && applyEnemyStagger(enemy, 35, options?.telegraphs, events)) {
+        triggeredHitstop = true;
+      }
       hitEnemies.push(enemy);
       if (isCrit || enemy.hp <= 0) triggeredHitstop = true;
       if (enemy.hp <= 0) killedEnemies.push(enemy);
@@ -910,6 +1446,10 @@ export function castSpell(
     color: def.color,
   });
 
+  const hasPerfectDodgeBuff = (player.perfectDodgeBuffTimer ?? 0) > 0;
+  const outgoingMult =
+    getOutgoingDamageMultiplier(player) *
+    (hasPerfectDodgeBuff ? PERFECT_DODGE_DAMAGE_MULT : 1.0);
   const hitEnemies: EnemyInstance[] = [];
   const killedEnemies: EnemyInstance[] = [];
   let triggeredHitstop = false;
@@ -945,8 +1485,10 @@ export function castSpell(
 
     if (!hit) continue;
 
+    const staggerMult = (enemy.staggeredTimer ?? 0) > 0 ? STAGGER_DAMAGE_MULT : 1.0;
+    const totalDmgMult = outgoingMult * getIncomingDamageMultiplier(enemy) * staggerMult;
     const { damage, isCrit } = calculatePlayerDamage(
-      spellPower,
+      spellPower * totalDmgMult,
       player.stats.critChance,
       rng,
     );
@@ -958,6 +1500,31 @@ export function castSpell(
     if (spellId === 'freezepaw') {
       const slowDur = def.slowDuration ?? 3.5;
       enemy.slowTimer = Math.max(enemy.slowTimer, slowDur);
+      if (enemy.hp > 0) {
+        applyStatusEffect(
+          enemy,
+          { statusId: 'chill', chance: 1.0, durationSec: slowDur, potency: FREEZEPAW_SLOW_FACTOR },
+          events,
+          { rng, sourceId: 'freezepaw', enemyId: enemy.id, enemyTypeId: enemy.typeId },
+        );
+      }
+    } else if (spellId === 'flamepurr' && enemy.hp > 0) {
+      applyStatusEffect(
+        enemy,
+        { statusId: 'burn', chance: 0.35, durationSec: 3.5, potency: 5 },
+        events,
+        { rng, sourceId: 'flamepurr', enemyId: enemy.id, enemyTypeId: enemy.typeId },
+      );
+    } else if (spellId === 'lightnyan' && enemy.hp > 0) {
+      const applied = applyStatusEffect(
+        enemy,
+        { statusId: 'shock', chance: 0.3, durationSec: 2.5, potency: 1 },
+        events,
+        { rng, sourceId: 'lightnyan', enemyId: enemy.id, enemyTypeId: enemy.typeId },
+      );
+      if (applied) {
+        enemy.attackCooldown += 0.18;
+      }
     }
 
     // Recul léger
@@ -978,7 +1545,15 @@ export function castSpell(
       spellId,
       enemyId: enemy.id,
       enemyTypeId: enemy.typeId,
+      enemyMaterial: getEnemyDefinition(enemy.typeId).materialSound,
     });
+
+    if (enemy.hp > 0) {
+      const spellStagger = spellId === 'lightnyan' ? 18 : 16;
+      if (applyEnemyStagger(enemy, spellStagger, options?.telegraphs, events)) {
+        triggeredHitstop = true;
+      }
+    }
 
     hitEnemies.push(enemy);
     if (isCrit || enemy.hp <= 0) {
@@ -987,6 +1562,10 @@ export function castSpell(
     if (enemy.hp <= 0) {
       killedEnemies.push(enemy);
     }
+  }
+
+  if (hitEnemies.length > 0 && hasPerfectDodgeBuff) {
+    player.perfectDodgeBuffTimer = 0;
   }
 
   return {
@@ -1086,7 +1665,10 @@ export function applyDamageToPlayer(
     return { hit: false, blockedByInvuln: true, damage: 0, died: false };
   }
 
-  let damage = calculateEnemyDamage(rawEnemyAtk, player.stats.def);
+  let damage = calculateEnemyDamage(
+    rawEnemyAtk * getIncomingDamageMultiplier(player),
+    player.stats.def,
+  );
   let absorbedByShield = 0;
 
   // Absorption prioritaire par le bouclier temporaire (Égide de Ronron)
@@ -1108,6 +1690,8 @@ export function applyDamageToPlayer(
         x: player.x,
         z: player.z,
         value: 0,
+        blocked: true,
+        absorbedByShield: true,
         text: 'BOUCLIER !',
         spellId: 'aegis_purr',
       });
@@ -1134,6 +1718,7 @@ export function applyDamageToPlayer(
     x: player.x,
     z: player.z,
     value: damage,
+    ...(absorbedByShield > 0 ? { absorbedByShield: true } : {}),
   });
 
   const died = player.hp <= 0;

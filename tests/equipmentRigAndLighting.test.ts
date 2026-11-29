@@ -24,9 +24,9 @@ import {
 } from '../src/render/spriteLighting';
 import { OVERWORLD_LAMP_LIGHTS } from '../src/render/worldRenderer';
 
-describe('Priorité 1 — Squelette hiérarchique 16 os & calibration centralisée des 27 accessoires', () => {
+describe('Priorité 1 — Squelette hiérarchique 15 os & calibration centralisée des 27 accessoires', () => {
   it('définit un squelette acyclique à racine unique (pelvis) avec une morphologie cohérente', () => {
-    expect(HERO_BONE_ORDER.length).toBe(16);
+    expect(HERO_BONE_ORDER.length).toBe(15);
     const roots = HERO_BONE_ORDER.filter((id) => HERO_SKELETON_SPEC[id].parent === null);
     expect(roots).toEqual(['pelvis']);
 
@@ -91,17 +91,9 @@ describe('Priorité 1 — Squelette hiérarchique 16 os & calibration centralis�
       }
     }
 
-    // Orientation canonique vérifiée : les 4 bottes pointent vers l'extérieur (gauche = +1, droite = -1)
-    for (const bootId of ['boots_leather', 'boots_iron', 'boots_arcane', 'boots_dragon']) {
-      const cal = getEquipmentCalibration(bootId)!;
-      expect(cal.leftMirrorSign).toBe(1);
-      expect(cal.rightMirrorSign).toBe(-1);
-    }
-
     // Orientation canonique des accessoires inversés d'origine
     expect(getEquipmentCalibration('sword_wood')?.flipContentX).toBe(true);
     expect(getEquipmentCalibration('staff_arcane')?.flipContentX).toBe(true);
-    expect(getEquipmentCalibration('gloves_leather')?.flipContentX).toBe(true);
   });
 
   it('aligne exactement le pivot mécanique (poignée, sommet, semelle) sur l’origine (0, 0) de l’os parent', () => {
@@ -225,15 +217,17 @@ describe('Priorité 2 — Pipeline d’éclairage réel PBR/GLSL (12 slots dynam
     }
   });
 
-  it('associe de vraies PointLights (sans faux halos) aux armes/bijoux lumineux dans le registre PBR', () => {
+  it('associe de vraies PointLights (sans faux halos) aux armes lumineuses dans le registre PBR', () => {
     const arcaneStaff = getEquipmentCalibration('staff_arcane');
     const dragonBlade = getEquipmentCalibration('blade_dragon');
-    const yarnTrinket = getEquipmentCalibration('trinket_yarn');
+    const frostHammer = getEquipmentCalibration('hammer_frost');
+    const emberStaff = getEquipmentCalibration('staff_ember');
     const steelSword = getEquipmentCalibration('sword_steel');
 
     expect(arcaneStaff?.pbr.realLight).toBeDefined();
     expect(dragonBlade?.pbr.realLight).toBeDefined();
-    expect(yarnTrinket?.pbr.realLight).toBeDefined();
+    expect(frostHammer?.pbr.realLight).toBeDefined();
+    expect(emberStaff?.pbr.realLight).toBeDefined();
     // Une épée en acier est métallique mais non émissive
     expect(steelSword?.pbr.realLight).toBeUndefined();
     expect(steelSword?.pbr.metalness ?? 0).toBeGreaterThan(0.6);

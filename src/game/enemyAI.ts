@@ -7,23 +7,42 @@ import { getEnemyDefinition } from '../data/enemiesData';
 import { VILLAGE_SAFE_ZONE, isInsideVillage } from '../data/worldData';
 import {
   FREEZEPAW_SLOW_FACTOR,
+  PLAYER_RADIUS,
   applyDamageToPlayer,
 } from './combat';
 import {
   angleBetween,
+  angleDiff,
+  clamp,
   dist,
+  isPointInCircle,
+  isPointInCone,
+  isPointInLine,
   isTargetInTelegraph,
+  lerp,
   normalize,
   resolveCircleAABB,
   resolveCircleCircle,
 } from './math';
+import {
+  applyStatusEffect,
+  getChillSlowFactor,
+  getOutgoingDamageMultiplier,
+  isEntityStunned,
+} from './statusEffects';
 import type {
   EnemyAttackPattern,
   EnemyDefinition,
   EnemyInstance,
+  EnemyProjectile,
+  EnemyProjectileKind,
+  EnemySkillBehavior,
   EnemySpawnDef,
   GameEvent,
+  HazardZone,
+  HazardZoneKind,
   PlayerState,
+  TelegraphElement,
   TelegraphZone,
   TrapInstance,
   Vec2,
@@ -34,12 +53,48 @@ export const OVERWORLD_RESPAWN_TIME = 35;
 export const OVERWORLD_RESPAWN_MIN_PLAYER_DIST = 25;
 
 let nextTelegraphId = 1;
+let nextEnemyProjectileId = 1;
+let nextHazardZoneId = 1;
+
+function inferTelegraphElement(pattern: EnemyAttackPattern): TelegraphElement {
+  if (pattern.element) return pattern.element;
+  if (pattern.statusProc?.statusId === 'chill') return 'frost';
+  if (pattern.statusProc?.statusId === 'burn') return 'fire';
+  if (pattern.statusProc?.statusId === 'poison') return 'poison';
+  if (pattern.statusProc?.statusId === 'curse') return 'spectral';
+  return 'physical';
+}
+
+function defaultElementColor(element: TelegraphElement): string {
+  switch (element) {
+    case 'frost':
+      return '#38bdf8';
+    case 'fire':
+      return '#ff6b1a';
+    case 'poison':
+      return '#4ade80';
+    case 'spectral':
+      return '#a855f7';
+    case 'physical':
+    default:
+      return '#ff3b30';
+  }
+}
+
+const PROJECTILE_SPAWN_BEHAVIORS = new Set<EnemySkillBehavior>([
+  'goblin_dagger_throw',
+  'boomerang_bone',
+  'cheese_wheel',
+  'homing_orb',
+  'spectral_scythe',
+]);
 
 /**
  * Instancie un ennemi à partir d'un point de spawn.
  */
 export function createEnemyInstance(spawn: EnemySpawnDef): EnemyInstance {
   const def = getEnemyDefinition(spawn.typeId);
+  const isMimic = spawn.typeId === 'mimic';
   return {
     id: spawn.id,
     typeId: spawn.typeId,
@@ -53,7 +108,7 @@ export function createEnemyInstance(spawn: EnemySpawnDef): EnemyInstance {
     hp: def.maxHp,
     maxHp: def.maxHp,
     radius: def.radius,
-    state: 'idle',
+    state: isMimic ? 'disguised' : 'idle',
     stateTimer: 0,
     attackCooldown: 0.45,
     slowTimer: 0,
@@ -70,7 +125,41 @@ export function createEnemyInstance(spawn: EnemySpawnDef): EnemyInstance {
     activeLungeAngle: undefined,
     activeLungeDist: undefined,
     aggroed: false,
+    activeStatuses: [],
+    stagger: 0,
+    maxStagger: def.maxStagger ?? 0,
+    staggeredTimer: 0,
+    staggerDecayDelay: 0,
+    deathTimer: 0,
+    deathDuration: 0,
+    introPlayed: false,
+    mimicTwitchPhase: isMimic ? Math.abs(spawn.x * 1.7 + spawn.z * 2.3) % (Math.PI * 2) : 0,
   };
+}
+
+/**
+ * Déclenche la révélation d'un Mimic déguisé en coffre (interaction [E], proximité ou coup reçu).
+ */
+export function triggerMimicReveal(
+  enemy: EnemyInstance,
+  events: GameEvent[],
+): boolean {
+  if (enemy.typeId !== 'mimic' || enemy.state !== 'disguised') {
+    return false;
+  }
+  enemy.state = 'reveal';
+  enemy.stateTimer = 0.52;
+  enemy.aggroed = true;
+  enemy.attackCooldown = 0.28;
+  events.push({
+    type: 'mimic_reveal',
+    x: enemy.x,
+    z: enemy.z,
+    enemyId: enemy.id,
+    enemyTypeId: 'mimic',
+    text: 'Piège ! C’est un Mimic !',
+  });
+  return true;
 }
 
 /**
@@ -168,6 +257,80 @@ export function spawnTelegraphsForPattern(
       : (pattern.multiCount ?? 1);
 
   const created: TelegraphZone[] = [];
+  const element = inferTelegraphElement(pattern);
+  const color = pattern.color ?? defaultElementColor(element);
+  const skillBehavior: EnemySkillBehavior = pattern.skillBehavior ?? 'standard';
+
+  // Vague séquentielle (ex: Golem de Givre pics glacés radiants)
+  if (skillBehavior === 'ice_spikes_wave') {
+    const seqCount = Math.max(2, pattern.sequentialCount ?? 3);
+    const stepDelay = pattern.sequentialStepDelay ?? 0.24;
+    const stepDist = pattern.sequentialStepDist ?? 2.4;
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+    for (let i = 0; i < seqCount; i++) {
+      const distOut = 1.9 + i * stepDist;
+      const rawX = enemy.x + dirX * distOut;
+      const rawZ = enemy.z + dirZ * distOut;
+      const pos = options?.clampPoint ? options.clampPoint(rawX, rawZ) : { x: rawX, z: rawZ };
+      const tz: TelegraphZone = {
+        id: `tg_${nextTelegraphId++}`,
+        ownerId: enemy.id,
+        ownerTypeId: enemy.typeId,
+        patternId: pattern.id,
+        shape: pattern.shape,
+        x: pos.x,
+        z: pos.z,
+        angle,
+        radius: pattern.radius + i * 0.25,
+        innerRadius: pattern.innerRadius,
+        width: pattern.width,
+        arcAngle: pattern.arcAngle,
+        elapsed: 0,
+        duration,
+        delaySec: i * stepDelay,
+        damage,
+        color,
+        element,
+        skillBehavior,
+        resolved: false,
+        ...(pattern.statusProc ? { statusProc: { ...pattern.statusProc } } : {}),
+      };
+      telegraphs.push(tz);
+      created.push(tz);
+    }
+    return { created, duration };
+  }
+
+  // Croix infernale multi-directionnelle (Drak-Miaou Phase 2)
+  if (skillBehavior === 'inferno_cross') {
+    for (let i = 0; i < 4; i++) {
+      const lineAngle = angle + (i * Math.PI) / 2;
+      const tz: TelegraphZone = {
+        id: `tg_${nextTelegraphId++}`,
+        ownerId: enemy.id,
+        ownerTypeId: enemy.typeId,
+        patternId: pattern.id,
+        shape: 'line',
+        x: enemy.x,
+        z: enemy.z,
+        angle: lineAngle,
+        radius: pattern.radius,
+        width: pattern.width ?? 2.3,
+        elapsed: 0,
+        duration,
+        damage,
+        color,
+        element,
+        skillBehavior,
+        resolved: false,
+        ...(pattern.statusProc ? { statusProc: { ...pattern.statusProc } } : {}),
+      };
+      telegraphs.push(tz);
+      created.push(tz);
+    }
+    return { created, duration };
+  }
 
   if (count <= 1) {
     const basePos = pattern.targetAtPlayer
@@ -177,6 +340,7 @@ export function spawnTelegraphsForPattern(
       ? options.clampPoint(basePos.x, basePos.z)
       : basePos;
 
+    const halfArc = (pattern.arcAngle ?? Math.PI * 0.43) * 0.5;
     const tz: TelegraphZone = {
       id: `tg_${nextTelegraphId++}`,
       ownerId: enemy.id,
@@ -193,8 +357,18 @@ export function spawnTelegraphsForPattern(
       elapsed: 0,
       duration,
       damage,
-      color: pattern.color ?? '#ff3b30',
+      color,
+      element,
+      skillBehavior,
+      ...(skillBehavior === 'flame_jet_sweep'
+        ? {
+            sweepProgress: 0,
+            sweepStartAngle: angle - halfArc,
+            sweepEndAngle: angle + halfArc,
+          }
+        : {}),
       resolved: false,
+      ...(pattern.statusProc ? { statusProc: { ...pattern.statusProc } } : {}),
     };
     telegraphs.push(tz);
     created.push(tz);
@@ -232,8 +406,11 @@ export function spawnTelegraphsForPattern(
       elapsed: 0,
       duration,
       damage,
-      color: pattern.color ?? '#ff3b30',
+      color,
+      element,
+      skillBehavior,
       resolved: false,
+      ...(pattern.statusProc ? { statusProc: { ...pattern.statusProc } } : {}),
     };
     telegraphs.push(tz);
     created.push(tz);
@@ -287,6 +464,224 @@ export interface TelegraphUpdateResult {
   resolvedCount: number;
 }
 
+function spawnSkillProjectilesFromTelegraph(
+  tz: TelegraphZone,
+  owner: EnemyInstance | undefined,
+  pattern: EnemyAttackPattern | undefined,
+  enemyProjectiles: EnemyProjectile[],
+  events: GameEvent[],
+): void {
+  const behavior = tz.skillBehavior ?? pattern?.skillBehavior ?? 'standard';
+  if (!PROJECTILE_SPAWN_BEHAVIORS.has(behavior)) return;
+
+  const ownerTypeId = tz.ownerTypeId ?? owner?.typeId ?? 'mouse_goblin';
+  const originX = owner ? owner.x : tz.x;
+  const originZ = owner ? owner.z : tz.z;
+  const element = tz.element ?? 'physical';
+  const count = Math.max(1, pattern?.projectileCount ?? 1);
+  const spreadRad = ((pattern?.projectileSpreadDeg ?? 0) * Math.PI) / 180;
+  const speed = pattern?.projectileSpeed ?? 11.0;
+  const radius = pattern?.projectileRadius ?? 0.5;
+  const maxRange = pattern?.projectileRange ?? Math.max(8, tz.radius);
+
+  let kind: EnemyProjectileKind = 'dagger';
+  let color = tz.color ?? '#ff3b30';
+  let accentColor = '#ffffff';
+  let isBoomerang = false;
+  let piercing = false;
+  let homingTurnRate: number | undefined;
+
+  if (behavior === 'goblin_dagger_throw') {
+    kind = 'dagger';
+    color = '#4ade80';
+    accentColor = '#b9ff8a';
+  } else if (behavior === 'boomerang_bone') {
+    kind = 'fishbone';
+    color = '#e8e4d5';
+    accentColor = '#a855f7';
+    isBoomerang = true;
+    piercing = true;
+  } else if (behavior === 'cheese_wheel') {
+    kind = 'cheese_wheel';
+    color = '#f5c542';
+    accentColor = '#ffe999';
+    piercing = true;
+  } else if (behavior === 'homing_orb') {
+    kind = 'spectral_orb';
+    color = '#a855f7';
+    accentColor = '#e9b8ff';
+    homingTurnRate = pattern?.homingTurnRate ?? 2.1;
+  } else if (behavior === 'spectral_scythe') {
+    kind = 'spectral_scythe';
+    color = '#a855f7';
+    accentColor = '#e9b8ff';
+    piercing = true;
+  }
+
+  for (let i = 0; i < count; i++) {
+    const offset =
+      count <= 1 ? 0 : ((i / (count - 1)) - 0.5) * spreadRad;
+    const angle = tz.angle + offset;
+    const vx = Math.cos(angle) * speed;
+    const vz = Math.sin(angle) * speed;
+    const proj: EnemyProjectile = {
+      id: `eproj_${nextEnemyProjectileId++}`,
+      ownerId: tz.ownerId,
+      ownerTypeId,
+      patternId: tz.patternId,
+      kind,
+      x: originX + Math.cos(angle) * 0.85,
+      z: originZ + Math.sin(angle) * 0.85,
+      startX: originX,
+      startZ: originZ,
+      vx,
+      vz,
+      speed,
+      radius,
+      distanceTraveled: 0,
+      maxRange,
+      age: 0,
+      maxAge: isBoomerang ? 3.8 : Math.max(1.8, maxRange / Math.max(1, speed) + 0.6),
+      damage: tz.damage,
+      element,
+      color,
+      accentColor,
+      ...(tz.statusProc ? { statusProc: { ...tz.statusProc } } : {}),
+      ...(homingTurnRate ? { homingTurnRate } : {}),
+      ...(isBoomerang
+        ? {
+            isBoomerang: true,
+            returning: false,
+            hitPlayerOnOutbound: false,
+            hitPlayerOnInbound: false,
+            returnSpeed: pattern?.boomerangReturnSpeed ?? speed * 1.08,
+          }
+        : {}),
+      ...(piercing ? { piercing: true } : {}),
+      spinAngle: 0,
+    };
+    enemyProjectiles.push(proj);
+    events.push({
+      type: 'enemy_projectile_spawned',
+      x: proj.x,
+      z: proj.z,
+      angle,
+      radius: proj.radius,
+      enemyId: tz.ownerId,
+      enemyTypeId: ownerTypeId,
+      patternId: tz.patternId,
+      element,
+      color,
+      accentColor,
+      projectileKind: kind,
+    });
+  }
+}
+
+function spawnHazardZoneFromTelegraph(
+  tz: TelegraphZone,
+  owner: EnemyInstance | undefined,
+  pattern: EnemyAttackPattern | undefined,
+  hazardZones: HazardZone[],
+  events: GameEvent[],
+): void {
+  const behavior = tz.skillBehavior ?? pattern?.skillBehavior ?? 'standard';
+  const ownerTypeId = tz.ownerTypeId ?? owner?.typeId ?? 'slime_yarn';
+  let kind: HazardZoneKind | null = null;
+  let element: TelegraphElement = tz.element ?? 'physical';
+  let color = tz.color ?? '#ff3b30';
+  let tickInterval = 0.55;
+  let slowFactor = pattern?.hazardSlowFactor;
+
+  switch (behavior) {
+    case 'slime_splatter':
+      kind = 'slime_puddle';
+      element = tz.element ?? 'poison';
+      color = tz.patternId === 'yarn_bounce' ? '#ff70a6' : '#4ade80';
+      slowFactor = slowFactor ?? 0.35;
+      tickInterval = 0.65;
+      break;
+    case 'thorn_burst':
+      kind = 'thorn_patch';
+      element = 'physical';
+      color = '#a64d79';
+      tickInterval = 0.55;
+      break;
+    case 'toxic_miasma':
+      kind = 'toxic_miasma';
+      element = tz.element ?? 'poison';
+      color = tz.element === 'spectral' ? '#a855f7' : '#4ade80';
+      slowFactor = slowFactor ?? 0.25;
+      tickInterval = 0.5;
+      break;
+    case 'abyssal_fissure':
+      kind = 'abyssal_fissure';
+      element = 'spectral';
+      color = '#a855f7';
+      tickInterval = 0.5;
+      break;
+    case 'meteor_rain':
+    case 'thermal_shockwave':
+    case 'inferno_cross':
+      kind = 'scorch_crater';
+      element = 'fire';
+      color = '#ff6b1a';
+      tickInterval = 0.5;
+      break;
+    case 'ice_spikes_wave':
+      kind = 'frost_patch';
+      element = 'frost';
+      color = '#38bdf8';
+      slowFactor = slowFactor ?? 0.3;
+      tickInterval = 0.65;
+      break;
+    default:
+      return;
+  }
+
+  const duration = pattern?.hazardDurationSec ?? 3.4;
+  const radius = pattern?.hazardRadius ?? Math.min(3.2, tz.radius);
+  const damagePerTick = Math.max(1, pattern?.hazardDamagePerSec ? Math.round(pattern.hazardDamagePerSec * tickInterval) : 3);
+  const isLine = kind === 'abyssal_fissure' || behavior === 'inferno_cross';
+  const hx = tz.x;
+  const hz = tz.z;
+
+  const zone: HazardZone = {
+    id: `haz_${nextHazardZoneId++}`,
+    ownerId: tz.ownerId,
+    ownerTypeId,
+    patternId: tz.patternId,
+    kind,
+    x: hx,
+    z: hz,
+    radius,
+    ...(isLine ? { length: tz.radius, width: tz.width ?? 2.1, angle: tz.angle } : {}),
+    elapsed: 0,
+    duration,
+    tickInterval,
+    tickAccum: 0,
+    damagePerTick,
+    ...(slowFactor ? { slowFactor } : {}),
+    ...(tz.statusProc ? { statusProc: { ...tz.statusProc } } : {}),
+    element,
+    color,
+  };
+  hazardZones.push(zone);
+  events.push({
+    type: 'hazard_zone_spawned',
+    x: hx,
+    z: hz,
+    angle: tz.angle,
+    radius,
+    enemyId: tz.ownerId,
+    enemyTypeId: ownerTypeId,
+    patternId: tz.patternId,
+    element,
+    color,
+    hazardKind: kind,
+  });
+}
+
 /**
  * Fait progresser les télégraphes et résout exactement ceux dont `elapsed >= duration`.
  * Les télégraphes dont l'ennemi propriétaire vient de mourir sont annulés proprement.
@@ -297,6 +692,11 @@ export function updateTelegraphs(
   player: PlayerState,
   dt: number,
   events: GameEvent[],
+  options?: {
+    rng?: () => number;
+    enemyProjectiles?: EnemyProjectile[];
+    hazardZones?: HazardZone[];
+  },
 ): TelegraphUpdateResult {
   let playerHit = false;
   let playerDied = false;
@@ -307,6 +707,7 @@ export function updateTelegraphs(
     return { playerHit, playerDied, maxShake, resolvedCount };
   }
 
+  const rng = options?.rng ?? Math.random;
   const enemyById = new Map<string, EnemyInstance>();
   for (const enemy of enemies) {
     enemyById.set(enemy.id, enemy);
@@ -317,9 +718,23 @@ export function updateTelegraphs(
   for (const tz of telegraphs) {
     if (tz.resolved) continue;
 
-    // Annule un télégraphe si l'ennemi qui le préparait est mort
+    // Annule un télégraphe si l'ennemi qui le préparait est mort, brisé (staggered) ou étourdi
     const owner = enemyById.get(tz.ownerId);
-    if (owner && (owner.state === 'dead' || owner.hp <= 0)) {
+    if (
+      owner &&
+      (owner.state === 'dead' ||
+        owner.hp <= 0 ||
+        owner.state === 'staggered' ||
+        (owner.staggeredTimer ?? 0) > 0 ||
+        isEntityStunned(owner))
+    ) {
+      continue;
+    }
+
+    // Délai séquentiel avant démarrage du remplissage (ex: pics de glace du Golem)
+    if ((tz.delaySec ?? 0) > 0) {
+      tz.delaySec = Math.max(0, (tz.delaySec ?? 0) - dt);
+      remaining.push(tz);
       continue;
     }
 
@@ -327,6 +742,11 @@ export function updateTelegraphs(
     if (tz.elapsed >= tz.duration) {
       tz.resolved = true;
       resolvedCount += 1;
+
+      const resolvedEnemyTypeId = tz.ownerTypeId ?? owner?.typeId;
+      const resolvedDef = resolvedEnemyTypeId ? getEnemyDefinition(resolvedEnemyTypeId) : undefined;
+      const pattern = resolvedDef?.patterns.find((p) => p.id === tz.patternId);
+      const behavior: EnemySkillBehavior = tz.skillBehavior ?? pattern?.skillBehavior ?? 'standard';
 
       events.push({
         type: 'telegraph_impact',
@@ -336,27 +756,54 @@ export function updateTelegraphs(
         radius: tz.radius,
         shape: tz.shape,
         color: tz.color,
+        element: tz.element,
         enemyId: tz.ownerId,
-        enemyTypeId: tz.ownerTypeId ?? owner?.typeId,
+        enemyTypeId: resolvedEnemyTypeId,
+        enemyMaterial: resolvedDef?.materialSound,
         patternId: tz.patternId,
       });
 
       const isBossAttack = owner?.isBoss ?? false;
       maxShake = Math.max(maxShake, isBossAttack ? 0.55 : 0.14);
 
-      if (isTargetInTelegraph(tz, player.x, player.z, 0)) {
-        const hitResult = applyDamageToPlayer(
-          player,
-          tz.damage,
-          tz.x,
-          tz.z,
-          events,
-        );
-        if (hitResult.hit) {
-          playerHit = true;
-          maxShake = Math.max(maxShake, isBossAttack ? 0.6 : 0.35);
-          if (hitResult.died) {
-            playerDied = true;
+      if (PROJECTILE_SPAWN_BEHAVIORS.has(behavior) && options?.enemyProjectiles) {
+        spawnSkillProjectilesFromTelegraph(tz, owner, pattern, options.enemyProjectiles, events);
+      } else {
+        if (behavior === 'flame_jet_sweep' && owner && owner.state !== 'dead' && owner.hp > 0) {
+          const halfArc = (tz.arcAngle ?? Math.PI * 0.43) * 0.5;
+          owner.activeSweepStartAngle = tz.sweepStartAngle ?? (tz.angle - halfArc);
+          owner.activeSweepEndAngle = tz.sweepEndAngle ?? (tz.angle + halfArc);
+          owner.activeSweepElapsed = 0;
+          owner.activeSweepDuration = pattern?.sweepDurationSec ?? 0.85;
+          owner.activeSweepTickAccum = 0;
+          owner.activeSweepPatternId = tz.patternId;
+        }
+
+        if (options?.hazardZones) {
+          spawnHazardZoneFromTelegraph(tz, owner, pattern, options.hazardZones, events);
+        }
+
+        if (isTargetInTelegraph(tz, player.x, player.z, 0)) {
+          const outgoingScale = owner ? getOutgoingDamageMultiplier(owner) : 1.0;
+          const hitResult = applyDamageToPlayer(
+            player,
+            Math.max(1, Math.round(tz.damage * outgoingScale)),
+            tz.x,
+            tz.z,
+            events,
+          );
+          if (hitResult.hit) {
+            playerHit = true;
+            maxShake = Math.max(maxShake, isBossAttack ? 0.6 : 0.35);
+            if (hitResult.damage > 0 && player.hp > 0 && tz.statusProc) {
+              applyStatusEffect(player, tz.statusProc, events, {
+                rng,
+                sourceId: tz.ownerId,
+              });
+            }
+            if (hitResult.died) {
+              playerDied = true;
+            }
           }
         }
       }
@@ -371,6 +818,215 @@ export function updateTelegraphs(
   }
 
   return { playerHit, playerDied, maxShake, resolvedCount };
+}
+
+export interface EnemyProjectileUpdateResult {
+  playerHit: boolean;
+  playerDied: boolean;
+  maxShake: number;
+}
+
+/**
+ * Met à jour tous les projectiles ennemis (linéaires, meules roulantes, orbes guidés, os boomerang).
+ */
+export function updateEnemyProjectiles(
+  projectiles: EnemyProjectile[],
+  enemies: EnemyInstance[],
+  player: PlayerState,
+  dt: number,
+  events: GameEvent[],
+  options?: {
+    rng?: () => number;
+    isObstacleHit?: (x: number, z: number, radius: number) => boolean;
+  },
+): EnemyProjectileUpdateResult {
+  let playerHit = false;
+  let playerDied = false;
+  let maxShake = 0;
+  if (projectiles.length === 0 || dt <= 0) {
+    return { playerHit, playerDied, maxShake };
+  }
+
+  const rng = options?.rng ?? Math.random;
+  const enemyById = new Map<string, EnemyInstance>();
+  for (const enemy of enemies) {
+    enemyById.set(enemy.id, enemy);
+  }
+
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    p.age += dt;
+    p.spinAngle = (p.spinAngle ?? 0) + dt * 14;
+    if (p.age >= p.maxAge) {
+      projectiles.splice(i, 1);
+      continue;
+    }
+
+    const owner = enemyById.get(p.ownerId);
+
+    // Guidage progressif (orbes spectraux du Roi Rat-Spectre)
+    if (p.homingTurnRate && p.homingTurnRate > 0 && !p.returning && player.hp > 0) {
+      const currentAngle = Math.atan2(p.vz, p.vx);
+      const desiredAngle = angleBetween(p.x, p.z, player.x, player.z);
+      const delta = angleDiff(currentAngle, desiredAngle);
+      const maxTurn = p.homingTurnRate * dt;
+      const nextAngle = currentAngle + clamp(delta, -maxTurn, maxTurn);
+      p.vx = Math.cos(nextAngle) * p.speed;
+      p.vz = Math.sin(nextAngle) * p.speed;
+    }
+
+    // Boomerang : demi-tour vers le lanceur après maxRange ou mur
+    if (p.isBoomerang && p.returning) {
+      const targetX = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.x : p.startX;
+      const targetZ = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.z : p.startZ;
+      const dir = normalize(targetX - p.x, targetZ - p.z);
+      const retSpeed = p.returnSpeed ?? p.speed * 1.08;
+      p.vx = dir.x * retSpeed;
+      p.vz = dir.z * retSpeed;
+    }
+
+    const stepDist = Math.hypot(p.vx, p.vz) * dt;
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+    p.distanceTraveled += stepDist;
+
+    if (p.isBoomerang && p.returning) {
+      const targetX = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.x : p.startX;
+      const targetZ = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.z : p.startZ;
+      if (dist(p.x, p.z, targetX, targetZ) <= 0.95) {
+        projectiles.splice(i, 1);
+        continue;
+      }
+    }
+
+    const hitObstacle = options?.isObstacleHit?.(p.x, p.z, p.radius * 0.7) ?? false;
+    if (hitObstacle || (!p.returning && p.distanceTraveled >= p.maxRange)) {
+      if (p.isBoomerang && !p.returning) {
+        p.returning = true;
+        p.distanceTraveled = 0;
+        p.vx = -p.vx;
+        p.vz = -p.vz;
+      } else {
+        projectiles.splice(i, 1);
+        continue;
+      }
+    }
+
+    // Collision projectile -> joueur
+    if (player.hp > 0 && dist(p.x, p.z, player.x, player.z) <= p.radius + PLAYER_RADIUS * 0.85) {
+      const canHit =
+        !p.isBoomerang || (p.returning ? !p.hitPlayerOnInbound : !p.hitPlayerOnOutbound);
+      if (canHit) {
+        const outgoingScale = owner ? getOutgoingDamageMultiplier(owner) : 1.0;
+        const hitResult = applyDamageToPlayer(
+          player,
+          Math.max(1, Math.round(p.damage * outgoingScale)),
+          p.x,
+          p.z,
+          events,
+        );
+        if (hitResult.hit) {
+          playerHit = true;
+          maxShake = Math.max(maxShake, owner?.isBoss ? 0.42 : 0.25);
+          if (p.isBoomerang) {
+            if (p.returning) {
+              p.hitPlayerOnInbound = true;
+            } else {
+              p.hitPlayerOnOutbound = true;
+            }
+          }
+          if (hitResult.damage > 0 && player.hp > 0 && p.statusProc) {
+            applyStatusEffect(player, p.statusProc, events, {
+              rng,
+              sourceId: p.ownerId,
+            });
+          }
+          if (hitResult.died) {
+            playerDied = true;
+          }
+          if (!p.piercing && !p.isBoomerang) {
+            projectiles.splice(i, 1);
+            continue;
+          }
+        }
+      }
+    }
+  }
+
+  return { playerHit, playerDied, maxShake };
+}
+
+export interface HazardZoneUpdateResult {
+  playerHit: boolean;
+  playerDied: boolean;
+  slowFactor: number;
+}
+
+/**
+ * Met à jour les zones persistantes au sol (flaques, ronces, miasmes, cratères, fissures abyssales).
+ */
+export function updateHazardZones(
+  zones: HazardZone[],
+  player: PlayerState,
+  dt: number,
+  events: GameEvent[],
+  options?: { rng?: () => number },
+): HazardZoneUpdateResult {
+  let playerHit = false;
+  let playerDied = false;
+  let slowFactor = 0;
+  if (zones.length === 0 || dt <= 0) {
+    return { playerHit, playerDied, slowFactor };
+  }
+
+  const rng = options?.rng ?? Math.random;
+
+  for (let i = zones.length - 1; i >= 0; i--) {
+    const z = zones[i];
+    z.elapsed += dt;
+    if (z.elapsed >= z.duration) {
+      zones.splice(i, 1);
+      continue;
+    }
+
+    if (player.hp <= 0) continue;
+
+    const inside =
+      z.length !== undefined && z.width !== undefined && z.angle !== undefined
+        ? isPointInLine(player.x, player.z, z.x, z.z, z.angle, z.length, z.width, PLAYER_RADIUS * 0.4)
+        : isPointInCircle(player.x, player.z, z.x, z.z, z.radius, PLAYER_RADIUS * 0.35);
+
+    if (!inside) {
+      z.tickAccum = Math.min(z.tickAccum, z.tickInterval * 0.5);
+      continue;
+    }
+
+    if (z.slowFactor && z.slowFactor > slowFactor) {
+      slowFactor = z.slowFactor;
+    }
+
+    z.tickAccum += dt;
+    if (z.tickAccum >= z.tickInterval) {
+      z.tickAccum -= z.tickInterval;
+      if (z.damagePerTick > 0) {
+        const hitResult = applyDamageToPlayer(player, z.damagePerTick, z.x, z.z, events);
+        if (hitResult.hit) {
+          playerHit = true;
+          if (hitResult.damage > 0 && player.hp > 0 && z.statusProc) {
+            applyStatusEffect(player, z.statusProc, events, {
+              rng,
+              sourceId: z.ownerId,
+            });
+          }
+          if (hitResult.died) {
+            playerDied = true;
+          }
+        }
+      }
+    }
+  }
+
+  return { playerHit, playerDied, slowFactor };
 }
 
 export interface EnemyUpdateOptions {
@@ -424,8 +1080,24 @@ export function updateEnemies(
   for (const enemy of enemies) {
     const def = getEnemyDefinition(enemy.typeId);
 
-    // --- Ennemi mort : gestion respawn Overworld (35 s si joueur > 25 u) ---
+    // --- Ennemi mort : projection de recul (deathTimer > 0) + respawn Overworld (35 s si joueur > 25 u) ---
     if (enemy.state === 'dead') {
+      if ((enemy.deathTimer ?? 0) > 0) {
+        enemy.deathTimer = Math.max(0, (enemy.deathTimer ?? 0) - dt);
+        const kx = enemy.knockbackVx ?? 0;
+        const kz = enemy.knockbackVz ?? 0;
+        if (Math.hypot(kx, kz) > 0.08) {
+          const next = resolvePos(enemy.x + kx * dt, enemy.z + kz * dt, enemy.radius);
+          enemy.x = next.x;
+          enemy.z = next.z;
+          const damp = Math.exp(-8.5 * dt);
+          enemy.knockbackVx = kx * damp;
+          enemy.knockbackVz = kz * damp;
+        } else {
+          enemy.knockbackVx = 0;
+          enemy.knockbackVz = 0;
+        }
+      }
       if (zoneId === 'overworld' && !enemy.isBoss) {
         if (enemy.respawnTimer > 0) {
           enemy.respawnTimer = Math.max(0, enemy.respawnTimer - dt);
@@ -441,7 +1113,7 @@ export function updateEnemies(
             enemy.x = enemy.homeX;
             enemy.z = enemy.homeZ;
             enemy.hp = enemy.maxHp;
-            enemy.state = 'idle';
+            enemy.state = enemy.typeId === 'mimic' ? 'disguised' : 'idle';
             enemy.stateTimer = 0;
             enemy.attackCooldown = 0.5;
             enemy.slowTimer = 0;
@@ -449,6 +1121,12 @@ export function updateEnemies(
             enemy.aggroed = false;
             enemy.knockbackVx = 0;
             enemy.knockbackVz = 0;
+            enemy.deathTimer = 0;
+            enemy.deathDuration = 0;
+            enemy.activeStatuses = [];
+            enemy.stagger = 0;
+            enemy.staggeredTimer = 0;
+            enemy.staggerDecayDelay = 0;
           }
         }
       }
@@ -464,6 +1142,13 @@ export function updateEnemies(
     }
     if (enemy.attackCooldown > 0) {
       enemy.attackCooldown = Math.max(0, enemy.attackCooldown - dt);
+    }
+    if ((enemy.staggeredTimer ?? 0) <= 0 && (enemy.stagger ?? 0) > 0) {
+      if ((enemy.staggerDecayDelay ?? 0) > 0) {
+        enemy.staggerDecayDelay = Math.max(0, (enemy.staggerDecayDelay ?? 0) - dt);
+      } else {
+        enemy.stagger = Math.max(0, (enemy.stagger ?? 0) - 10 * dt);
+      }
     }
 
     // Transition Phase 2 (Boss Dragon <= 50 % PV)
@@ -492,14 +1177,129 @@ export function updateEnemies(
       }
     }
 
+    // Posture brisée (staggered) ou étourdissement (stun) : bloque tout déplacement / attaque
+    if (enemy.state === 'staggered' || (enemy.staggeredTimer ?? 0) > 0) {
+      enemy.vx = 0;
+      enemy.vz = 0;
+      enemy.activeSweepDuration = undefined;
+      enemy.activeSweepElapsed = undefined;
+      enemy.staggeredTimer = Math.max(0, (enemy.staggeredTimer ?? 0) - dt);
+      enemy.stateTimer = enemy.staggeredTimer;
+      if (enemy.staggeredTimer <= 0) {
+        enemy.staggeredTimer = 0;
+        enemy.state = 'chase';
+        enemy.stateTimer = 0;
+      }
+      continue;
+    }
+
+    if (isEntityStunned(enemy)) {
+      enemy.vx = 0;
+      enemy.vz = 0;
+      enemy.activeSweepDuration = undefined;
+      enemy.activeSweepElapsed = undefined;
+      if (
+        enemy.state === 'windup' ||
+        enemy.activePatternId !== undefined ||
+        enemy.activeLungeAngle !== undefined ||
+        enemy.activeLungeDist !== undefined
+      ) {
+        enemy.state = 'recover';
+        enemy.stateTimer = Math.max(enemy.stateTimer, 0.35);
+        enemy.attackCooldown = Math.max(enemy.attackCooldown, 0.6);
+        enemy.activePatternId = undefined;
+        enemy.activeLungeAngle = undefined;
+        enemy.activeLungeDist = undefined;
+        for (let t = telegraphs.length - 1; t >= 0; t--) {
+          if (telegraphs[t].ownerId === enemy.id) {
+            telegraphs[t].resolved = true;
+            telegraphs.splice(t, 1);
+          }
+        }
+      }
+      continue;
+    }
+
+    // Souffle continu balayant (Drak-Miaou `flame_jet_sweep`)
+    if ((enemy.activeSweepDuration ?? 0) > 0) {
+      const sweepDur = enemy.activeSweepDuration ?? 0.85;
+      enemy.activeSweepElapsed = (enemy.activeSweepElapsed ?? 0) + dt;
+      enemy.activeSweepTickAccum = (enemy.activeSweepTickAccum ?? 0) + dt;
+      const t = clamp((enemy.activeSweepElapsed ?? 0) / Math.max(0.05, sweepDur), 0, 1);
+      const startA = enemy.activeSweepStartAngle ?? 0;
+      const endA = enemy.activeSweepEndAngle ?? 0;
+      const beamAngle = lerp(startA, endA, t);
+      if (enemy.activeSweepTickAccum >= 0.2) {
+        enemy.activeSweepTickAccum -= 0.2;
+        if (
+          player.hp > 0 &&
+          isPointInCone(player.x, player.z, enemy.x, enemy.z, beamAngle, 9.4, 0.5, PLAYER_RADIUS * 0.4)
+        ) {
+          const hitResult = applyDamageToPlayer(
+            player,
+            Math.max(1, Math.round(def.atk * 0.48 * getOutgoingDamageMultiplier(enemy))),
+            enemy.x,
+            enemy.z,
+            events,
+          );
+          if (hitResult.hit && hitResult.damage > 0 && player.hp > 0) {
+            applyStatusEffect(
+              player,
+              { statusId: 'burn', chance: 0.45, durationSec: 3.5, potency: 6 },
+              events,
+              { rng: options?.rng, sourceId: enemy.id },
+            );
+          }
+        }
+      }
+      if ((enemy.activeSweepElapsed ?? 0) >= sweepDur) {
+        enemy.activeSweepDuration = undefined;
+        enemy.activeSweepElapsed = undefined;
+        enemy.activeSweepTickAccum = undefined;
+        enemy.activeSweepPatternId = undefined;
+      }
+    }
+
     const dPlayer = dist(enemy.x, enemy.z, player.x, player.z);
+    const chillFactor = Math.max(
+      enemy.slowTimer > 0 ? FREEZEPAW_SLOW_FACTOR : 0,
+      getChillSlowFactor(enemy),
+    );
     const speedMult =
-      (enemy.slowTimer > 0 ? 1 - FREEZEPAW_SLOW_FACTOR : 1) *
+      (1 - chillFactor) *
       (enemy.phase === 2 && def.phaseTwoSpeedMult ? def.phaseTwoSpeedMult : 1);
     const effectiveSpeed = def.speed * speedMult;
 
     // --- Machine à états IA ---
-    if (enemy.state === 'idle') {
+    if (enemy.state === 'disguised') {
+      enemy.vx = 0;
+      enemy.vz = 0;
+      enemy.mimicTwitchPhase = (enemy.mimicTwitchPhase ?? 0) + dt;
+      if (
+        player.hp > 0 &&
+        !playerInVillage &&
+        (dPlayer <= def.aggroRange || enemy.aggroed || enemy.hp < enemy.maxHp)
+      ) {
+        if (Math.abs(player.x - enemy.x) > 0.05) {
+          enemy.facingX = player.x >= enemy.x ? 1 : -1;
+        }
+        triggerMimicReveal(enemy, events);
+      }
+      continue;
+    } else if (enemy.state === 'reveal') {
+      enemy.vx = 0;
+      enemy.vz = 0;
+      if (Math.abs(player.x - enemy.x) > 0.05) {
+        enemy.facingX = player.x >= enemy.x ? 1 : -1;
+      }
+      enemy.stateTimer -= dt;
+      if (enemy.stateTimer <= 0) {
+        enemy.state = 'chase';
+        enemy.stateTimer = 0;
+        enemy.attackCooldown = Math.min(enemy.attackCooldown, 0.22);
+      }
+      continue;
+    } else if (enemy.state === 'idle') {
       enemy.vx = 0;
       enemy.vz = 0;
 
@@ -569,6 +1369,18 @@ export function updateEnemies(
           enemy.activePatternId = pattern.id;
           enemy.vx = 0;
           enemy.vz = 0;
+
+          events.push({
+            type: 'enemy_telegraph',
+            x: enemy.x,
+            z: enemy.z,
+            angle: angleBetween(enemy.x, enemy.z, player.x, player.z),
+            enemyId: enemy.id,
+            enemyTypeId: enemy.typeId,
+            enemyMaterial: def.materialSound,
+            patternId: pattern.id,
+            shape: pattern.shape,
+          });
 
           if (pattern.lungeOnImpact) {
             enemy.activeLungeAngle = angleBetween(

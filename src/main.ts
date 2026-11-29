@@ -6,13 +6,22 @@ import {
   type WeatherAudioState,
   type WeatherAudioStatus,
 } from './audio/audioEngine';
+import { DUNGEONS } from './data/dungeonsData';
 import { ALL_NEW_ISLANDS, NEW_ISLANDS } from './data/worldIslands';
 import { GameEngine } from './game/gameEngine';
 import { InputManager } from './game/input';
 import { addEquipment } from './game/progression';
+import { sampleShorelineField } from './game/shorelineNavigation';
 import type {
+  ActiveModal,
+  AudioBusVolumes,
+  AudioPrefs,
+  BestiaryState,
+  EnemyTypeId,
   EquipSlot,
   GameEvent,
+  GameOptions,
+  GraphicsQualityPreset,
   IslandId,
   MusicTrackId,
   OwnedEquipment,
@@ -20,11 +29,14 @@ import type {
   QuestProgress,
   ShipMode,
   SpeakerPortraitId,
+  WildlifeDensity,
   ZoneId,
 } from './game/types';
+import type { HeroDirection8 } from './game/heroDirection';
 import { EffectsRenderer } from './render/effectsRenderer';
 import { EntityRenderer } from './render/entityRenderer';
 import { FloatingTextManager } from './render/floatingText';
+import { sharedModelRegistry } from './render/modelRegistry';
 import {
   SPRITE_LIGHT_COUNT,
   getSpriteLightSlotSnapshot,
@@ -46,9 +58,14 @@ import {
   type TorchLightPosition,
   WorldRenderer,
 } from './render/worldRenderer';
+import { WildlifeSystem } from './render/wildlifeSystem';
 import { HudController } from './ui/hudController';
 import { MinimapController } from './ui/minimapController';
-import { ModalsController } from './ui/modalsController';
+import {
+  type ForgeTab,
+  type JournalTab,
+  ModalsController,
+} from './ui/modalsController';
 import { ScreensController } from './ui/screensController';
 
 // ============================================================================
@@ -57,6 +74,7 @@ import { ScreensController } from './ui/screensController';
 // ============================================================================
 
 const MAX_DELTA_SEC = 0.05;
+const FORGE_HEARTH_POS = { x: 8.15, z: 21.1 } as const;
 
 const STATIC_PORTRAIT_IDS: readonly SpeakerPortraitId[] = [
   'miaou_sprit',
@@ -76,9 +94,26 @@ export interface CatQuestQaHook {
     islandId: IslandId;
     inVillage: boolean;
     time: number;
+    timeScale: number;
+    lowHpActive: boolean;
+    lowHpIntensity: number;
+    playerProjectilesCount: number;
+    enemyProjectilesCount: number;
+    hazardZonesCount: number;
+    lootDropsCount: number;
+    cinematic: {
+      kind: string;
+      bossTypeId: string;
+      stage: string;
+      elapsed: number;
+    } | null;
+    wildlifeDensity: WildlifeDensity;
+    options: Readonly<GameOptions>;
+    bestiary: Readonly<BestiaryState>;
     player: {
       x: number;
       z: number;
+      dir8: HeroDirection8;
       elevationY: number;
       onShipDeck: boolean;
       hp: number;
@@ -91,6 +126,8 @@ export interface CatQuestQaHook {
       xpToNext: number;
       gold: number;
       hasRunicKey: boolean;
+      perfectDodgeBuffTimer: number;
+      activeStatuses: ReadonlyArray<{ id: string; remainingSec: number }>;
       equipped: Record<EquipSlot, string>;
       stats: { atk: number; mag: number; def: number; critChance: number };
       spellLevels: Record<string, number>;
@@ -123,6 +160,9 @@ export interface CatQuestQaHook {
       hp: number;
       maxHp: number;
       phase: 1 | 2;
+      stagger: number;
+      maxStagger: number;
+      staggeredTimer: number;
     } | null;
     enemiesAlive: number;
     enemiesTotal: number;
@@ -174,10 +214,13 @@ export interface CatQuestQaHook {
     frameCount: number;
     textureCount: number;
     hdAssetsLoaded: boolean;
+    modelsLoadedCount: number;
     zoneId: string;
     musicTrack: MusicTrackId | null;
     audioMuted: boolean;
     audioVolume: number;
+    audioBuses: Readonly<AudioBusVolumes>;
+    audioPrefs: Readonly<AudioPrefs>;
     audioUnlocked: boolean;
     weatherAudio: WeatherAudioStatus;
     hasSave: boolean;
@@ -187,10 +230,21 @@ export interface CatQuestQaHook {
     triangles: number;
     minimapVisible: boolean;
     cape: Readonly<ReturnType<EntityRenderer['getCapeDiagnostics']>>;
+    wildlife: Readonly<ReturnType<WildlifeSystem['getDiagnostics']>>;
   }>;
   readonly setWeatherForTest?: (override: WeatherQaOverride) => void;
   readonly advanceWeatherForTest?: (seconds: number) => void;
   readonly setAudioVolumeForTest?: (volume: number) => void;
+  readonly setAudioBusForTest?: (bus: keyof AudioBusVolumes, volume: number) => void;
+  readonly setWildlifeDensityForTest?: (density: WildlifeDensity) => void;
+  readonly setScreenShakeForTest?: (intensity: number) => void;
+  readonly setShowDamageNumbersForTest?: (enabled: boolean) => void;
+  readonly openJournalTabForTest?: (tab: JournalTab) => void;
+  readonly openForgeTabForTest?: (tab: ForgeTab) => void;
+  readonly grantGoldForTest?: (amount: number) => void;
+  readonly unlockBestiaryForTest?: (typeId: EnemyTypeId, count?: number) => void;
+  readonly applyHeroTestEffectsForTest?: () => void;
+  readonly triggerSaveForTest?: () => boolean;
   readonly equipItemsForTest?: (itemIds: readonly string[]) => void;
   readonly enterZoneForTest?: (zoneId: ZoneId, x?: number, z?: number) => void;
   readonly setHeroPoseForTest?: (opts: {
@@ -237,8 +291,9 @@ function blurFocusedButton(): void {
 function getEquippedSignature(
   equipped: Record<EquipSlot, string>,
   hdLoaded: boolean,
+  dir8: HeroDirection8 = 'S',
 ): string {
-  return `${hdLoaded ? 'hd' : 'proc'}|${equipped.weapon}|${equipped.shield}|${equipped.helmet}|${equipped.armor}|${equipped.boots}|${equipped.gloves}|${equipped.cape}|${equipped.trinket}`;
+  return `${hdLoaded ? 'hd' : 'proc'}|${dir8}|${equipped.weapon}|${equipped.shield}|${equipped.helmet}|${equipped.armor}|${equipped.cape}`;
 }
 
 function bootstrap(): void {
@@ -251,7 +306,9 @@ function bootstrap(): void {
   // --- 1. Sous-systèmes centraux ---
   const textures = new TextureRegistry();
   const sceneManager = new SceneManager(canvasContainer);
-  textures.setMaxAnisotropy(sceneManager.getMaxAnisotropy());
+  const maxAniso = sceneManager.getMaxAnisotropy();
+  textures.setMaxAnisotropy(maxAniso);
+  sharedModelRegistry.setMaxAnisotropy(maxAniso);
 
   const worldRenderer = new WorldRenderer(
     sceneManager.scene,
@@ -263,8 +320,12 @@ function bootstrap(): void {
   const shipRenderer = new ShipRenderer(sceneManager.scene);
   const entityRenderer = new EntityRenderer(sceneManager.scene, textures);
   const effectsRenderer = new EffectsRenderer(sceneManager.scene, textures);
-  const weatherController = new WeatherCycleController();
+  const weatherController = new WeatherCycleController({
+    initialCondition: 'clear',
+    initialTimeOfDay: 0.42,
+  });
   const weatherVfx = new WeatherVfxRenderer(sceneManager.scene);
+  const wildlifeSystem = new WildlifeSystem(sceneManager.scene);
   const floatingTextManager = new FloatingTextManager(floatingTextLayer);
 
   const audioEngine = new AudioEngine();
@@ -349,24 +410,67 @@ function bootstrap(): void {
 
     audioEngine.updateWeatherAmbience(weatherAudioState, dtForAudio);
 
+    const dungeonDef =
+      engine.state.zoneId !== 'overworld' ? DUNGEONS[engine.state.zoneId] : null;
+    const shoreSample = isOverworld
+      ? sampleShorelineField(engine.state.player.x, engine.state.player.z)
+      : null;
+    audioEngine.updateSpatialAmbience({
+      zoneId: engine.state.zoneId,
+      islandId: engine.state.islandId,
+      listenerX: engine.state.player.x,
+      listenerZ: engine.state.player.z,
+      torches: dungeonDef?.torches,
+      activeCrystals: engine.state.healingCrystals.filter((c) => !c.used),
+      forgeHearth: FORGE_HEARTH_POS,
+      shorePoint: shoreSample
+        ? {
+            x: shoreSample.shoreX,
+            z: shoreSample.shoreZ,
+            signedDistance: shoreSample.signedDistance,
+          }
+        : null,
+      seaProximity,
+      nightFactor,
+      stormIntensity: w.stormIntensity,
+      rainIntensity: w.rainIntensity,
+      inCombat: weatherAudioState.inCombat,
+      isSailing,
+    });
+
     const pendingThunder = weatherController.consumePendingThunder();
     if (pendingThunder > 0 && isOverworld) {
       audioEngine.triggerThunder(pendingThunder);
     }
   };
 
-  // Cache local des aperçus corps entier du héros pour l'Inventaire
+  // Cache local des aperçus corps entier 8 directions du héros pour l'Inventaire
   const heroFullPreviewCache = new Map<string, string>();
   let lastEquippedKey = '';
   let disposed = false;
 
-  const getHeroFullPreviewUrl = (equipped: Record<EquipSlot, string>): string => {
-    const key = getEquippedSignature(equipped, textures.isHdLoaded);
+  const getHeroFullPreviewUrl = (
+    equipped: Record<EquipSlot, string>,
+    dir8: HeroDirection8 = 'S',
+  ): string => {
+    const key = getEquippedSignature(equipped, textures.isHdLoaded, dir8);
     const cached = heroFullPreviewCache.get(key);
     if (cached) return cached;
-    const url = textures.getHeroFullPreviewUrl(equipped);
+    const url = textures.getHeroFullPreviewUrl(equipped, dir8);
     heroFullPreviewCache.set(key, url);
     return url;
+  };
+
+  let lastSfxModal: ActiveModal = engine.state.activeModal;
+  const syncModalTransitionSfx = (nextModal: ActiveModal): void => {
+    if (nextModal === lastSfxModal) return;
+    if (lastSfxModal !== 'none') {
+      audioEngine.playUiScreenSfx(lastSfxModal, 'close');
+    }
+    if (nextModal !== 'none') {
+      audioEngine.playUiScreenSfx(nextModal, 'open');
+    }
+    lastSfxModal = nextModal;
   };
 
   // --- 2. Contrôleurs UI Parchemin ---
@@ -390,25 +494,28 @@ function bootstrap(): void {
     onToggleInventory: () => {
       audioEngine.unlock();
       if (engine.state.screen === 'playing' && !engine.state.dialogue.active) {
-        const closing = engine.state.activeModal === 'inventory';
-        audioEngine.playSfx(closing ? 'menu_close' : 'menu_open');
         engine.toggleModal('inventory');
+        syncModalTransitionSfx(engine.state.activeModal);
       }
       blurFocusedButton();
     },
     onToggleMap: () => {
       audioEngine.unlock();
       if (engine.state.screen === 'playing' && !engine.state.dialogue.active) {
-        const closing = engine.state.activeModal === 'map';
-        audioEngine.playSfx(closing ? 'menu_close' : 'map_open');
         engine.toggleModal('map');
+        syncModalTransitionSfx(engine.state.activeModal);
       }
       blurFocusedButton();
     },
     onToggleMute: () => {
-      const muted = audioEngine.toggleMute();
-      hudController.setMuted(muted);
+      audioEngine.toggleMute();
+      syncAllAudioUi();
       blurFocusedButton();
+    },
+    onSetAudioBus: (bus, volume) => {
+      audioEngine.unlock();
+      audioEngine.setBusVolume(bus, volume);
+      syncAllAudioUi();
     },
     onTogglePause: () => {
       audioEngine.unlock();
@@ -417,21 +524,20 @@ function bootstrap(): void {
         return;
       }
       if (engine.state.screen === 'paused' || engine.state.activeModal === 'pause') {
-        audioEngine.playSfx('menu_close');
         engine.resumeGame();
+        syncModalTransitionSfx(engine.state.activeModal);
         inputManager.reset();
       } else if (engine.state.screen === 'playing') {
-        audioEngine.playSfx('menu_open');
         engine.openModal('pause');
+        syncModalTransitionSfx(engine.state.activeModal);
       }
       blurFocusedButton();
     },
     onOpenQuests: () => {
       audioEngine.unlock();
       if (engine.state.screen === 'playing' && !engine.state.dialogue.active) {
-        const closing = engine.state.activeModal === 'quests';
-        audioEngine.playSfx(closing ? 'menu_close' : 'menu_open');
         engine.toggleModal('quests');
+        syncModalTransitionSfx(engine.state.activeModal);
       }
       blurFocusedButton();
     },
@@ -441,9 +547,8 @@ function bootstrap(): void {
     onOpenWorldMap: () => {
       audioEngine.unlock();
       if (engine.state.screen === 'playing' && !engine.state.dialogue.active) {
-        const closing = engine.state.activeModal === 'map';
-        audioEngine.playSfx(closing ? 'menu_close' : 'map_open');
         engine.toggleModal('map');
+        syncModalTransitionSfx(engine.state.activeModal);
       }
       blurFocusedButton();
     },
@@ -452,8 +557,8 @@ function bootstrap(): void {
   const modalsController = new ModalsController(modalLayer, {
     onClose: () => {
       audioEngine.unlock();
-      audioEngine.playSfx('menu_close');
       engine.closeModal();
+      syncModalTransitionSfx(engine.state.activeModal);
       inputManager.reset();
       blurFocusedButton();
     },
@@ -461,7 +566,7 @@ function bootstrap(): void {
       audioEngine.unlock();
       const equippedOk = engine.equipItem(itemId);
       if (equippedOk) {
-        audioEngine.playSfx('interact');
+        audioEngine.playVariant('ui_interact');
         syncHeroVisuals(true);
         screensController.setHasSave(engine.hasSavedGame());
       }
@@ -470,7 +575,6 @@ function bootstrap(): void {
     onAcceptQuest: (questId) => {
       audioEngine.unlock();
       if (engine.acceptQuest(questId)) {
-        audioEngine.playSfx('special_interact');
         screensController.setHasSave(engine.hasSavedGame());
       }
       blurFocusedButton();
@@ -478,7 +582,7 @@ function bootstrap(): void {
     onTrackQuest: (questId) => {
       audioEngine.unlock();
       if (engine.trackQuest(questId)) {
-        audioEngine.playSfx('interact');
+        audioEngine.playVariant('ui_interact');
       }
       blurFocusedButton();
     },
@@ -487,7 +591,8 @@ function bootstrap(): void {
       const result = engine.buyMysteryChest();
       if (result) {
         if (!result.isUpgrade) {
-          audioEngine.playSfx('chest_open');
+          audioEngine.playVariant('loot_chest_open', { fadeOutTailSec: 0.22 });
+          audioEngine.duckMusic(0.5, 0.45, 0.65);
         }
         screensController.setHasSave(engine.hasSavedGame());
       }
@@ -498,13 +603,49 @@ function bootstrap(): void {
       audioEngine.unlock();
       const result = engine.upgradeSpell(spellId);
       if (result.success) {
-        audioEngine.playSfx('level_up');
+        audioEngine.playVariant('ui_forge_upgrade');
         screensController.setHasSave(engine.hasSavedGame());
       }
       blurFocusedButton();
       return result.success;
     },
+    onUpgradeEquipment: (itemId) => {
+      audioEngine.unlock();
+      const result = engine.upgradeEquipment(itemId);
+      if (result.success) {
+        syncHeroVisuals(true);
+        screensController.setHasSave(engine.hasSavedGame());
+      }
+      blurFocusedButton();
+      return result.success;
+    },
+    onBuyEquipment: (itemId) => {
+      audioEngine.unlock();
+      const result = engine.buyEquipment(itemId);
+      if (result.success) {
+        syncHeroVisuals(true);
+        screensController.setHasSave(engine.hasSavedGame());
+      }
+      blurFocusedButton();
+      return result.success;
+    },
+    onOpenBestiaryTab: () => {
+      audioEngine.unlock();
+      audioEngine.playUiScreenSfx('bestiary', 'open');
+    },
+    onSelectHeroPreviewDir: (dir8) => {
+      audioEngine.unlock();
+      audioEngine.playVariant('ui_interact');
+      modalsController.setHeroPortrait(
+        getHeroFullPreviewUrl(engine.state.player.equipped, dir8),
+      );
+    },
   });
+
+  const applyAllGraphicsOptions = (): void => {
+    sceneManager.applyGraphicsOptions(engine.state.options);
+    effectsRenderer.setParticleDensity(engine.state.options.particleDensity ?? 1);
+  };
 
   const screensController = new ScreensController(screenLayer, {
     onNewGame: () => {
@@ -512,6 +653,9 @@ function bootstrap(): void {
       audioEngine.playSfx('meow_ui');
       clearTransientRenderers();
       engine.startNewGame();
+      floatingTextManager.setShowDamageNumbers(engine.state.options.showDamageNumbers);
+      applyAllGraphicsOptions();
+      lastSfxModal = engine.state.activeModal;
       inputManager.reset();
       syncHeroVisuals(true);
       blurFocusedButton();
@@ -521,6 +665,9 @@ function bootstrap(): void {
       if (engine.continueSavedGame()) {
         audioEngine.playSfx('meow_ui');
         clearTransientRenderers();
+        floatingTextManager.setShowDamageNumbers(engine.state.options.showDamageNumbers);
+        applyAllGraphicsOptions();
+        lastSfxModal = engine.state.activeModal;
         inputManager.reset();
         syncHeroVisuals(true);
       }
@@ -537,8 +684,8 @@ function bootstrap(): void {
     },
     onResumeGame: () => {
       audioEngine.unlock();
-      audioEngine.playSfx('meow_ui');
       engine.resumeGame();
+      syncModalTransitionSfx(engine.state.activeModal);
       inputManager.reset();
       blurFocusedButton();
     },
@@ -547,6 +694,7 @@ function bootstrap(): void {
       audioEngine.playSfx('meow_ui');
       clearTransientRenderers();
       engine.returnToTitle();
+      lastSfxModal = engine.state.activeModal;
       sceneManager.setZoneLighting(engine.state.zoneId);
       worldRenderer.loadZone(engine.state.zoneId, engine.state);
       screensController.setHasSave(engine.hasSavedGame());
@@ -558,6 +706,7 @@ function bootstrap(): void {
       audioEngine.playSfx('meow_ui');
       clearTransientRenderers();
       engine.respawnAtInn();
+      lastSfxModal = engine.state.activeModal;
       screensController.setHasSave(engine.hasSavedGame());
       inputManager.reset();
       blurFocusedButton();
@@ -575,7 +724,62 @@ function bootstrap(): void {
       syncAtmosphereAndAudio(0.016);
       audioEngine.playSfx('meow_ui');
     },
+    onSetAudioBus: (bus, volume) => {
+      audioEngine.unlock();
+      audioEngine.setBusVolume(bus, volume);
+      syncAllAudioUi();
+    },
+    onToggleMute: () => {
+      audioEngine.toggleMute();
+      syncAllAudioUi();
+      blurFocusedButton();
+    },
+    onSetScreenShake: (intensity) => {
+      engine.setScreenShakeIntensity(intensity);
+    },
+    onSetWildlifeDensity: (density) => {
+      engine.setWildlifeDensity(density);
+      wildlifeSystem.update(engine.state, 0.016, weatherController.getSnapshot());
+    },
+    onSetShowDamageNumbers: (enabled) => {
+      engine.setShowDamageNumbers(enabled);
+      floatingTextManager.setShowDamageNumbers(enabled);
+    },
+    onSetGraphicsQuality: (quality: GraphicsQualityPreset) => {
+      audioEngine.unlock();
+      engine.setGraphicsQuality(quality);
+      applyAllGraphicsOptions();
+      audioEngine.playVariant('ui_interact');
+    },
+    onSetBloomEnabled: (enabled) => {
+      audioEngine.unlock();
+      engine.setBloomEnabled(enabled);
+      applyAllGraphicsOptions();
+      audioEngine.playVariant('ui_interact');
+    },
+    onSetSsaoEnabled: (enabled) => {
+      audioEngine.unlock();
+      engine.setSsaoEnabled(enabled);
+      applyAllGraphicsOptions();
+      audioEngine.playVariant('ui_interact');
+    },
+    onSetTiltShiftEnabled: (enabled) => {
+      audioEngine.unlock();
+      engine.setTiltShiftEnabled(enabled);
+      applyAllGraphicsOptions();
+      audioEngine.playVariant('ui_interact');
+    },
+    onSetParticleDensity: (density) => {
+      engine.setParticleDensity(density);
+      effectsRenderer.setParticleDensity(engine.state.options.particleDensity ?? 1);
+    },
   });
+
+  function syncAllAudioUi(): void {
+    const prefs = audioEngine.getPrefs();
+    hudController.syncAudioPrefs(prefs);
+    screensController.syncAudioPrefs(prefs);
+  }
 
   function clearTransientRenderers(): void {
     effectsRenderer.clear();
@@ -597,18 +801,20 @@ function bootstrap(): void {
 
   function syncHeroVisuals(force = false): void {
     const equipped = engine.state.player.equipped;
-    const key = getEquippedSignature(equipped, textures.isHdLoaded);
+    const previewDir = modalsController.getHeroPreviewDir();
+    const key = getEquippedSignature(equipped, textures.isHdLoaded, previewDir);
     if (!force && key === lastEquippedKey) return;
     lastEquippedKey = key;
 
     const bustPortraitUrl = textures.getHeroPortraitUrl(equipped);
-    const fullPreviewUrl = getHeroFullPreviewUrl(equipped);
+    const fullPreviewUrl = getHeroFullPreviewUrl(equipped, previewDir);
     hudController.setHeroPortrait(bustPortraitUrl);
     modalsController.setHeroPortrait(fullPreviewUrl);
     screensController.setPortrait('hero', bustPortraitUrl);
   }
 
-  // --- 3. Initialisation de la scène 2.5D, des portraits, de la carte et des entrées ---
+  // --- 3. Initialisation de la scène 3D Stylized PBR, des portraits, de la carte et des entrées ---
+  applyAllGraphicsOptions();
   sceneManager.setZoneLighting(engine.state.zoneId);
   worldRenderer.loadZone(engine.state.zoneId, engine.state);
 
@@ -618,15 +824,33 @@ function bootstrap(): void {
   modalsController.setMapImage(textures.getMiniMapUrl());
   minimapController.refreshTerrain(textures.getHdTerrainBundle());
   screensController.setHasSave(engine.hasSavedGame());
-  hudController.setMuted(audioEngine.isMuted());
+  syncAllAudioUi();
+  floatingTextManager.setShowDamageNumbers(engine.state.options.showDamageNumbers);
 
-  // Chargement asynchrone des assets HD (Personnages, Props Diorama & Textures PBR)
-  // avec mise à jour à chaud transparente dès la résolution !
+  // Support ?autostart=1 pour démarrage direct en jeu (tests automatisés & accès rapide)
+  if (typeof window !== 'undefined' && window.location.search.includes('autostart=1')) {
+    engine.startNewGame();
+    applyAllGraphicsOptions();
+    syncHeroVisuals(true);
+    sceneManager.snapCameraTo(engine.state.player.x, engine.state.player.z, 0.9);
+  }
+
+  // Préchargement asynchrone des 57 modèles 3D CC0 (.glb Quaternius) avec hot-swap transparent
+  void sharedModelRegistry.preloadAll().then(() => {
+    if (disposed) return;
+    worldRenderer.refresh3DModels(engine.state);
+    entityRenderer.refresh3DModels(engine.state);
+    sceneManager.compileShadersAsync();
+  });
+
+  // Chargement asynchrone des assets HD (Héros 2D modulaire, VFX & Textures PBR)
   void textures.loadAllHdAssets().then(() => {
     if (disposed) return;
     heroFullPreviewCache.clear();
     worldRenderer.refreshTextures(engine.state);
     entityRenderer.refreshTextures(engine.state);
+    effectsRenderer.refreshTextures();
+    sceneManager.setHeatDistortion(0, textures.getVfxTexture('heat_distortion_normal'));
     syncStaticSpeakerPortraits();
     syncHeroVisuals(true);
     modalsController.setMapImage(textures.getMiniMapUrl());
@@ -660,14 +884,11 @@ function bootstrap(): void {
         ev.type === 'quest_updated' ||
         ev.type === 'player_rested' ||
         ev.type === 'ship_disembarked' ||
+        ev.type === 'forge_upgraded' ||
+        ev.type === 'enemy_died' ||
         ev.type === 'victory'
       ) {
         saveMayHaveChanged = true;
-      }
-      if (ev.type === 'ship_boarding' || ev.type === 'ship_disembarked') {
-        audioEngine.playSfx('dodge_whoosh');
-      } else if (ev.type === 'ship_boarded' || ev.type === 'ship_refused') {
-        audioEngine.playSfx('meow_ui');
       }
     }
 
@@ -685,6 +906,7 @@ function bootstrap(): void {
     }
 
     audioEngine.handleEvents(events);
+    worldRenderer.processEvents(events);
     effectsRenderer.processEvents(events, engine.state);
     floatingTextManager.processEvents(events, engine.state);
     hudController.handleEvents(events);
@@ -707,7 +929,7 @@ function bootstrap(): void {
 
     if (desired !== lastMusicTrack) {
       lastMusicTrack = desired;
-      audioEngine.setMusicTheme(desired);
+      audioEngine.setMusicTheme(desired, 1.35);
     }
   };
 
@@ -734,6 +956,7 @@ function bootstrap(): void {
       engine.state.ship.position.z,
       isOverworld,
     );
+    wildlifeSystem.update(engine.state, 0, w);
   }
   entityRenderer.update(
     engine.state,
@@ -748,11 +971,39 @@ function bootstrap(): void {
   modalsController.update(engine.state);
   screensController.update(engine.state);
 
+  const syncBodyStateAttr = (): void => {
+    const s = engine.state.screen;
+    const attr =
+      s === 'defeat'
+        ? 'gameover'
+        : s === 'paused' || engine.state.activeModal === 'pause'
+          ? 'paused'
+          : s;
+    if (document.body.dataset.state !== attr) {
+      document.body.dataset.state = attr;
+    }
+  };
+  syncBodyStateAttr();
+
   // --- 6. Boucle principale requestAnimationFrame ---
   let rafId: number | null = null;
+  let paceTimerId: number | null = null;
   let lastFrameTime = performance.now();
   let frameCount = 0;
   let smoothedFps = 60;
+
+  const scheduleNextFrame = (cb: FrameRequestCallback): void => {
+    if (sceneManager.isSoftwareGl) {
+      paceTimerId = window.setTimeout(() => {
+        paceTimerId = null;
+        if (!disposed) {
+          rafId = window.requestAnimationFrame(cb);
+        }
+      }, 180);
+    } else {
+      rafId = window.requestAnimationFrame(cb);
+    }
+  };
 
   const tick = (now: number): void => {
     if (disposed) return;
@@ -777,19 +1028,18 @@ function bootstrap(): void {
     // Feedback audio & nettoyage d'entrées lors des transitions dialogue / modales au clavier
     if (prevDialogueActive) {
       if (!engine.state.dialogue.active) {
-        audioEngine.playSfx('menu_close');
+        if (engine.state.activeModal === 'none') {
+          audioEngine.playUiScreenSfx('pause', 'close');
+        }
         inputManager.reset();
       } else if (engine.state.dialogue.currentIndex !== prevDialogueIdx) {
-        audioEngine.playSfx('interact');
+        audioEngine.playVariant('ui_interact');
       }
-    } else if (prevModal !== engine.state.activeModal) {
+    }
+    if (prevModal !== engine.state.activeModal) {
+      syncModalTransitionSfx(engine.state.activeModal);
       if (engine.state.activeModal === 'none') {
-        audioEngine.playSfx('menu_close');
         inputManager.reset();
-      } else if (engine.state.activeModal === 'map') {
-        audioEngine.playSfx('map_open');
-      } else {
-        audioEngine.playSfx('menu_open');
       }
     }
 
@@ -803,7 +1053,7 @@ function bootstrap(): void {
       engine.state.screen === 'paused' ||
       engine.state.activeModal !== 'none' ||
       engine.state.hitstopTimer > 0;
-    const animDt = isSimFrozen ? 0 : dt;
+    const animDt = isSimFrozen ? 0 : dt * (engine.state.timeScale ?? 1);
 
     // Caméra & screen shake toujours fluides (y compris hitstop et orbite Écran Titre)
     // La météo est visuelle et sonore: elle continue ses transitions même si le
@@ -826,6 +1076,7 @@ function bootstrap(): void {
       engine.state.ship.position.z,
       isOverworld,
     );
+    wildlifeSystem.update(engine.state, animDt, weatherSnap);
     entityRenderer.update(
       engine.state,
       animDt,
@@ -834,17 +1085,45 @@ function bootstrap(): void {
     );
     effectsRenderer.update(engine.state, animDt);
     floatingTextManager.update(animDt, projectWorldToScreen);
-    sceneManager.render(dt);
+
+    if (engine.state.zoneId === 'dungeon_dragon_lair') {
+      const cin = engine.state.cinematic;
+      const boss = engine.getActiveBoss();
+      const dragonDefeated = engine.state.defeatedBossIds.includes('boss_dragon_claw');
+      const cleared =
+        cin?.kind === 'boss_death' && cin.bossTypeId === 'boss_dragon_claw'
+          ? (cin.lairBrighten ?? 0)
+          : dragonDefeated && !boss
+            ? 1
+            : 0;
+      const heat = Math.max(
+        cin?.heatDistortion ?? 0,
+        boss?.typeId === 'boss_dragon_claw' && boss.phase === 2 ? 0.55 : 0,
+        (boss?.activeSweepDuration ?? 0) > 0 ? 0.45 : 0,
+      );
+      worldRenderer.setDragonLairAtmosphere(heat, cleared);
+      sceneManager.setHeatDistortion(heat, textures.getVfxTexture('heat_distortion_normal'));
+    } else {
+      sceneManager.setHeatDistortion(0);
+    }
+
+    const skipSoftwareModalRedraw =
+      sceneManager.isSoftwareGl &&
+      (engine.state.screen === 'paused' || engine.state.activeModal !== 'none');
+    if (!skipSoftwareModalRedraw) {
+      sceneManager.render(dt);
+    }
 
     hudController.update(engine.state);
     minimapController.update(engine.state, dt);
     modalsController.update(engine.state);
     screensController.update(engine.state);
+    syncBodyStateAttr();
 
-    rafId = window.requestAnimationFrame(tick);
+    scheduleNextFrame(tick);
   };
 
-  rafId = window.requestAnimationFrame(tick);
+  scheduleNextFrame(tick);
 
   // --- 7. Hook lecture seule QA / Debug : window.__CAT_QUEST__ ---
   const qaHook: CatQuestQaHook = Object.freeze({
@@ -864,9 +1143,28 @@ function bootstrap(): void {
         islandId: s.islandId,
         inVillage: s.inVillage,
         time: Math.round(s.time * 100) / 100,
+        timeScale: Math.round((s.timeScale ?? 1) * 100) / 100,
+        lowHpActive: Boolean(s.lowHpActive),
+        lowHpIntensity: Math.round((s.lowHpIntensity ?? 0) * 100) / 100,
+        playerProjectilesCount: s.playerProjectiles.length,
+        enemyProjectilesCount: s.enemyProjectiles.length,
+        hazardZonesCount: s.hazardZones.length,
+        lootDropsCount: s.lootDrops.length,
+        cinematic: s.cinematic
+          ? Object.freeze({
+              kind: s.cinematic.kind,
+              bossTypeId: s.cinematic.bossTypeId,
+              stage: s.cinematic.stage,
+              elapsed: Math.round(s.cinematic.elapsed * 100) / 100,
+            })
+          : null,
+        wildlifeDensity: s.options.wildlifeDensity,
+        options: Object.freeze({ ...s.options }),
+        bestiary: Object.freeze({ ...s.bestiary }),
         player: Object.freeze({
           x: Math.round(p.x * 100) / 100,
           z: Math.round(p.z * 100) / 100,
+          dir8: p.dir8 ?? 'S',
           elevationY: Math.round((p.elevationY ?? 0) * 100) / 100,
           onShipDeck: Boolean(p.onShipDeck),
           hp: Math.round(p.hp),
@@ -879,6 +1177,15 @@ function bootstrap(): void {
           xpToNext: p.xpToNext,
           gold: p.gold,
           hasRunicKey: p.hasRunicKey,
+          perfectDodgeBuffTimer: Math.round((p.perfectDodgeBuffTimer ?? 0) * 100) / 100,
+          activeStatuses: Object.freeze(
+            (p.activeStatuses ?? []).map((st) =>
+              Object.freeze({
+                id: st.id,
+                remainingSec: Math.round(st.remainingSec * 100) / 100,
+              }),
+            ),
+          ),
           equipped: Object.freeze({ ...p.equipped }),
           stats: Object.freeze({ ...p.stats }),
           spellLevels: Object.freeze({ ...p.spellLevels }),
@@ -912,6 +1219,9 @@ function bootstrap(): void {
               hp: Math.round(boss.hp),
               maxHp: Math.round(boss.maxHp),
               phase: boss.phase,
+              stagger: Math.round((boss.stagger ?? 0) * 10) / 10,
+              maxStagger: boss.maxStagger ?? 0,
+              staggeredTimer: Math.round((boss.staggeredTimer ?? 0) * 100) / 100,
             })
           : null,
         enemiesAlive,
@@ -952,12 +1262,13 @@ function bootstrap(): void {
         runStats: Object.freeze({ ...s.runStats }),
       });
     },
-    getQuests: () =>
-      Object.freeze({
-        main_dragon_blood: Object.freeze({ ...engine.state.quests.main_dragon_blood }),
-        side_yarn_hunt: Object.freeze({ ...engine.state.quests.side_yarn_hunt }),
-        side_lost_blade: Object.freeze({ ...engine.state.quests.side_lost_blade }),
-      }),
+    getQuests: () => {
+      const copy = {} as Record<QuestId, Readonly<QuestProgress>>;
+      for (const [id, prog] of Object.entries(engine.state.quests)) {
+        copy[id as QuestId] = Object.freeze({ ...prog });
+      }
+      return Object.freeze(copy);
+    },
     getInventory: () => {
       const copy: Record<string, Readonly<OwnedEquipment>> = {};
       for (const [id, owned] of Object.entries(engine.state.player.inventory)) {
@@ -971,10 +1282,13 @@ function bootstrap(): void {
         frameCount,
         textureCount: textures.size,
         hdAssetsLoaded: textures.isHdLoaded,
+        modelsLoadedCount: sharedModelRegistry.loadedModelCount,
         zoneId: engine.state.zoneId,
         musicTrack: audioEngine.getMusicTheme(),
         audioMuted: audioEngine.isMuted(),
         audioVolume: audioEngine.getVolume(),
+        audioBuses: Object.freeze({ ...audioEngine.getBusVolumes() }),
+        audioPrefs: Object.freeze({ ...audioEngine.getPrefs() }),
         audioUnlocked: audioEngine.isUnlocked(),
         weatherAudio: audioEngine.getWeatherAudioStatus(),
         hasSave: engine.hasSavedGame(),
@@ -984,6 +1298,7 @@ function bootstrap(): void {
         triangles: sceneManager.renderer.info.render.triangles,
         minimapVisible: minimapController.isVisible(),
         cape: Object.freeze(entityRenderer.getCapeDiagnostics()),
+        wildlife: Object.freeze(wildlifeSystem.getDiagnostics()),
       }),
     setWeatherForTest: (override: WeatherQaOverride) => {
       weatherController.applyQaOverride(override);
@@ -1001,8 +1316,65 @@ function bootstrap(): void {
     },
     setAudioVolumeForTest: (volume: number) => {
       audioEngine.setVolume(volume);
-      hudController.setMuted(audioEngine.isMuted());
+      syncAllAudioUi();
     },
+    setAudioBusForTest: (bus: keyof AudioBusVolumes, volume: number) => {
+      audioEngine.setBusVolume(bus, volume);
+      syncAllAudioUi();
+    },
+    setWildlifeDensityForTest: (density: WildlifeDensity) => {
+      engine.setWildlifeDensity(density);
+      wildlifeSystem.update(engine.state, 0.016, weatherController.getSnapshot());
+    },
+    setScreenShakeForTest: (intensity: number) => {
+      engine.setScreenShakeIntensity(intensity);
+    },
+    setShowDamageNumbersForTest: (enabled: boolean) => {
+      engine.setShowDamageNumbers(enabled);
+      floatingTextManager.setShowDamageNumbers(enabled);
+    },
+    openJournalTabForTest: (tab: JournalTab) => {
+      if (engine.state.screen === 'playing') {
+        engine.openModal('quests');
+        modalsController.setJournalTab(tab);
+        modalsController.update(engine.state);
+      }
+    },
+    openForgeTabForTest: (tab: ForgeTab) => {
+      if (engine.state.screen === 'playing') {
+        engine.openModal('forge');
+        modalsController.setForgeTab(tab);
+        modalsController.update(engine.state);
+      }
+    },
+    grantGoldForTest: (amount: number) => {
+      engine.state.player.gold = Math.max(0, Math.round(engine.state.player.gold + amount));
+      hudController.update(engine.state);
+      modalsController.update(engine.state);
+    },
+    unlockBestiaryForTest: (typeId: EnemyTypeId, count = 1) => {
+      const prev = engine.state.bestiary[typeId] ?? { defeatedCount: 0, unlocked: false };
+      engine.state.bestiary[typeId] = {
+        defeatedCount: prev.defeatedCount + Math.max(1, Math.round(count)),
+        unlocked: true,
+      };
+      engine.saveCurrentGame();
+      modalsController.update(engine.state);
+    },
+    applyHeroTestEffectsForTest: () => {
+      const p = engine.state.player;
+      p.shieldHp = 65;
+      p.shieldTimer = 9;
+      p.regenTimer = 6;
+      p.perfectDodgeBuffTimer = 3.2;
+      p.activeStatuses = [
+        { id: 'burn', remainingSec: 4.5, durationSec: 5, potency: 8, tickAccum: 0 },
+        { id: 'chill', remainingSec: 3.1, durationSec: 4, potency: 0.3, tickAccum: 0 },
+        { id: 'poison', remainingSec: 5.2, durationSec: 6, potency: 6, tickAccum: 0 },
+      ];
+      hudController.update(engine.state);
+    },
+    triggerSaveForTest: () => engine.saveCurrentGame(),
     equipItemsForTest: (itemIds: readonly string[]) => {
       for (const id of itemIds) {
         addEquipment(engine.state.player, id);
@@ -1070,6 +1442,10 @@ function bootstrap(): void {
   const cleanup = (): void => {
     if (disposed) return;
     disposed = true;
+    if (paceTimerId !== null) {
+      window.clearTimeout(paceTimerId);
+      paceTimerId = null;
+    }
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
@@ -1080,6 +1456,7 @@ function bootstrap(): void {
     modalsController.dispose();
     screensController.dispose();
     floatingTextManager.dispose();
+    wildlifeSystem.dispose();
     weatherVfx.dispose();
     effectsRenderer.dispose();
     entityRenderer.dispose();

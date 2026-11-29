@@ -1,4 +1,4 @@
-import type { BuildingDef, ChestTier, PropKind } from '../game/types';
+import type { BuildingDef, ChestTier, DungeonThemeId, PropKind } from '../game/types';
 import {
   BIOME_PALETTE,
   CREAM_HIGHLIGHT,
@@ -506,6 +506,64 @@ function drawCatCottage(ctx: CanvasRenderingContext2D, size: number): void {
   ctx.restore();
 }
 
+function drawBush(ctx: CanvasRenderingContext2D): void {
+  const cx = 96;
+  const baseY = 174;
+  drawInkEllipse(ctx, cx - 34, baseY - 26, 30, 26, '#2f7a3e', 4.2);
+  drawInkEllipse(ctx, cx + 34, baseY - 26, 30, 26, '#2f7a3e', 4.2);
+  drawInkEllipse(ctx, cx, baseY - 38, 42, 34, '#449e4f', 4.4);
+  drawInkEllipse(ctx, cx - 10, baseY - 46, 26, 20, '#62c25e', 0);
+  // Petites baies/fleurs colorées
+  drawInkEllipse(ctx, cx - 22, baseY - 34, 4.5, 4.5, '#ff7878', 1.8);
+  drawInkEllipse(ctx, cx + 16, baseY - 42, 4.5, 4.5, '#ffd452', 1.8);
+  drawInkEllipse(ctx, cx + 4, baseY - 24, 4.5, 4.5, '#ff7878', 1.8);
+}
+
+function drawBarrel(ctx: CanvasRenderingContext2D): void {
+  const cx = 96;
+  const baseY = 176;
+  // Corps du tonneau en chêne bombé
+  ctx.beginPath();
+  ctx.moveTo(cx - 32, baseY - 82);
+  ctx.quadraticCurveTo(cx - 46, baseY - 41, cx - 34, baseY);
+  ctx.lineTo(cx + 34, baseY);
+  ctx.quadraticCurveTo(cx + 46, baseY - 41, cx + 32, baseY - 82);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(cx - 42, baseY - 41, cx + 42, baseY - 41);
+  grad.addColorStop(0, '#6c3f1d');
+  grad.addColorStop(0.42, '#a86938');
+  grad.addColorStop(1, '#5d3417');
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = INK_COLOR;
+  ctx.lineWidth = 4.6;
+  ctx.stroke();
+
+  // Couvercle supérieur
+  drawInkEllipse(ctx, cx, baseY - 82, 32, 10, '#8d562b', 3.6);
+
+  // Douelles verticales
+  ctx.strokeStyle = 'rgba(42, 22, 10, 0.55)';
+  ctx.lineWidth = 2.4;
+  for (const ox of [-14, 0, 14]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + ox * 0.85, baseY - 73);
+    ctx.quadraticCurveTo(cx + ox * 1.15, baseY - 40, cx + ox * 0.9, baseY - 2);
+    ctx.stroke();
+  }
+
+  // Cerclages en fer
+  for (const hy of [baseY - 64, baseY - 22]) {
+    ctx.fillStyle = '#535e6b';
+    ctx.strokeStyle = INK_COLOR;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(cx - 39, hy, 78, 10, 3);
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
 export function drawPropCanvas(kind: PropKind): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas(192, 192);
   switch (kind) {
@@ -538,6 +596,20 @@ export function drawPropCanvas(kind: PropKind): HTMLCanvasElement {
       break;
     case 'fence':
       drawFence(ctx);
+      break;
+    case 'bush':
+      drawBush(ctx);
+      break;
+    case 'barrel':
+      drawBarrel(ctx);
+      break;
+    case 'palm_tree':
+    case 'swamp_willow':
+    case 'cactus':
+      drawOakTree(ctx);
+      break;
+    default:
+      drawRock(ctx, false);
       break;
   }
   return canvas;
@@ -793,14 +865,14 @@ export function drawBuildingCanvas(kind: BuildingDef['kind']): HTMLCanvasElement
 // ============================================================================
 
 export function drawDungeonEntranceCanvas(
-  theme: 'ghost_cave' | 'dragon_lair',
+  theme: DungeonThemeId,
   levelLabel: string,
   sealed: boolean,
 ): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas(256, 256);
   const cx = 128;
   const baseY = 242;
-  const isDragon = theme === 'dragon_lair';
+  const isDragon = theme === 'dragon_lair' || theme === 'sphinx_tomb';
 
   // Monticule rocheux encadrant l'arche
   ctx.beginPath();
@@ -938,12 +1010,17 @@ export function drawDungeonEntranceCanvas(
 }
 
 export function drawDungeonExitPortalCanvas(
-  theme: 'ghost_cave' | 'dragon_lair',
+  theme: DungeonThemeId,
 ): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas(192, 192);
   const cx = 96;
   const baseY = 180;
-  const outer = theme === 'dragon_lair' ? '#ffae42' : '#5edbff';
+  const outer =
+    theme === 'dragon_lair' || theme === 'sphinx_tomb'
+      ? '#ffae42'
+      : theme === 'sunken_sanctum'
+        ? '#4ce8a2'
+        : '#5edbff';
 
   // Halo portail
   const halo = ctx.createRadialGradient(cx, baseY - 76, 12, cx, baseY - 76, 76);
@@ -1140,11 +1217,11 @@ export function drawTorchCanvas(frame: 0 | 1): HTMLCanvasElement {
   return canvas;
 }
 
-export function drawPillarCanvas(theme: 'ghost_cave' | 'dragon_lair'): HTMLCanvasElement {
+export function drawPillarCanvas(theme: DungeonThemeId): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas(192, 192);
   const cx = 96;
   const baseY = 180;
-  const isDragon = theme === 'dragon_lair';
+  const isDragon = theme === 'dragon_lair' || theme === 'sphinx_tomb';
 
   const light = isDragon ? '#6e5863' : '#7b6e94';
   const dark = isDragon ? '#382a33' : '#403657';
@@ -1254,14 +1331,14 @@ export function drawHealingCrystalCanvas(used: boolean): HTMLCanvasElement {
  */
 export function drawDungeonEntranceHdCanvas(
   baseImg: HTMLImageElement,
-  theme: 'ghost_cave' | 'dragon_lair',
+  theme: DungeonThemeId,
   levelLabel: string,
   sealed: boolean,
 ): HTMLCanvasElement {
   const size = 512;
   const { canvas, ctx } = createCanvas(size, size);
   const cx = 256;
-  const isDragon = theme === 'dragon_lair';
+  const isDragon = theme === 'dragon_lair' || theme === 'sphinx_tomb';
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
@@ -1448,7 +1525,7 @@ export function drawHealingCrystalHdCanvas(
  */
 export function drawPillarHdCanvas(
   pillarImg: HTMLImageElement,
-  theme: 'ghost_cave' | 'dragon_lair',
+  theme: DungeonThemeId,
 ): HTMLCanvasElement {
   const size = 512;
   const { canvas, ctx } = createCanvas(size, size);

@@ -153,6 +153,18 @@ const OVERWORLD_PROPS: WorldProp[] = [
   { id: 'prop_sign_1', kind: 'signpost', x: 13.5, z: 16.5, scale: 1.0, collidable: true, colliderRadius: 0.45 },
   { id: 'prop_sign_2', kind: 'signpost', x: -13.5, z: 15.5, scale: 1.0, collidable: true, colliderRadius: 0.45 },
   { id: 'prop_sign_3', kind: 'signpost', x: 2.5, z: 12.2, scale: 1.0, collidable: true, colliderRadius: 0.45 },
+  { id: 'prop_bush_1', kind: 'bush', x: -12.5, z: 25, scale: 1.0, collidable: false },
+  { id: 'prop_bush_2', kind: 'bush', x: 13.5, z: 25, scale: 1.05, collidable: false },
+  { id: 'prop_bush_3', kind: 'bush', x: -21, z: 4, scale: 1.1, collidable: false },
+  { id: 'prop_barrel_1', kind: 'barrel', x: 11.8, z: 20.5, scale: 1.0, collidable: false },
+  { id: 'prop_barrel_2', kind: 'barrel', x: -11.5, z: 20.5, scale: 1.0, collidable: false },
+  // --- Landmarks 3D de Miaou-bourg (dégagés du spawn et des sentiers) ---
+  { id: 'prop_village_well', kind: 'well', x: 4.5, z: 26.5, scale: 1.1, collidable: true, colliderRadius: 0.95 },
+  { id: 'prop_village_market', kind: 'market_stand', x: -6.5, z: 26.8, scale: 1.05, collidable: true, colliderRadius: 1.15 },
+  { id: 'prop_village_mill', kind: 'mill', x: 14.8, z: 31.5, scale: 1.25, collidable: true, colliderRadius: 1.7 },
+  { id: 'prop_village_bell_tower', kind: 'bell_tower', x: -13.5, z: 16.5, scale: 1.2, collidable: true, colliderRadius: 1.5 },
+  { id: 'prop_village_gazebo', kind: 'gazebo', x: 14.2, z: 14.5, scale: 1.1, collidable: true, colliderRadius: 1.35 },
+  { id: 'prop_village_bonfire', kind: 'bonfire', x: 4.2, z: 23.0, scale: 0.9, collidable: false },
 
   // --- Bois Griffu : arbres tordus, champignons, rochers ---
   { id: 'prop_twist_1', kind: 'twisted_tree', x: -15, z: 8, scale: 1.2, collidable: true, colliderRadius: 0.95 },
@@ -319,6 +331,7 @@ export const OVERWORLD_DATA: OverworldData = {
         { id: 'ow_slime_3', typeId: 'slime_yarn', x: 20.5, z: 11 },
         { id: 'ow_slime_4', typeId: 'slime_yarn', x: 23.5, z: 9 },
         { id: 'ow_goblin_1', typeId: 'mouse_goblin', x: 23, z: 12.5 },
+        { id: 'ow_mimic_plains', typeId: 'mimic', x: 17.5, z: 14.5, levelOverride: 2 },
       ],
     },
     {
@@ -364,6 +377,7 @@ export const OVERWORLD_DATA: OverworldData = {
         { id: 'ow_wolf_3', typeId: 'thorn_wolf', x: -32.5, z: -3 },
         { id: 'ow_skel_1', typeId: 'fishbone_skeleton', x: -35.5, z: -5.5 },
         { id: 'ow_skel_2', typeId: 'fishbone_skeleton', x: -33, z: -6.5 },
+        { id: 'ow_mimic_forest', typeId: 'mimic', x: -27.5, z: -8.5, levelOverride: 4 },
       ],
     },
     {
@@ -410,6 +424,7 @@ export const OVERWORLD_DATA: OverworldData = {
         { id: 'ow_golem_2', typeId: 'frost_golem', x: 27.5, z: -30.5 },
         { id: 'ow_golem_3', typeId: 'frost_golem', x: 30.5, z: -32 },
         { id: 'ow_skel_8', typeId: 'fishbone_skeleton', x: 26, z: -32.5 },
+        { id: 'ow_mimic_frost', typeId: 'mimic', x: 20.5, z: -26.5, levelOverride: 6 },
       ],
     },
     {

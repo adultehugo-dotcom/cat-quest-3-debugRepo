@@ -12,6 +12,8 @@ import { getSpellDefinition, getSpellUpgradeCost } from '../data/spellsData';
 import { OVERWORLD_DATA } from '../data/worldData';
 import {
   ALL_EQUIP_SLOTS,
+  FORGE_UPGRADE_MULTIPLIERS,
+  MAX_FORGE_UPGRADE_LEVEL,
   MAX_PLAYER_LEVEL,
   MAX_SPELL_LEVEL,
   MYSTERY_CHEST_COST,
@@ -20,12 +22,16 @@ import {
   type EquipSlot,
   type EquipmentDefinition,
   type EquipmentStatBonuses,
+  type ForgeUpgradeLevel,
   type GameEvent,
   type MysteryChestResult,
+  type OwnedEquipment,
   type PlayerState,
   type PlayerStats,
   type Rarity,
   type SpellId,
+  type WeaponFamily,
+  type WeaponStatusProc,
 } from './types';
 
 export interface BaseHeroStats {
@@ -46,6 +52,25 @@ export interface AddEquipmentResult {
   newLevel: number;
 }
 
+export interface EquipmentUpgradeResult {
+  success: boolean;
+  itemId: string;
+  previousUpgradeLevel: ForgeUpgradeLevel;
+  newUpgradeLevel: ForgeUpgradeLevel;
+  isMaxUpgrade: boolean;
+  cost: number;
+  reason?: 'not_owned' | 'unknown_item' | 'max_upgrade' | 'insufficient_gold';
+}
+
+export interface EquipmentPurchaseResult {
+  success: boolean;
+  itemId: string;
+  cost: number;
+  isUpgrade: boolean;
+  newLevel: number;
+  reason?: 'unknown_item' | 'not_for_sale' | 'insufficient_gold';
+}
+
 export interface SpellUpgradeResult {
   success: boolean;
   spellId: SpellId;
@@ -62,11 +87,15 @@ export interface XpGrantResult {
 
 /**
  * Courbe d'XP requise pour passer du niveau N au niveau N+1 :
- * Math.round(80 * Math.pow(1.45, N - 1))
+ * - Niv. 1..10 : Math.round(80 * Math.pow(1.45, N - 1))
+ * - Niv. 11..20 : progression calibrée pour la campagne de 45 min
  */
 export function getXpToNextLevel(level: number): number {
   const n = Math.max(1, Math.floor(level));
-  return Math.round(80 * Math.pow(1.45, n - 1));
+  if (n <= 10) {
+    return Math.round(80 * Math.pow(1.45, n - 1));
+  }
+  return Math.round(2265 + (n - 10) * 650);
 }
 
 /**
@@ -84,29 +113,52 @@ export function getBasePlayerStats(level: number): BaseHeroStats {
   };
 }
 
-/**
- * Scaling d'une stat entière d'équipement au niveau L :
- * Math.round(base * (1 + 0.25 * (L - 1)))
- */
-export function scaleEquipmentStat(base: number, level: number): number {
-  const l = Math.max(1, Math.floor(level));
-  return Math.round(base * (1 + 0.25 * (l - 1)));
+export function clampForgeUpgradeLevel(level: number | undefined): ForgeUpgradeLevel {
+  const n = Math.max(0, Math.min(MAX_FORGE_UPGRADE_LEVEL, Math.floor(level ?? 0)));
+  return n as ForgeUpgradeLevel;
+}
+
+export function isMaxUpgrade(
+  target: Pick<OwnedEquipment, 'upgradeLevel'> | ForgeUpgradeLevel | number,
+): boolean {
+  const raw = typeof target === 'number' ? target : (target.upgradeLevel ?? 0);
+  return clampForgeUpgradeLevel(raw) >= MAX_FORGE_UPGRADE_LEVEL;
 }
 
 /**
- * Scaling d'une stat fractionnaire (ex: critChance = 0.03) au niveau L.
+ * Scaling d'une stat entière d'équipement au niveau L et palier de Forge U (+0..+3) :
+ * Math.round(base * (1 + 0.25 * (L - 1)) * FORGE_UPGRADE_MULTIPLIERS[U])
  */
-export function scaleEquipmentFraction(base: number, level: number): number {
+export function scaleEquipmentStat(
+  base: number,
+  level: number,
+  upgradeLevel: ForgeUpgradeLevel | number = 0,
+): number {
   const l = Math.max(1, Math.floor(level));
-  return Math.round(base * (1 + 0.25 * (l - 1)) * 10000) / 10000;
+  const u = clampForgeUpgradeLevel(upgradeLevel);
+  return Math.round(base * (1 + 0.25 * (l - 1)) * FORGE_UPGRADE_MULTIPLIERS[u]);
 }
 
 /**
- * Calcule les bonus agrégés d'un équipement donné à un niveau L.
+ * Scaling d'une stat fractionnaire (ex: critChance = 0.03) au niveau L et palier de Forge U.
+ */
+export function scaleEquipmentFraction(
+  base: number,
+  level: number,
+  upgradeLevel: ForgeUpgradeLevel | number = 0,
+): number {
+  const l = Math.max(1, Math.floor(level));
+  const u = clampForgeUpgradeLevel(upgradeLevel);
+  return Math.round(base * (1 + 0.25 * (l - 1)) * FORGE_UPGRADE_MULTIPLIERS[u] * 10000) / 10000;
+}
+
+/**
+ * Calcule les bonus agrégés d'un équipement donné à un niveau L et palier de Forge U.
  */
 export function getScaledEquipmentStats(
   itemId: string,
   level: number,
+  upgradeLevel: ForgeUpgradeLevel | number = 0,
 ): Required<EquipmentStatBonuses> {
   const def = getEquipmentDefinition(itemId);
   if (!def) {
@@ -114,17 +166,17 @@ export function getScaledEquipmentStats(
   }
   const b = def.baseStats;
   return {
-    atk: b.atk ? scaleEquipmentStat(b.atk, level) : 0,
-    mag: b.mag ? scaleEquipmentStat(b.mag, level) : 0,
-    def: b.def ? scaleEquipmentStat(b.def, level) : 0,
-    hp: b.hp ? scaleEquipmentStat(b.hp, level) : 0,
-    mp: b.mp ? scaleEquipmentStat(b.mp, level) : 0,
-    critChance: b.critChance ? scaleEquipmentFraction(b.critChance, level) : 0,
+    atk: b.atk ? scaleEquipmentStat(b.atk, level, upgradeLevel) : 0,
+    mag: b.mag ? scaleEquipmentStat(b.mag, level, upgradeLevel) : 0,
+    def: b.def ? scaleEquipmentStat(b.def, level, upgradeLevel) : 0,
+    hp: b.hp ? scaleEquipmentStat(b.hp, level, upgradeLevel) : 0,
+    mp: b.mp ? scaleEquipmentStat(b.mp, level, upgradeLevel) : 0,
+    critChance: b.critChance ? scaleEquipmentFraction(b.critChance, level, upgradeLevel) : 0,
   };
 }
 
 /**
- * Calcule les statistiques totales du joueur (base niveau + 3 slots équipés).
+ * Calcule les statistiques totales du joueur (base niveau + 5 emplacements équipés).
  */
 export function computeAggregatedStats(player: PlayerState): {
   maxHp: number;
@@ -144,7 +196,8 @@ export function computeAggregatedStats(player: PlayerState): {
     if (!itemId) continue;
     const owned = player.inventory[itemId];
     const itemLevel = owned ? owned.level : 1;
-    const bonus = getScaledEquipmentStats(itemId, itemLevel);
+    const upgradeLevel = owned ? clampForgeUpgradeLevel(owned.upgradeLevel) : 0;
+    const bonus = getScaledEquipmentStats(itemId, itemLevel, upgradeLevel);
     maxHp += bonus.hp;
     maxMp += bonus.mp;
     atk += bonus.atk;
@@ -187,7 +240,8 @@ export function createInitialPlayerState(
     vx: 0,
     vz: 0,
     facingX: 1,
-    aimAngle: 0,
+    dir8: 'S',
+    aimAngle: Math.PI * 0.5,
     hp: 100,
     maxHp: 100,
     mp: 100,
@@ -198,14 +252,11 @@ export function createInitialPlayerState(
     gold: 0,
     equipped: { ...STARTING_EQUIPMENT },
     inventory: {
-      [STARTING_EQUIPMENT.weapon]: { id: STARTING_EQUIPMENT.weapon, level: 1 },
-      [STARTING_EQUIPMENT.helmet]: { id: STARTING_EQUIPMENT.helmet, level: 1 },
-      [STARTING_EQUIPMENT.armor]: { id: STARTING_EQUIPMENT.armor, level: 1 },
-      boots_leather: { id: 'boots_leather', level: 1 },
-      gloves_leather: { id: 'gloves_leather', level: 1 },
-      cape_traveler: { id: 'cape_traveler', level: 1 },
-      shield_wood: { id: 'shield_wood', level: 1 },
-      trinket_yarn: { id: 'trinket_yarn', level: 1 },
+      [STARTING_EQUIPMENT.weapon]: { id: STARTING_EQUIPMENT.weapon, level: 1, upgradeLevel: 0 },
+      [STARTING_EQUIPMENT.helmet]: { id: STARTING_EQUIPMENT.helmet, level: 1, upgradeLevel: 0 },
+      [STARTING_EQUIPMENT.armor]: { id: STARTING_EQUIPMENT.armor, level: 1, upgradeLevel: 0 },
+      cape_traveler: { id: 'cape_traveler', level: 1, upgradeLevel: 0 },
+      shield_wood: { id: 'shield_wood', level: 1, upgradeLevel: 0 },
     },
     spellLevels: {
       flamepurr: 1,
@@ -245,6 +296,8 @@ export function createInitialPlayerState(
     knockbackVx: 0,
     knockbackVz: 0,
     lastMeleeAngle: 0,
+    activeStatuses: [],
+    perfectDodgeBuffTimer: 0,
   };
 
   recalculatePlayerStats(player);
@@ -271,7 +324,14 @@ export function grantXp(
     return { leveledUp: false, levelsGained: 0, newLevel: player.level };
   }
 
-  player.xp += Math.round(amount);
+  const roundedXp = Math.round(amount);
+  player.xp += roundedXp;
+  events?.push({
+    type: 'xp_pickup',
+    x: player.x,
+    z: player.z,
+    value: roundedXp,
+  });
   let levelsGained = 0;
 
   while (player.level < MAX_PLAYER_LEVEL && player.xp >= player.xpToNext) {
@@ -340,7 +400,7 @@ export function addEquipment(
     };
   }
 
-  player.inventory[itemId] = { id: def.id, level: 1 };
+  player.inventory[itemId] = { id: def.id, level: 1, upgradeLevel: 0 };
   events?.push({
     type: 'toast',
     x: player.x,
@@ -372,7 +432,7 @@ export function equipItem(player: PlayerState, itemId: string): boolean {
 }
 
 /**
- * Retire l'équipement d'un emplacement optionnel (bottes, gants, cape, bouclier, arme secondaire, accessoire).
+ * Retire l'équipement d'un emplacement optionnel (bouclier ou cape).
  */
 export function unequipSlot(player: PlayerState, slot: EquipSlot): boolean {
   if (!OPTIONAL_EQUIP_SLOTS.includes(slot)) return false;
@@ -493,5 +553,386 @@ export function upgradeSpell(
     spellId,
     newLevel,
     cost,
+  };
+}
+
+const FORGE_BASE_COST_BY_RARITY: Readonly<Record<Rarity, number>> = {
+  common: 90,
+  rare: 150,
+  epic: 240,
+};
+
+const FORGE_STEP_MULTIPLIERS: readonly [number, number, number] = [1, 2, 3.5];
+
+/**
+ * Coût progressif en or pour forger un équipement du palier U vers U+1 (0->1, 1->2, 2->3).
+ */
+export function getEquipmentUpgradeCost(
+  itemId: string,
+  currentUpgradeLevel: ForgeUpgradeLevel | number,
+): number {
+  const clamped = clampForgeUpgradeLevel(currentUpgradeLevel);
+  if (clamped >= MAX_FORGE_UPGRADE_LEVEL) {
+    return 0;
+  }
+  const def = getEquipmentDefinition(itemId);
+  const rarity: Rarity = def?.rarity ?? 'common';
+  const base = FORGE_BASE_COST_BY_RARITY[rarity];
+  const stepMult = FORGE_STEP_MULTIPLIERS[clamped as 0 | 1 | 2];
+  return Math.round(base * stepMult);
+}
+
+/**
+ * Améliore un équipement possédé à la Forge de Kit-Chat (+1 -> +2 -> +3).
+ */
+export function upgradeEquipment(
+  player: PlayerState,
+  itemId: string,
+  events?: GameEvent[],
+): EquipmentUpgradeResult {
+  const def = getEquipmentDefinition(itemId);
+  if (!def) {
+    return {
+      success: false,
+      itemId,
+      previousUpgradeLevel: 0,
+      newUpgradeLevel: 0,
+      isMaxUpgrade: false,
+      cost: 0,
+      reason: 'unknown_item',
+    };
+  }
+
+  const owned = player.inventory[itemId];
+  if (!owned) {
+    return {
+      success: false,
+      itemId,
+      previousUpgradeLevel: 0,
+      newUpgradeLevel: 0,
+      isMaxUpgrade: false,
+      cost: 0,
+      reason: 'not_owned',
+    };
+  }
+
+  const currentUpgrade = clampForgeUpgradeLevel(owned.upgradeLevel);
+  if (isMaxUpgrade(currentUpgrade)) {
+    return {
+      success: false,
+      itemId,
+      previousUpgradeLevel: currentUpgrade,
+      newUpgradeLevel: currentUpgrade,
+      isMaxUpgrade: true,
+      cost: 0,
+      reason: 'max_upgrade',
+    };
+  }
+
+  const cost = getEquipmentUpgradeCost(itemId, currentUpgrade);
+  if (player.gold < cost) {
+    return {
+      success: false,
+      itemId,
+      previousUpgradeLevel: currentUpgrade,
+      newUpgradeLevel: currentUpgrade,
+      isMaxUpgrade: false,
+      cost,
+      reason: 'insufficient_gold',
+    };
+  }
+
+  player.gold -= cost;
+  const nextUpgrade = (currentUpgrade + 1) as ForgeUpgradeLevel;
+  owned.upgradeLevel = nextUpgrade;
+  recalculatePlayerStats(player);
+
+  events?.push({
+    type: 'forge_upgraded',
+    x: player.x,
+    z: player.z,
+    itemId: def.id,
+    itemLevel: owned.level,
+    upgradeLevel: nextUpgrade,
+    value: cost,
+    text: `${def.name} forgé +${nextUpgrade} !`,
+  });
+
+  return {
+    success: true,
+    itemId: def.id,
+    previousUpgradeLevel: currentUpgrade,
+    newUpgradeLevel: nextUpgrade,
+    isMaxUpgrade: nextUpgrade >= MAX_FORGE_UPGRADE_LEVEL,
+    cost,
+  };
+}
+
+/**
+ * Achète une arme à l'armurerie de Kit-Chat contre de l'or.
+ */
+export function buyEquipment(
+  player: PlayerState,
+  itemId: string,
+  events?: GameEvent[],
+): EquipmentPurchaseResult {
+  const def = getEquipmentDefinition(itemId);
+  if (!def) {
+    return {
+      success: false,
+      itemId,
+      cost: 0,
+      isUpgrade: false,
+      newLevel: 0,
+      reason: 'unknown_item',
+    };
+  }
+  const price = def.shopPrice ?? 0;
+  if (price <= 0) {
+    return {
+      success: false,
+      itemId,
+      cost: 0,
+      isUpgrade: false,
+      newLevel: 0,
+      reason: 'not_for_sale',
+    };
+  }
+  if (player.gold < price) {
+    return {
+      success: false,
+      itemId,
+      cost: price,
+      isUpgrade: false,
+      newLevel: player.inventory[itemId]?.level ?? 0,
+      reason: 'insufficient_gold',
+    };
+  }
+
+  player.gold -= price;
+  const added = addEquipment(player, def.id, events);
+  if (!added) {
+    player.gold += price;
+    return {
+      success: false,
+      itemId,
+      cost: price,
+      isUpgrade: false,
+      newLevel: 0,
+      reason: 'unknown_item',
+    };
+  }
+
+  events?.push({
+    type: 'equipment_purchased',
+    x: player.x,
+    z: player.z,
+    itemId: def.id,
+    itemLevel: added.newLevel,
+    value: price,
+    text: `${def.name} acquis à l'Armurerie !`,
+  });
+
+  return {
+    success: true,
+    itemId: def.id,
+    cost: price,
+    isUpgrade: added.isUpgrade,
+    newLevel: added.newLevel,
+  };
+}
+
+export interface EquipmentComparisonSnapshot {
+  itemId: string;
+  itemName: string;
+  slot: EquipSlot;
+  rarity: Rarity;
+  level: number;
+  upgradeLevel: ForgeUpgradeLevel;
+  isMaxUpgrade: boolean;
+  isEquipped: boolean;
+  equippedItemId: string;
+  equippedItemName: string | null;
+  equippedLevel: number;
+  equippedUpgradeLevel: ForgeUpgradeLevel;
+  weaponFamily: WeaponFamily | null;
+  statusProc: WeaponStatusProc | null;
+  candidateStats: Required<EquipmentStatBonuses> & {
+    totalCritPct: number;
+    attacksPerSec: number | null;
+    range: number | null;
+  };
+  equippedStats: Required<EquipmentStatBonuses> & {
+    totalCritPct: number;
+    attacksPerSec: number | null;
+    range: number | null;
+  };
+  deltas: {
+    atk: number;
+    mag: number;
+    def: number;
+    hp: number;
+    mp: number;
+    critPct: number;
+    attacksPerSec: number | null;
+    range: number | null;
+  };
+}
+
+function getWeaponAttacksPerSec(def: EquipmentDefinition | undefined): number | null {
+  const cd = def?.combatProfile?.attackCooldown;
+  if (!cd || cd <= 0) return null;
+  return Math.round((1 / cd) * 100) / 100;
+}
+
+function getWeaponRange(def: EquipmentDefinition | undefined): number | null {
+  const range = def?.combatProfile?.range;
+  if (!range || range <= 0) return null;
+  return Math.round(range * 10) / 10;
+}
+
+/**
+ * Calcule une comparaison complète et déterministe entre un objet candidat
+ * et l'objet actuellement équipé dans le même emplacement (Inventaire & Forge).
+ */
+export function computeEquipmentComparison(
+  player: PlayerState,
+  candidateItemId: string,
+  overrideLevel?: number,
+  overrideUpgradeLevel?: ForgeUpgradeLevel,
+): EquipmentComparisonSnapshot | null {
+  const candidateDef = getEquipmentDefinition(candidateItemId);
+  if (!candidateDef) return null;
+
+  const ownedCandidate = player.inventory[candidateItemId];
+  const candidateLevel = overrideLevel ?? ownedCandidate?.level ?? 1;
+  const candidateUpgrade = clampForgeUpgradeLevel(
+    overrideUpgradeLevel ?? ownedCandidate?.upgradeLevel ?? 0,
+  );
+  const candidateScaled = getScaledEquipmentStats(
+    candidateItemId,
+    candidateLevel,
+    candidateUpgrade,
+  );
+  const candidateProfileCrit = candidateDef.combatProfile?.critBonus ?? 0;
+  const candidateTotalCritPct = Math.round((candidateScaled.critChance + candidateProfileCrit) * 100);
+  const candidateAps = getWeaponAttacksPerSec(candidateDef);
+  const candidateRange = getWeaponRange(candidateDef);
+
+  const equippedId = player.equipped[candidateDef.slot] || '';
+  const equippedDef = equippedId ? getEquipmentDefinition(equippedId) : undefined;
+  const ownedEquipped = equippedId ? player.inventory[equippedId] : undefined;
+  const equippedLevel = ownedEquipped?.level ?? (equippedId ? 1 : 0);
+  const equippedUpgrade = clampForgeUpgradeLevel(ownedEquipped?.upgradeLevel ?? 0);
+  const equippedScaled = equippedId
+    ? getScaledEquipmentStats(equippedId, Math.max(1, equippedLevel), equippedUpgrade)
+    : { atk: 0, mag: 0, def: 0, hp: 0, mp: 0, critChance: 0 };
+  const equippedProfileCrit = equippedDef?.combatProfile?.critBonus ?? 0;
+  const equippedTotalCritPct = Math.round((equippedScaled.critChance + equippedProfileCrit) * 100);
+  const equippedAps = getWeaponAttacksPerSec(equippedDef);
+  const equippedRange = getWeaponRange(equippedDef);
+
+  const statusProc = candidateDef.statusProc ?? candidateDef.combatProfile?.statusProc ?? null;
+
+  return {
+    itemId: candidateDef.id,
+    itemName: candidateDef.name,
+    slot: candidateDef.slot,
+    rarity: candidateDef.rarity,
+    level: candidateLevel,
+    upgradeLevel: candidateUpgrade,
+    isMaxUpgrade: isMaxUpgrade(candidateUpgrade),
+    isEquipped: equippedId === candidateDef.id,
+    equippedItemId: equippedId,
+    equippedItemName: equippedDef?.name ?? null,
+    equippedLevel,
+    equippedUpgradeLevel: equippedUpgrade,
+    weaponFamily: candidateDef.weaponFamily ?? candidateDef.combatProfile?.weaponFamily ?? null,
+    statusProc,
+    candidateStats: {
+      ...candidateScaled,
+      totalCritPct: candidateTotalCritPct,
+      attacksPerSec: candidateAps,
+      range: candidateRange,
+    },
+    equippedStats: {
+      ...equippedScaled,
+      totalCritPct: equippedTotalCritPct,
+      attacksPerSec: equippedAps,
+      range: equippedRange,
+    },
+    deltas: {
+      atk: candidateScaled.atk - equippedScaled.atk,
+      mag: candidateScaled.mag - equippedScaled.mag,
+      def: candidateScaled.def - equippedScaled.def,
+      hp: candidateScaled.hp - equippedScaled.hp,
+      mp: candidateScaled.mp - equippedScaled.mp,
+      critPct: candidateTotalCritPct - equippedTotalCritPct,
+      attacksPerSec:
+        candidateAps !== null && equippedAps !== null
+          ? Math.round((candidateAps - equippedAps) * 100) / 100
+          : candidateAps,
+      range:
+        candidateRange !== null && equippedRange !== null
+          ? Math.round((candidateRange - equippedRange) * 10) / 10
+          : candidateRange,
+    },
+  };
+}
+
+export interface ForgeUpgradePreview {
+  itemId: string;
+  currentUpgrade: ForgeUpgradeLevel;
+  nextUpgrade: ForgeUpgradeLevel;
+  isMax: boolean;
+  cost: number;
+  canAfford: boolean;
+  currentStats: Required<EquipmentStatBonuses>;
+  nextStats: Required<EquipmentStatBonuses>;
+  deltas: {
+    atk: number;
+    mag: number;
+    def: number;
+    hp: number;
+    mp: number;
+    critPct: number;
+  };
+}
+
+/**
+ * Calcule l'aperçu avant -> après d'une amélioration Forge (+1 -> +3).
+ */
+export function getForgeUpgradePreview(
+  player: PlayerState,
+  itemId: string,
+): ForgeUpgradePreview | null {
+  const owned = player.inventory[itemId];
+  const def = getEquipmentDefinition(itemId);
+  if (!owned || !def) return null;
+
+  const currentUpgrade = clampForgeUpgradeLevel(owned.upgradeLevel);
+  const maxed = isMaxUpgrade(currentUpgrade);
+  const nextUpgrade = (maxed ? currentUpgrade : currentUpgrade + 1) as ForgeUpgradeLevel;
+  const cost = maxed ? 0 : getEquipmentUpgradeCost(itemId, currentUpgrade);
+  const currentStats = getScaledEquipmentStats(itemId, owned.level, currentUpgrade);
+  const nextStats = getScaledEquipmentStats(itemId, owned.level, nextUpgrade);
+
+  return {
+    itemId,
+    currentUpgrade,
+    nextUpgrade,
+    isMax: maxed,
+    cost,
+    canAfford: !maxed && player.gold >= cost,
+    currentStats,
+    nextStats,
+    deltas: {
+      atk: nextStats.atk - currentStats.atk,
+      mag: nextStats.mag - currentStats.mag,
+      def: nextStats.def - currentStats.def,
+      hp: nextStats.hp - currentStats.hp,
+      mp: nextStats.mp - currentStats.mp,
+      critPct: Math.round((nextStats.critChance - currentStats.critChance) * 100),
+    },
   };
 }

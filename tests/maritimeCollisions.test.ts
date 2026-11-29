@@ -63,8 +63,8 @@ function stepWithCoast(
 }
 
 describe('Collisions Côtières — SDF Multi-Îles & Profils Terrain / Falaises (Section 16.B)', () => {
-  it('évalue un champ SDF cohérent et des normales sortantes unitaires sur chacune des 6 îles', () => {
-    expect(ALL_ISLAND_IDS).toHaveLength(6);
+  it('évalue un champ SDF cohérent et des normales sortantes unitaires sur chacune des 8 îles', () => {
+    expect(ALL_ISLAND_IDS).toHaveLength(8);
 
     for (const islandId of ALL_ISLAND_IDS) {
       const center = getIslandCenter(islandId);

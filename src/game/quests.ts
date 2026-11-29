@@ -27,29 +27,19 @@ export interface QuestAdvanceResult {
 }
 
 /**
- * Initialise l'état des 3 quêtes (la quête principale démarre active dès le début).
+ * Initialise l'état de toutes les quêtes (la quête principale démarre active dès le début).
  */
 export function createInitialQuests(): Record<QuestId, QuestProgress> {
-  return {
-    main_dragon_blood: {
-      id: 'main_dragon_blood',
-      status: 'active',
+  const map = {} as Record<QuestId, QuestProgress>;
+  for (const def of QUEST_LIST) {
+    map[def.id] = {
+      id: def.id,
+      status: def.id === 'main_dragon_blood' ? 'active' : 'available',
       stepIndex: 0,
       counter: 0,
-    },
-    side_yarn_hunt: {
-      id: 'side_yarn_hunt',
-      status: 'available',
-      stepIndex: 0,
-      counter: 0,
-    },
-    side_lost_blade: {
-      id: 'side_lost_blade',
-      status: 'available',
-      stepIndex: 0,
-      counter: 0,
-    },
-  };
+    };
+  }
+  return map;
 }
 
 /**
@@ -71,6 +61,12 @@ export function applyQuestReward(
 ): void {
   if (reward.gold > 0) {
     player.gold += reward.gold;
+    events?.push({
+      type: 'gold_pickup',
+      x: player.x,
+      z: player.z,
+      value: reward.gold,
+    });
   }
   if (reward.xp > 0) {
     grantXp(player, reward.xp, events);

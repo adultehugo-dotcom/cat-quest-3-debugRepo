@@ -1,17 +1,19 @@
 import * as THREE from 'three';
-import type {
-  EnemyInstance,
-  EnemyTypeId,
-  EquipSlot,
-  GameState,
+import {
+  MAX_FORGE_UPGRADE_LEVEL,
+  type EnemyInstance,
+  type EnemyTypeId,
+  type EquipSlot,
+  type GameState,
+  type StatusEffectId,
 } from '../game/types';
+import { hasStatus } from '../game/statusEffects';
 import { ENEMIES } from '../data/enemiesData';
-import { getEquipmentDefinition } from '../data/equipmentData';
+import { getEquipmentDefinition, getWeaponCombatProfile } from '../data/equipmentData';
 import {
   type EnemyAnimState,
   type HeroAnimState,
   type NpcAnimState,
-  type SpriteAnimCursor,
   type SpriteUvRect,
   advanceSpriteAnimCursor,
   applyUvRectToTexture,
@@ -36,8 +38,10 @@ import {
   HERO_BONE_ORDER,
   HERO_SKELETON_SPEC,
   type HeroBoneId,
+  type HeroEquipmentMaskState,
   type HeroSkeletonPose,
   type NormalizedEquipmentFit,
+  computeHeroEquipmentMaskState,
   createHeroSkeletonPose,
   solveHeroBoneTransformsInto,
   solveHeroEarPose,
@@ -48,11 +52,21 @@ import {
 } from '../art/textureRegistry';
 import { CapeClothMesh, type CapeWindInput } from './capePhysics';
 import {
+  type HeroSpriteMaskUniforms,
   SPRITE_LIGHT_SLOT,
   clearSpriteLight,
+  createHeroMaskUniforms,
   enableSpriteLighting,
   setSpriteLight,
 } from './spriteLighting';
+import {
+  HERO_DIRECTION_DESCRIPTORS,
+  type HeroDirection8,
+} from '../game/heroDirection';
+import {
+  type ModelKey,
+  sharedModelRegistry,
+} from './modelRegistry';
 
 export interface CapeWeatherWind {
   readonly windDirX: number;
@@ -60,6 +74,7 @@ export interface CapeWeatherWind {
   readonly windIntensity: number;
   readonly stormIntensity?: number;
   readonly lanternBoost: number;
+  readonly nightFactor?: number;
 }
 
 const SPRITE_TILT_X = -0.48;
@@ -67,14 +82,20 @@ const HERO_WIDTH = 3.05;
 const HERO_HEIGHT = 3.18;
 const HP_BAR_WIDTH = 1.45;
 const HP_BAR_HEIGHT = 0.16;
+const MAX_ENEMY_STATUS_PIPS = 4;
+
+const STATUS_PIP_HEX: Readonly<Record<StatusEffectId, number>> = {
+  burn: 0xff6b2b,
+  chill: 0x38bdf8,
+  poison: 0x4ade80,
+  bleed: 0xf43f5e,
+  stun: 0xfacc15,
+  shock: 0xfde047,
+  curse: 0xa855f7,
+};
 
 type HeroEquipCutoutKey =
-  | 'leftBoot'
-  | 'rightBoot'
   | 'armor'
-  | 'trinket'
-  | 'leftGlove'
-  | 'rightGlove'
   | 'helmet'
   | 'shield'
   | 'weapon';
@@ -114,38 +135,219 @@ function disposeUvTextureBinding(binding: UvTextureBinding): void {
   binding.clones.clear();
 }
 
+interface EnemyModelSpec {
+  readonly key: ModelKey;
+  readonly targetHeight: number;
+  readonly tintHex?: number;
+  readonly tintStrength?: number;
+  readonly hasCrown?: boolean;
+  readonly attachCrossbow?: boolean;
+}
+
+const _swarmDummy = new THREE.Object3D();
+const _sparkleDummy = new THREE.Object3D();
+const _sparkleColor = new THREE.Color();
+const COMPANION_SPARKLE_COUNT = 16;
+const RAT_SWARM_PER_VARIANT = 12;
+
+interface RatKingSwarmVisual {
+  group: THREE.Group;
+  mouseBatches: THREE.InstancedMesh[];
+  mouseScaleFactors: number[];
+  mouseOffsetYs: number[];
+  mouseSeeds: Float32Array;
+  cheeseGroup: THREE.Group;
+  cheeses: THREE.Object3D[];
+  disposables: Array<{ dispose(): void }>;
+}
+
+function resolveEnemyModelSpec(typeId: EnemyTypeId, baseScale: number): EnemyModelSpec {
+  switch (typeId) {
+    case 'slime_yarn':
+      return {
+        key: 'char_enemy_slime_new',
+        targetHeight: Math.max(1.28, baseScale * 0.68),
+        tintHex: 0xf07167,
+        tintStrength: 0.24,
+      };
+    case 'mouse_goblin':
+      return {
+        key: 'char_enemy_goblin_new',
+        targetHeight: Math.max(1.48, baseScale * 0.74),
+        tintHex: 0xa68a64,
+        tintStrength: 0.18,
+      };
+    case 'thorn_wolf':
+      return {
+        key: 'char_enemy_wolf',
+        targetHeight: Math.max(1.65, baseScale * 0.72),
+        tintHex: 0x4b6e52,
+        tintStrength: 0.35,
+      };
+    case 'fishbone_skeleton':
+      return {
+        key: 'char_enemy_skeleton_crossbow',
+        targetHeight: Math.max(2.15, baseScale * 0.82),
+        tintHex: 0xd6c8ff,
+        tintStrength: 0.16,
+        attachCrossbow: true,
+      };
+    case 'frost_golem':
+      return {
+        key: 'char_enemy_ice_golem',
+        targetHeight: Math.max(2.85, baseScale * 0.9),
+        tintHex: 0x7dd3fc,
+        tintStrength: 0.22,
+      };
+    case 'mimic':
+      return {
+        key: 'char_enemy_mimic',
+        targetHeight: Math.max(1.42, baseScale * 0.86),
+      };
+    case 'corsair_crab':
+      return {
+        key: 'char_enemy_crab',
+        targetHeight: Math.max(1.45, baseScale * 0.68),
+        tintHex: 0xe64833,
+        tintStrength: 0.32,
+      };
+    case 'swamp_toad':
+      return {
+        key: 'char_enemy_slime_frog',
+        targetHeight: Math.max(1.65, baseScale * 0.72),
+        tintHex: 0x3eb85d,
+        tintStrength: 0.48,
+      };
+    case 'dune_viper':
+      return {
+        key: 'char_enemy_snake',
+        targetHeight: Math.max(1.55, baseScale * 0.72),
+        tintHex: 0xd9a438,
+        tintStrength: 0.35,
+      };
+    case 'obsidian_spider':
+      return {
+        key: 'char_enemy_spider',
+        targetHeight: Math.max(1.6, baseScale * 0.72),
+        tintHex: 0x3b2c4a,
+        tintStrength: 0.45,
+      };
+    case 'lava_knight':
+      return {
+        key: 'char_enemy_knight',
+        targetHeight: Math.max(2.45, baseScale * 0.82),
+        tintHex: 0x4d2222,
+        tintStrength: 0.58,
+      };
+    case 'boss_rat_king':
+      return {
+        key: 'char_boss_rat_king_new',
+        targetHeight: Math.max(3.45, baseScale * 0.88),
+        tintHex: 0x9f7aea,
+        tintStrength: 0.24,
+        hasCrown: true,
+      };
+    case 'boss_corsair_captain':
+      return {
+        key: 'char_enemy_shark',
+        targetHeight: Math.max(3.45, baseScale * 0.85),
+        tintHex: 0x2b6cb0,
+        tintStrength: 0.3,
+        hasCrown: true,
+      };
+    case 'boss_swamp_hydra':
+      return {
+        key: 'char_enemy_snake',
+        targetHeight: Math.max(3.6, baseScale * 0.88),
+        tintHex: 0x2f855a,
+        tintStrength: 0.48,
+      };
+    case 'boss_sand_sphinx':
+      return {
+        key: 'char_enemy_wolf',
+        targetHeight: Math.max(3.65, baseScale * 0.88),
+        tintHex: 0xe0a938,
+        tintStrength: 0.55,
+        hasCrown: true,
+      };
+    case 'boss_frost_colossus':
+      return {
+        key: 'char_enemy_ice_golem',
+        targetHeight: Math.max(4.15, baseScale * 0.92),
+        tintHex: 0x93c5fd,
+        tintStrength: 0.32,
+      };
+    case 'boss_dragon_claw':
+      return {
+        key: 'char_boss_dragon_new',
+        targetHeight: Math.max(4.95, baseScale * 0.98),
+        tintHex: 0xc53030,
+        tintStrength: 0.18,
+      };
+    default:
+      return { key: 'char_enemy_goblin_new', targetHeight: 1.65 };
+  }
+}
+
+function collectClonedStandardMaterials(root: THREE.Object3D): THREE.MeshStandardMaterial[] {
+  const mats: THREE.MeshStandardMaterial[] = [];
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (Array.isArray(mesh.material)) {
+      const cloned = mesh.material.map((m) => m.clone());
+      mesh.material = cloned;
+      for (const m of cloned) {
+        if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          mats.push(m as THREE.MeshStandardMaterial);
+        }
+      }
+    } else if (mesh.material) {
+      const cloned = mesh.material.clone();
+      mesh.material = cloned;
+      if ((cloned as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+        mats.push(cloned as THREE.MeshStandardMaterial);
+      }
+    }
+  });
+  return mats;
+}
+
 interface EnemyVisual {
   id: string;
   typeId: EnemyTypeId;
   phase: 1 | 2;
-  registryRevision: number;
-  clips: Record<EnemyAnimState, ResolvedSpriteClipSource>;
-  uvBinding: UvTextureBinding;
-  animCursor: SpriteAnimCursor;
-  uvRect: SpriteUvRect;
   activeState: EnemyAnimState;
-  stateDuration: number;
   lastStateName: EnemyInstance['state'];
   root: THREE.Group;
-  tiltGroup: THREE.Group;
-  spriteMesh: THREE.Mesh;
-  material: THREE.MeshStandardMaterial;
-  fringeMesh: THREE.Mesh | null;
-  fringeMat: THREE.MeshBasicMaterial | null;
+  modelPivot: THREE.Group;
+  modelRoot: THREE.Group;
+  materials: THREE.MeshStandardMaterial[];
+  baseColors: THREE.Color[];
+  mixer: THREE.AnimationMixer | null;
+  clipsByState: Partial<Record<EnemyAnimState, THREE.AnimationClip>>;
+  activeAction: THREE.AnimationAction | null;
   shadowMesh: THREE.Mesh;
   shadowMat: THREE.MeshBasicMaterial;
   hpGroup: THREE.Group;
   hpFillMesh: THREE.Mesh;
   hpFillMat: THREE.MeshBasicMaterial;
   hpBgMat: THREE.MeshBasicMaterial;
+  statusPips: THREE.Mesh[];
+  statusPipMats: THREE.MeshBasicMaterial[];
   bossAuraRing: THREE.Mesh | null;
   bossAuraMat: THREE.MeshBasicMaterial | null;
   frostRing: THREE.Mesh;
   frostRingMat: THREE.MeshBasicMaterial;
-  flipScaleX: number;
+  facingYaw: number;
   baseScale: number;
+  modelHeight: number;
   animSeed: number;
   phase2TransitionTimer: number;
+  mimicLidNode?: THREE.Object3D | null;
+  mimicLidBaseRotX?: number;
+  iceCoreNode?: THREE.Object3D | null;
+  ratSwarm?: RatKingSwarmVisual | null;
 }
 
 const ALL_HERO_ANIM_STATES: readonly HeroAnimState[] = [
@@ -159,41 +361,25 @@ const ALL_HERO_ANIM_STATES: readonly HeroAnimState[] = [
   'jump',
 ];
 
-const ALL_ENEMY_ANIM_STATES: readonly EnemyAnimState[] = [
-  'idle',
-  'move',
-  'windup',
-  'attack',
-  'hurt',
-  'death',
-];
-
-const ALL_COMPANION_ANIM_STATES: readonly NpcAnimState[] = [
-  'idle',
-  'move',
-  'talk',
-];
-
-function approachFlip(current: number, target: number, maxStep: number): number {
-  const diff = target - current;
-  if (Math.abs(diff) <= maxStep) return target;
-  const next = current + Math.sign(diff) * maxStep;
-  // Évite toute frame à largeur nulle lors du passage par 0
-  return Math.abs(next) < 0.18 ? Math.sign(diff) * 0.18 : next;
-}
-
 function getEnemyBaseGlow(
   typeId: EnemyTypeId,
 ): { hex: number; intensity: number } | null {
   switch (typeId) {
     case 'frost_golem':
-      return { hex: 0x42ccff, intensity: 0.45 };
+    case 'boss_frost_colossus':
+      return { hex: 0x42ccff, intensity: 0.48 };
     case 'fishbone_skeleton':
-      return { hex: 0x8e72ff, intensity: 0.24 };
+      return { hex: 0x8e72ff, intensity: 0.28 };
+    case 'lava_knight':
+      return { hex: 0xff5a1f, intensity: 0.45 };
     case 'boss_rat_king':
       return { hex: 0x9e66ff, intensity: 0.34 };
+    case 'boss_swamp_hydra':
+      return { hex: 0x4ade80, intensity: 0.38 };
+    case 'boss_sand_sphinx':
+      return { hex: 0xf5b942, intensity: 0.34 };
     case 'boss_dragon_claw':
-      return { hex: 0xff5a28, intensity: 0.24 };
+      return { hex: 0xff5a28, intensity: 0.36 };
     default:
       return null;
   }
@@ -293,6 +479,10 @@ export class EntityRenderer {
   private readonly playerTiltGroup = new THREE.Group();
   private readonly playerMesh: THREE.Mesh;
   private readonly playerMat: THREE.MeshStandardMaterial;
+  private readonly heroMaskUniforms: HeroSpriteMaskUniforms = createHeroMaskUniforms();
+  private readonly heroMaskScratch: HeroEquipmentMaskState = computeHeroEquipmentMaskState({
+    equipped: {},
+  });
   private readonly heroRigRoot = new THREE.Group();
   private readonly heroBones: Record<HeroBoneId, THREE.Group>;
   private readonly heroPoseScratch: HeroSkeletonPose = createHeroSkeletonPose();
@@ -362,15 +552,12 @@ export class EntityRenderer {
   private idleTwitchProgress = -1;
   private idleCycleCounter = 0;
 
-  // État d'animation 30 FPS zéro-allocation du héros (7 slots corps suivis par référence)
+  // État d'animation 30 FPS zéro-allocation du héros (4 slots corps suivis par référence)
   private heroClipsCache: Record<HeroAnimState, ResolvedSpriteClipSource> | null = null;
   private lastHeroWeapon = '';
   private lastHeroShield = '';
   private lastHeroHelmet = '';
   private lastHeroArmor = '';
-  private lastHeroBoots = '';
-  private lastHeroGloves = '';
-  private lastHeroTrinket = '';
   private lastHeroRevision = -1;
   private readonly heroAnimCursor = createSpriteAnimCursor('hero_idle');
   private readonly heroUvRect = createSpriteUvRect();
@@ -384,18 +571,33 @@ export class EntityRenderer {
   private activeHurtTotalDuration = 0.14;
   private prevHitFlashTimer = 0;
 
-  // Compagnon Miaou-sprit (émissif HDR pour UnrealBloomPass sélectif !)
+  // Direction 8 angles du Héros 2D
+  private activeHeroDir8: HeroDirection8 = 'S';
+
+  // Compagnon Petit Esprit (Miaou-sprit) 100 % 3D + lévitation + traînée étincelante InstancedMesh
   private readonly companionRoot = new THREE.Group();
-  private readonly companionMesh: THREE.Mesh;
-  private readonly companionMat: THREE.MeshStandardMaterial;
+  private readonly companionPivot = new THREE.Group();
+  private companionModelRoot: THREE.Group | null = null;
+  private companionHaloSubNode: THREE.Object3D | null = null;
+  private companionMaterials: THREE.MeshStandardMaterial[] = [];
+  private companionMixer: THREE.AnimationMixer | null = null;
+  private readonly companionRingGeo: THREE.TorusGeometry;
+  private readonly companionRingMat: THREE.MeshStandardMaterial;
+  private readonly companionRingMesh: THREE.Mesh;
+  private readonly companionHaloMesh: THREE.Mesh;
+  private readonly companionHaloMat: THREE.MeshBasicMaterial;
   private readonly companionShadow: THREE.Mesh;
   private readonly companionShadowMat: THREE.MeshBasicMaterial;
-  private companionFlipX = 1;
-  private companionClipsCache: Record<NpcAnimState, ResolvedSpriteClipSource> | null = null;
-  private lastCompanionRevision = -1;
-  private readonly companionAnimCursor = createSpriteAnimCursor('miaou_sprit_idle');
-  private readonly companionUvRect = createSpriteUvRect();
-  private readonly companionUvBinding: UvTextureBinding = createUvTextureBinding();
+  private readonly companionSparkleGeo: THREE.OctahedronGeometry;
+  private readonly companionSparkleMat: THREE.MeshBasicMaterial;
+  private readonly companionSparkles: THREE.InstancedMesh;
+  private readonly companionSparklePos = new Float32Array(COMPANION_SPARKLE_COUNT * 3);
+  private readonly companionSparkleLife = new Float32Array(COMPANION_SPARKLE_COUNT);
+  private companionSparkleCursor = 0;
+  private companionSparkleAccum = 0;
+  private companionYaw = 0;
+  private companionPitch = 0;
+  private companionRoll = 0;
   private activeCompanionState: NpcAnimState = 'idle';
   private prevCompX = 0;
   private prevCompZ = 0;
@@ -405,6 +607,8 @@ export class EntityRenderer {
   // Ennemis dynamiques par ID (Set réutilisé pour zéro allocation par frame)
   private readonly enemies = new Map<string, EnemyVisual>();
   private readonly seenEnemyIds = new Set<string>();
+  private readonly statusPipGeo: THREE.CircleGeometry;
+  private readonly prismaticColorScratch = new THREE.Color();
   private animTime = 0;
 
   constructor(scene: THREE.Scene, textures: TextureRegistry) {
@@ -424,10 +628,11 @@ export class EntityRenderer {
     this.shadowGeo = new THREE.PlaneGeometry(2, 2);
     this.shadowGeo.rotateX(-Math.PI / 2);
 
-    // Géométries barres de PV discrètes
+    // Géométries barres de PV discrètes & pastilles de statuts
     this.hpBgGeo = new THREE.PlaneGeometry(HP_BAR_WIDTH + 0.08, HP_BAR_HEIGHT + 0.08);
     this.hpFillGeo = new THREE.PlaneGeometry(HP_BAR_WIDTH, HP_BAR_HEIGHT);
     this.hpFillGeo.translate(HP_BAR_WIDTH * 0.5, 0, 0);
+    this.statusPipGeo = new THREE.CircleGeometry(0.125, 12);
 
     // Anneau au sol pour auras (Boss Phase 2 / Glace / Regen)
     this.auraRingGeo = new THREE.RingGeometry(0.75, 1.05, 32);
@@ -447,7 +652,9 @@ export class EntityRenderer {
       emissive: new THREE.Color(0x000000),
       emissiveIntensity: 0,
     });
-    enableSpriteLighting(this.playerMat);
+    enableSpriteLighting(this.playerMat, {
+      heroMaskUniforms: this.heroMaskUniforms,
+    });
     this.playerMesh = new THREE.Mesh(this.spriteGeo, this.playerMat);
     this.playerMesh.scale.set(HERO_WIDTH, HERO_HEIGHT, 1);
     this.playerMesh.castShadow = true;
@@ -532,12 +739,7 @@ export class EntityRenderer {
       };
     };
     this.equipCutouts = {
-      leftBoot: createEquipCutout('leftFoot', 2, 'left'),
-      rightBoot: createEquipCutout('rightFoot', 3, 'right'),
       armor: createEquipCutout('chest', 4, 'none'),
-      trinket: createEquipCutout('trinket', 5, 'none'),
-      leftGlove: createEquipCutout('leftHand', 6, 'left'),
-      rightGlove: createEquipCutout('rightHand', 7, 'right'),
       helmet: createEquipCutout('head', 8, 'none'),
       shield: createEquipCutout('leftHand', 9, 'none'),
       weapon: createEquipCutout('rightHand', 10, 'none'),
@@ -681,57 +883,123 @@ export class EntityRenderer {
 
     this.rootGroup.add(this.playerRoot);
 
-    // --- Construction du Compagnon Miaou-sprit (émissif HDR > 1.2 pour Bloom !) ---
-    const compTex = this.textures.getCompanionTexture();
-    this.companionMat = new THREE.MeshStandardMaterial({
-      map: compTex,
-      emissiveMap: compTex,
-      emissive: new THREE.Color(0x9beeff),
-      emissiveIntensity: 1.38,
-      roughness: 0.35,
-      metalness: 0.05,
+    // --- Construction du Compagnon Miaou-sprit 100 % 3D `.glb` ---
+    this.companionRoot.add(this.companionPivot);
+
+    this.companionRingGeo = new THREE.TorusGeometry(0.46, 0.045, 8, 24);
+    this.companionRingGeo.rotateX(Math.PI * 0.5);
+    this.companionRingMat = new THREE.MeshStandardMaterial({
+      color: 0xffe478,
+      emissive: new THREE.Color(0xffd24d),
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+      metalness: 0.65,
+    });
+    this.companionRingMesh = new THREE.Mesh(this.companionRingGeo, this.companionRingMat);
+    this.companionRingMesh.position.set(0, 1.12, 0);
+    this.companionPivot.add(this.companionRingMesh);
+
+    this.rebuildCompanion3DModel();
+
+    this.companionHaloMat = new THREE.MeshBasicMaterial({
+      map: this.textures.getParticleTexture(),
+      color: new THREE.Color(0x78e8ff),
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.22,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    enableSpriteLighting(this.companionMat);
-    this.companionMesh = new THREE.Mesh(this.spriteGeo, this.companionMat);
-    this.companionMesh.scale.set(1.3, 1.3, 1);
-    this.companionMesh.rotation.x = SPRITE_TILT_X;
-    this.companionMesh.renderOrder = 4;
-    this.companionMesh.castShadow = false;
-    this.companionMesh.receiveShadow = false;
-    this.companionMesh.userData.skipSSAO = true;
-    this.companionMesh.userData.isSprite25D = true;
-    this.companionRoot.add(this.companionMesh);
+    this.companionHaloMesh = new THREE.Mesh(this.glowGeo, this.companionHaloMat);
+    this.companionHaloMesh.scale.set(1.85, 1.85, 1);
+    this.companionHaloMesh.rotation.x = SPRITE_TILT_X;
+    this.companionHaloMesh.renderOrder = 3;
+    this.companionHaloMesh.userData.skipSSAO = true;
+    this.companionRoot.add(this.companionHaloMesh);
 
     this.companionShadowMat = new THREE.MeshBasicMaterial({
       map: this.textures.getShadowTexture(),
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.24,
       depthWrite: false,
     });
     this.companionShadow = new THREE.Mesh(this.shadowGeo, this.companionShadowMat);
     this.companionShadow.position.y = 0.03;
-    this.companionShadow.scale.set(0.42, 1, 0.28);
+    this.companionShadow.scale.set(0.44, 1, 0.3);
     this.companionShadow.renderOrder = 1;
     this.companionShadow.userData.skipSSAO = true;
     this.companionRoot.add(this.companionShadow);
 
+    this.companionSparkleGeo = new THREE.OctahedronGeometry(0.085, 0);
+    this.companionSparkleMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.companionSparkles = new THREE.InstancedMesh(
+      this.companionSparkleGeo,
+      this.companionSparkleMat,
+      COMPANION_SPARKLE_COUNT,
+    );
+    this.companionSparkles.frustumCulled = false;
+    this.companionSparkles.renderOrder = 4;
+    this.companionSparkles.userData.skipSSAO = true;
+    for (let i = 0; i < COMPANION_SPARKLE_COUNT; i++) {
+      this.companionSparkleLife[i] = 0;
+      _sparkleDummy.position.set(0, -100, 0);
+      _sparkleDummy.scale.setScalar(0.001);
+      _sparkleDummy.updateMatrix();
+      this.companionSparkles.setMatrixAt(i, _sparkleDummy.matrix);
+      _sparkleColor.setHex(i % 2 === 0 ? 0x7aeaff : 0xffe484);
+      this.companionSparkles.setColorAt(i, _sparkleColor);
+    }
+    this.companionSparkles.instanceMatrix.needsUpdate = true;
+    if (this.companionSparkles.instanceColor) {
+      this.companionSparkles.instanceColor.needsUpdate = true;
+    }
+    this.rootGroup.add(this.companionSparkles);
+
     this.rootGroup.add(this.companionRoot);
   }
 
-  private buildEnemyClipTable(
-    typeId: EnemyTypeId,
-    phase: 1 | 2,
-  ): Record<EnemyAnimState, ResolvedSpriteClipSource> {
-    const out = {} as Record<EnemyAnimState, ResolvedSpriteClipSource>;
-    for (let i = 0; i < ALL_ENEMY_ANIM_STATES.length; i++) {
-      const st = ALL_ENEMY_ANIM_STATES[i];
-      out[st] = this.textures.resolveEnemyClip(typeId, st, phase);
+  private rebuildCompanion3DModel(): void {
+    if (this.companionModelRoot) {
+      this.companionPivot.remove(this.companionModelRoot);
+      for (const m of this.companionMaterials) {
+        m.dispose();
+      }
+      this.companionMaterials = [];
+      this.companionMixer = null;
+      this.companionModelRoot = null;
+      this.companionHaloSubNode = null;
     }
-    return out;
+
+    const inst = sharedModelRegistry.instantiate('char_little_spirit', {
+      targetHeight: 1.08,
+      emissiveHex: 0x38bdf8,
+      emissiveIntensity: 0.42,
+      castShadow: true,
+      receiveShadow: true,
+      createMixer: true,
+    });
+    this.companionModelRoot = inst.root;
+    this.companionHaloSubNode = inst.root.getObjectByName('spirit_halo') ?? null;
+    this.companionMaterials = collectClonedStandardMaterials(inst.root);
+    this.companionMixer = inst.mixer;
+    if (inst.mixer && inst.animations.length > 0) {
+      const idleClip = sharedModelRegistry.findAnimationClip(inst.animations, [
+        'float',
+        'idle',
+        'fly',
+        'walk',
+      ]);
+      if (idleClip) {
+        inst.mixer.clipAction(idleClip).play();
+      }
+    }
+    this.companionPivot.add(inst.root);
   }
 
   private ensureHeroClipTable(
@@ -744,10 +1012,7 @@ export class EntityRenderer {
       this.lastHeroWeapon === equipped.weapon &&
       this.lastHeroShield === equipped.shield &&
       this.lastHeroHelmet === equipped.helmet &&
-      this.lastHeroArmor === equipped.armor &&
-      this.lastHeroBoots === equipped.boots &&
-      this.lastHeroGloves === equipped.gloves &&
-      this.lastHeroTrinket === equipped.trinket
+      this.lastHeroArmor === equipped.armor
     ) {
       return this.heroClipsCache;
     }
@@ -757,9 +1022,6 @@ export class EntityRenderer {
     this.lastHeroShield = equipped.shield;
     this.lastHeroHelmet = equipped.helmet;
     this.lastHeroArmor = equipped.armor;
-    this.lastHeroBoots = equipped.boots;
-    this.lastHeroGloves = equipped.gloves;
-    this.lastHeroTrinket = equipped.trinket;
 
     const table = {} as Record<HeroAnimState, ResolvedSpriteClipSource>;
     for (let i = 0; i < ALL_HERO_ANIM_STATES.length; i++) {
@@ -770,98 +1032,134 @@ export class EntityRenderer {
     return table;
   }
 
-  private ensureCompanionClipTable(): Record<NpcAnimState, ResolvedSpriteClipSource> {
-    const rev = this.textures.revision;
-    if (this.companionClipsCache && this.lastCompanionRevision === rev) {
-      return this.companionClipsCache;
-    }
-    this.lastCompanionRevision = rev;
-    const table = {} as Record<NpcAnimState, ResolvedSpriteClipSource>;
-    for (let i = 0; i < ALL_COMPANION_ANIM_STATES.length; i++) {
-      const st = ALL_COMPANION_ANIM_STATES[i];
-      table[st] = this.textures.resolveNpcClip('miaou_sprit', st);
-    }
-    this.companionClipsCache = table;
-    return table;
-  }
-
   private createEnemyVisual(enemy: EnemyInstance): EnemyVisual {
     const def = ENEMIES[enemy.typeId];
     const baseScale = def.spriteScale;
     const animSeed = enemy.homeX * 0.31 + enemy.homeZ * 0.47;
+    const spec = resolveEnemyModelSpec(enemy.typeId, baseScale);
+    const baseGlow = getEnemyBaseGlow(enemy.typeId);
 
     const root = new THREE.Group();
-    const tiltGroup = new THREE.Group();
-    tiltGroup.rotation.x = SPRITE_TILT_X;
-    root.add(tiltGroup);
+    root.name = `Enemy3D_${enemy.typeId}_${enemy.id}`;
+    const modelPivot = new THREE.Group();
+    root.add(modelPivot);
 
-    const clips = this.buildEnemyClipTable(enemy.typeId, enemy.phase);
-    const uvBinding: UvTextureBinding = createUvTextureBinding();
-    const uvRect = createSpriteUvRect();
-    const animCursor = createSpriteAnimCursor(clips.idle.clip.id);
-    // Léger déphasage temporel par spawn pour éviter un synchronisme mécanique des meutes
-    animCursor.elapsed = Math.abs(animSeed) % 0.97;
-
-    const initialTex = clips.idle.sheetTexture ?? clips.idle.frames[0] ?? this.textures.getEnemyTexture(enemy.typeId, enemy.phase);
-    const baseGlow = getEnemyBaseGlow(enemy.typeId);
-    const material = new THREE.MeshStandardMaterial({
-      map: initialTex,
-      emissiveMap: baseGlow ? initialTex : null,
-      roughness: 0.74,
-      metalness: 0.08,
-      transparent: false,
-      alphaTest: 0.5,
-      depthWrite: true,
-      side: THREE.DoubleSide,
-      emissive: new THREE.Color(baseGlow ? baseGlow.hex : 0x000000),
-      emissiveIntensity: baseGlow ? baseGlow.intensity : 0,
+    const inst = sharedModelRegistry.instantiate(spec.key, {
+      targetHeight: spec.targetHeight,
+      tintHex: spec.tintHex,
+      tintStrength: spec.tintStrength ?? 0.35,
+      emissiveHex: baseGlow?.hex,
+      emissiveIntensity: baseGlow?.intensity ?? 0,
+      castShadow: true,
+      receiveShadow: true,
+      createMixer: true,
     });
-    enableSpriteLighting(material);
-    const spriteMesh = new THREE.Mesh(this.spriteGeo, material);
-    const flipScaleX = enemy.facingX < 0 ? -1 : 1;
-    spriteMesh.scale.set(baseScale * flipScaleX, baseScale, 1);
-    spriteMesh.castShadow = true;
-    spriteMesh.receiveShadow = false;
-    spriteMesh.frustumCulled = false;
-    spriteMesh.userData.skipSSAO = true;
-    spriteMesh.userData.isSprite25D = true;
-    tiltGroup.add(spriteMesh);
+    const modelRoot = inst.root;
+    modelPivot.add(modelRoot);
 
-    // Passe douce arrière (z = -0.01) pour les brumes/volutes semi-transparentes des PNGs
-    let fringeMesh: THREE.Mesh | null = null;
-    let fringeMat: THREE.MeshBasicMaterial | null = null;
-    if (enemy.typeId === 'boss_rat_king' || enemy.typeId === 'frost_golem') {
-      fringeMat = new THREE.MeshBasicMaterial({
-        map: initialTex,
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.92,
-        depthWrite: false,
-        alphaTest: 0,
-        side: THREE.DoubleSide,
+    // Couronne dorée 3D sur les Boss couronnés (Roi Rat, Capitaine Corsaire, Sphinx)
+    if (spec.hasCrown) {
+      const crownInst = sharedModelRegistry.instantiate('item_crown', {
+        targetHeight: spec.targetHeight * 0.22,
+        castShadow: true,
       });
-      fringeMesh = new THREE.Mesh(this.spriteGeo, fringeMat);
-      fringeMesh.position.set(0, 0, -0.01);
-      fringeMesh.scale.set(baseScale * flipScaleX, baseScale, 1);
-      fringeMesh.castShadow = false;
-      fringeMesh.receiveShadow = false;
-      fringeMesh.frustumCulled = false;
-      fringeMesh.renderOrder = 3;
-      fringeMesh.userData.skipSSAO = true;
-      tiltGroup.add(fringeMesh);
+      crownInst.root.position.set(0, spec.targetHeight * 0.96, 0);
+      modelRoot.add(crownInst.root);
     }
 
-    bindResolvedFrameToMaterial(
-      clips.idle,
-      0,
-      uvBinding,
-      uvRect,
-      material,
-      Boolean(baseGlow),
-      fringeMat,
-    );
+    // Attache d'arbalète 3D sur l'os `handslot.r` du Squelette Arbalétrier
+    if (spec.attachCrossbow) {
+      let handBone: THREE.Object3D | null = null;
+      modelRoot.traverse((obj) => {
+        if (handBone) return;
+        const lower = obj.name.toLowerCase();
+        if (lower === 'handslot.r' || lower.includes('handslot.r') || lower.includes('hand_r')) {
+          handBone = obj;
+        }
+      });
+      const crossbowInst = sharedModelRegistry.instantiate('item_skeleton_crossbow', {
+        targetHeight: 0.72,
+        castShadow: true,
+        receiveShadow: true,
+      });
+      if (handBone) {
+        // Ajustement dans le repère de l'os KayKit `handslot.r`
+        crossbowInst.root.scale.multiplyScalar(1 / Math.max(0.2, modelRoot.scale.x || 1));
+        crossbowInst.root.position.set(0, 0.04, 0.14);
+        crossbowInst.root.rotation.set(Math.PI * 0.06, 0, 0);
+        (handBone as THREE.Object3D).add(crossbowInst.root);
+      } else {
+        crossbowInst.root.position.set(0.42, spec.targetHeight * 0.56, 0.34);
+        modelRoot.add(crossbowInst.root);
+      }
+    }
 
-    // Ombre de contact douce au sol (l'éclairage des ennemis lumineux passe par enemyDynamicLight)
+    // Sous-nœuds articulés (couvercle du Mimic / noyau du Golem de Glace)
+    let mimicLidNode: THREE.Object3D | null = null;
+    let mimicLidBaseRotX = 0;
+    let iceCoreNode: THREE.Object3D | null = null;
+    if (enemy.typeId === 'mimic') {
+      modelRoot.traverse((obj) => {
+        if (mimicLidNode) return;
+        const lower = obj.name.toLowerCase();
+        if (lower === 'chest_lid' || lower.includes('lid') || lower.includes('jaw')) {
+          mimicLidNode = obj;
+          mimicLidBaseRotX = obj.rotation.x;
+        }
+      });
+    } else if (enemy.typeId === 'frost_golem' || enemy.typeId === 'boss_frost_colossus') {
+      iceCoreNode = modelRoot.getObjectByName('ice_core') ?? null;
+    }
+
+    const materials = collectClonedStandardMaterials(modelRoot);
+    const baseColors = materials.map((m) => m.color.clone());
+
+    const clipsByState: Partial<Record<EnemyAnimState, THREE.AnimationClip>> = {};
+    if (inst.animations.length > 0) {
+      if (enemy.typeId === 'fishbone_skeleton') {
+        clipsByState.idle =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['idle', 'stand']) ?? undefined;
+        clipsByState.move =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['running_a', 'walking_a', 'run', 'walk']) ??
+          clipsByState.idle;
+        clipsByState.windup =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['2h_ranged_aiming', '1h_ranged_aiming', 'aim']) ??
+          clipsByState.idle;
+        clipsByState.attack =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['2h_ranged_shoot', '1h_ranged_shoot', 'shoot', 'attack']) ??
+          clipsByState.windup;
+        clipsByState.hurt =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['hit_a', 'hit', 'hurt']) ??
+          clipsByState.idle;
+        clipsByState.death =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['death_a', 'death', 'die']) ??
+          undefined;
+      } else {
+        clipsByState.idle =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['idle', 'stand', 'breath']) ??
+          undefined;
+        clipsByState.move =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['run', 'walk', 'gallop', 'swim', 'fly']) ??
+          clipsByState.idle;
+        clipsByState.attack =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['attack', 'bite', 'slash', 'punch', 'hit']) ??
+          clipsByState.move;
+        clipsByState.windup = clipsByState.attack ?? clipsByState.idle;
+        clipsByState.hurt =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['hit', 'hurt', 'react']) ??
+          clipsByState.idle;
+        clipsByState.death =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['death', 'die']) ??
+          undefined;
+      }
+    }
+
+    let activeAction: THREE.AnimationAction | null = null;
+    if (inst.mixer && clipsByState.idle) {
+      activeAction = inst.mixer.clipAction(clipsByState.idle);
+      activeAction.play();
+    }
+
     const shadowMat = new THREE.MeshBasicMaterial({
       map: this.textures.getShadowTexture(),
       transparent: true,
@@ -870,12 +1168,11 @@ export class EntityRenderer {
     });
     const shadowMesh = new THREE.Mesh(this.shadowGeo, shadowMat);
     shadowMesh.position.y = 0.03;
-    shadowMesh.scale.set(enemy.radius * 1.05, 1, enemy.radius * 0.72);
+    shadowMesh.scale.set(enemy.radius * 1.05, 1, enemy.radius * 0.78);
     shadowMesh.renderOrder = 1;
     shadowMesh.userData.skipSSAO = true;
     root.add(shadowMesh);
 
-    // Anneau givre si ralenti par Patte-givrée
     const frostRingMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(0.55 * 1.35, 0.94 * 1.35, 1.0 * 1.35),
       transparent: true,
@@ -891,7 +1188,6 @@ export class EntityRenderer {
     frostRing.userData.skipSSAO = true;
     root.add(frostRing);
 
-    // Aura rouge cramoisie HDR pour Boss Phase 2
     let bossAuraRing: THREE.Mesh | null = null;
     let bossAuraMat: THREE.MeshBasicMaterial | null = null;
     if (enemy.isBoss) {
@@ -911,9 +1207,10 @@ export class EntityRenderer {
       root.add(bossAuraRing);
     }
 
-    // Barre de vie discrète placée dans tiltGroup juste au-dessus du sprite (y_local = baseScale)
+    // Barre de vie discrète flottant proprement au-dessus du modèle 3D
     const hpGroup = new THREE.Group();
-    hpGroup.position.set(0, baseScale + 0.3, 0.02);
+    hpGroup.position.set(0, spec.targetHeight + 0.55, 0);
+    hpGroup.rotation.x = SPRITE_TILT_X;
 
     const hpBgMat = new THREE.MeshBasicMaterial({
       color: 0x2b1e16,
@@ -940,10 +1237,31 @@ export class EntityRenderer {
     hpFillMesh.userData.skipSSAO = true;
     hpGroup.add(hpFillMesh);
 
-    hpGroup.visible = false;
-    tiltGroup.add(hpGroup);
+    const statusPips: THREE.Mesh[] = [];
+    const statusPipMats: THREE.MeshBasicMaterial[] = [];
+    for (let i = 0; i < MAX_ENEMY_STATUS_PIPS; i++) {
+      const pipMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const pipMesh = new THREE.Mesh(this.statusPipGeo, pipMat);
+      pipMesh.position.set(0, HP_BAR_HEIGHT + 0.16, 0.02);
+      pipMesh.renderOrder = 12;
+      pipMesh.visible = false;
+      pipMesh.userData.skipSSAO = true;
+      hpGroup.add(pipMesh);
+      statusPips.push(pipMesh);
+      statusPipMats.push(pipMat);
+    }
 
-    spriteMesh.rotation.y = 0;
+    hpGroup.visible = false;
+    root.add(hpGroup);
+
+    const initialYaw = enemy.facingX < 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+    modelPivot.rotation.y = initialYaw;
     root.position.set(enemy.x, 0, enemy.z);
 
     this.rootGroup.add(root);
@@ -952,58 +1270,178 @@ export class EntityRenderer {
       id: enemy.id,
       typeId: enemy.typeId,
       phase: enemy.phase,
-      registryRevision: this.textures.revision,
-      clips,
-      uvBinding,
-      animCursor,
-      uvRect,
       activeState: 'idle',
-      stateDuration: 0.5,
       lastStateName: enemy.state,
       root,
-      tiltGroup,
-      spriteMesh,
-      material,
-      fringeMesh,
-      fringeMat,
+      modelPivot,
+      modelRoot,
+      materials,
+      baseColors,
+      mixer: inst.mixer,
+      clipsByState,
+      activeAction,
       shadowMesh,
       shadowMat,
       hpGroup,
       hpFillMesh,
       hpFillMat,
       hpBgMat,
+      statusPips,
+      statusPipMats,
       bossAuraRing,
       bossAuraMat,
       frostRing,
       frostRingMat,
-      flipScaleX,
+      facingYaw: initialYaw,
       baseScale,
+      modelHeight: spec.targetHeight,
       animSeed,
       phase2TransitionTimer: 0,
+      mimicLidNode,
+      mimicLidBaseRotX,
+      iceCoreNode,
+      ratSwarm: null,
+    };
+  }
+
+  private createRatKingSwarmVisual(): RatKingSwarmVisual {
+    const group = new THREE.Group();
+    group.name = 'RatKingInstancedSwarm';
+    const disposables: Array<{ dispose(): void }> = [];
+
+    const mouseKeys: readonly ModelKey[] = ['char_mouse_1', 'char_mouse_2', 'char_mouse_3'];
+    const mouseTints = [0x9c92a8, 0xb8a389, 0x6f6880];
+    const mouseBatches: THREE.InstancedMesh[] = [];
+    const mouseScaleFactors: number[] = [];
+    const mouseOffsetYs: number[] = [];
+    const totalMice = mouseKeys.length * RAT_SWARM_PER_VARIANT;
+    const mouseSeeds = new Float32Array(totalMice * 3);
+
+    for (let v = 0; v < mouseKeys.length; v++) {
+      const bp = sharedModelRegistry.getInstancedBlueprint(mouseKeys[v], 0.58 + v * 0.06);
+      const clonedMat = bp.material.clone();
+      if ((clonedMat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+        const std = clonedMat as THREE.MeshStandardMaterial;
+        std.color.lerp(new THREE.Color(mouseTints[v]), 0.35);
+      }
+      disposables.push(clonedMat);
+
+      const instMesh = new THREE.InstancedMesh(bp.geometry, clonedMat, RAT_SWARM_PER_VARIANT);
+      instMesh.castShadow = true;
+      instMesh.receiveShadow = true;
+      instMesh.frustumCulled = false;
+
+      for (let i = 0; i < RAT_SWARM_PER_VARIANT; i++) {
+        const globalIdx = v * RAT_SWARM_PER_VARIANT + i;
+        const baseAngle = (globalIdx / totalMice) * Math.PI * 2;
+        const radius = 2.3 + (((globalIdx * 37) % 100) / 100) * 2.1;
+        const speed = (1.35 + ((globalIdx * 53) % 100) / 100 * 1.1) * (globalIdx % 2 === 0 ? 1 : -1);
+        mouseSeeds[globalIdx * 3] = baseAngle;
+        mouseSeeds[globalIdx * 3 + 1] = radius;
+        mouseSeeds[globalIdx * 3 + 2] = speed;
+
+        _swarmDummy.position.set(
+          Math.cos(baseAngle) * radius,
+          bp.offsetY,
+          Math.sin(baseAngle) * radius,
+        );
+        _swarmDummy.rotation.set(0, baseAngle + Math.PI * 0.5, 0);
+        _swarmDummy.scale.setScalar(bp.scaleFactor);
+        _swarmDummy.updateMatrix();
+        instMesh.setMatrixAt(i, _swarmDummy.matrix);
+      }
+      instMesh.instanceMatrix.needsUpdate = true;
+
+      group.add(instMesh);
+      mouseBatches.push(instMesh);
+      mouseScaleFactors.push(bp.scaleFactor);
+      mouseOffsetYs.push(bp.offsetY);
+    }
+
+    // 6 vrais modèles 3D de Fromages (2× chaque variante prop_cheese_1 / 2 / 3) pour les cinématiques début & fin
+    const cheeseGroup = new THREE.Group();
+    cheeseGroup.name = 'RatKingCinematicCheeses';
+    const cheeseKeys: readonly ModelKey[] = [
+      'prop_cheese_1',
+      'prop_cheese_2',
+      'prop_cheese_3',
+      'prop_cheese_1',
+      'prop_cheese_2',
+      'prop_cheese_3',
+    ];
+    const cheeses: THREE.Object3D[] = [];
+    for (let c = 0; c < cheeseKeys.length; c++) {
+      const cInst = sharedModelRegistry.instantiate(cheeseKeys[c], {
+        targetHeight: 0.52 + (c % 3) * 0.08,
+        emissiveHex: 0x7a5210,
+        emissiveIntensity: 0.22,
+        castShadow: true,
+        receiveShadow: true,
+      });
+      const angle = (c / cheeseKeys.length) * Math.PI * 2;
+      cInst.root.position.set(Math.cos(angle) * 2.1, 0.2, Math.sin(angle) * 2.1);
+      cheeseGroup.add(cInst.root);
+      cheeses.push(cInst.root);
+    }
+    cheeseGroup.visible = false;
+    group.add(cheeseGroup);
+
+    return {
+      group,
+      mouseBatches,
+      mouseScaleFactors,
+      mouseOffsetYs,
+      mouseSeeds,
+      cheeseGroup,
+      cheeses,
+      disposables,
     };
   }
 
   private disposeEnemyVisual(vis: EnemyVisual): void {
     this.rootGroup.remove(vis.root);
-    disposeUvTextureBinding(vis.uvBinding);
-    vis.material.dispose();
-    vis.fringeMat?.dispose();
+    vis.mixer?.stopAllAction();
+    for (const mat of vis.materials) {
+      mat.dispose();
+    }
     vis.shadowMat.dispose();
     vis.hpBgMat.dispose();
     vis.hpFillMat.dispose();
+    for (const pipMat of vis.statusPipMats) {
+      pipMat.dispose();
+    }
     vis.frostRingMat.dispose();
     vis.bossAuraMat?.dispose();
+    if (vis.ratSwarm) {
+      for (const d of vis.ratSwarm.disposables) {
+        d.dispose();
+      }
+      vis.ratSwarm = null;
+    }
   }
 
   /**
-   * Rafraîchit à chaud toutes les textures d'entités (appelé dès que
-   * `textures.loadAllHdAssets()` termine son chargement asynchrone).
+   * Recharge à chaud Miaou-sprit et tous les ennemis/boss 3D dès la résolution de
+   * `sharedModelRegistry.preloadAll()` (swap fluide fallback -> vrai `.glb`).
+   */
+  public refresh3DModels(state?: GameState): void {
+    this.rebuildCompanion3DModel();
+    for (const vis of this.enemies.values()) {
+      this.disposeEnemyVisual(vis);
+    }
+    this.enemies.clear();
+    if (state) {
+      this.updateCompanion(state, 0);
+      this.updateEnemies(state, 0);
+    }
+  }
+
+  /**
+   * Rafraîchit à chaud les sprites 2D du Héros et ses couches d'équipement multi-angles.
    */
   public refreshTextures(state?: GameState): void {
     this.heroClipsCache = null;
-    this.companionClipsCache = null;
     this.lastHeroRevision = -1;
-    this.lastCompanionRevision = -1;
     this.lastCapeRevision = -1;
 
     for (const eq of Object.values(this.equipCutouts)) {
@@ -1017,25 +1455,10 @@ export class EntityRenderer {
     this.playerLanternMat.emissiveMap = this.lanternTexLit ? lanternTex : null;
     this.playerLanternMat.needsUpdate = true;
 
-    for (const vis of this.enemies.values()) {
-      vis.registryRevision = -1;
-    }
-
     if (state) {
       this.updatePlayer(state, 0);
       this.updateCompanion(state, 0);
       this.updateEnemies(state, 0);
-    } else {
-      const compClips = this.ensureCompanionClipTable();
-      bindResolvedFrameToMaterial(
-        compClips[this.activeCompanionState],
-        this.companionAnimCursor.frameIndex,
-        this.companionUvBinding,
-        this.companionUvRect,
-        this.companionMat,
-        true,
-        null,
-      );
     }
   }
 
@@ -1233,15 +1656,29 @@ export class EntityRenderer {
       }
     }
 
-    bindResolvedFrameToMaterial(
-      activeClipSource,
-      renderedFrameIdx,
-      this.heroUvBinding,
-      this.heroUvRect,
-      this.playerMat,
-      false,
-      null,
-    );
+    // Résolution 8 directions complètes du Héros 2D (`S, SE, E, NE, N [dos], NW, W, SW`)
+    const dir8: HeroDirection8 = p.dir8 ?? 'S';
+    this.activeHeroDir8 = dir8;
+    const dirDesc = HERO_DIRECTION_DESCRIPTORS[dir8];
+
+    if (dirDesc.isBackView) {
+      const backFrame = Math.floor(this.walkSheetPhase) % 8;
+      const backTex = this.textures.getHeroBackBodyTexture(heroState, backFrame);
+      if (this.playerMat.map !== backTex) {
+        this.playerMat.map = backTex;
+        this.playerMat.needsUpdate = true;
+      }
+    } else {
+      bindResolvedFrameToMaterial(
+        activeClipSource,
+        renderedFrameIdx,
+        this.heroUvBinding,
+        this.heroUvRect,
+        this.playerMat,
+        false,
+        null,
+      );
+    }
 
     // Position ancrée au sol, au pont du voilier (repère local transformé) ou sur l'arc de saut
     if (isOnDeck && shipDeck) {
@@ -1258,7 +1695,6 @@ export class EntityRenderer {
       const elevY = p.elevationY ?? 0;
       this.playerRoot.position.set(p.x, elevY, p.z);
       this.playerTiltGroup.rotation.z = 0;
-      // Masque l'ombre sol pendant la traversée aérienne au-dessus de l'eau
       this.playerShadow.visible = elevY < 0.25;
       this.playerShadow.position.y = Math.max(0.03, -elevY + 0.03);
       const sScale = Math.max(0.35, 1 - elevY * 0.22);
@@ -1271,9 +1707,9 @@ export class EntityRenderer {
       this.playerShadow.scale.set(1.04, 1, 0.72);
     }
 
-    // Retournement 180° façon feuille rigide avec courbe d'overshoot amortie
-    const targetFlip: 1 | -1 = p.facingX < 0 ? -1 : 1;
-    stepPaperFlipOvershoot(this.playerFlipOvershoot, targetFlip, dt, 0.18);
+    // Retournement 180° façon feuille rigide synchronisé aux 8 directions
+    const targetFlip: 1 | -1 = dirDesc.isLeftFacing ? -1 : 1;
+    stepPaperFlipOvershoot(this.playerFlipOvershoot, targetFlip, dt, 0.16);
     this.playerFlipX = this.playerFlipOvershoot.scaleX;
     this.playerMesh.rotation.y = 0;
 
@@ -1321,8 +1757,14 @@ export class EntityRenderer {
       sy = (HERO_HEIGHT * 0.88) / sq;
       bounceY = 0.22;
     } else if (heroState === 'attack') {
-      const isHeavyWeapon = p.equipped.weapon === 'blade_dragon';
-      const isArcaneWeapon = p.equipped.weapon === 'staff_arcane';
+      const weaponProfile = getWeaponCombatProfile(p.equipped.weapon);
+      const isHeavyWeapon =
+        weaponProfile.attackShape === 'cleave' ||
+        weaponProfile.weaponFamily === 'axe_hammer' ||
+        p.equipped.weapon === 'blade_dragon';
+      const isArcaneWeapon =
+        weaponProfile.weaponFamily === 'staff' ||
+        weaponProfile.weaponFamily === 'bow_crossbow';
       sx = HERO_WIDTH * (isHeavyWeapon ? 1.14 : isArcaneWeapon ? 1.07 : 1.1);
       sy = HERO_HEIGHT * (isHeavyWeapon ? 0.92 : 0.95);
       bounceY = isHeavyWeapon ? 0.08 : 0.05;
@@ -1341,7 +1783,10 @@ export class EntityRenderer {
       sy = HERO_HEIGHT * (1 + breath);
     }
 
-    sx *= portalScale;
+    // Compression subtile en profil (E/W) et diagonales (NE/SE/NW/SW) pour distinguer nettement les 8 angles
+    const profileWidthScale =
+      dir8 === 'E' || dir8 === 'W' ? 0.87 : dir8 === 'S' || dir8 === 'N' ? 1.0 : 0.94;
+    sx *= portalScale * profileWidthScale;
     sy *= portalScale;
 
     this.playerMesh.scale.set(sx * this.playerFlipX, sy, 1);
@@ -1448,15 +1893,67 @@ export class EntityRenderer {
       entry.mesh.scale.set(fit.quadW, fit.quadH, 1);
     };
 
-    syncBoneEquipment('leftBoot', p.equipped.boots);
-    syncBoneEquipment('rightBoot', p.equipped.boots);
     syncBoneEquipment('armor', p.equipped.armor);
-    syncBoneEquipment('trinket', p.equipped.trinket);
-    syncBoneEquipment('leftGlove', p.equipped.gloves);
-    syncBoneEquipment('rightGlove', p.equipped.gloves);
     syncBoneEquipment('helmet', p.equipped.helmet);
     syncBoneEquipment('shield', p.equipped.shield);
     syncBoneEquipment('weapon', p.equipped.weapon);
+
+    // Tri Z dynamique des couches d'équipement 2D + cape selon les 8 directions (dos vs face/profil)
+    if (dirDesc.isBackView) {
+      this.equipCutouts.weapon.mesh.renderOrder = 2;
+      this.equipCutouts.shield.mesh.renderOrder = 2;
+      this.equipCutouts.armor.mesh.renderOrder = 5;
+      this.equipCutouts.helmet.mesh.renderOrder = 7;
+      this.equipCutouts.weapon.pivot.position.z = -0.028;
+      this.equipCutouts.shield.pivot.position.z = -0.024;
+      this.equipCutouts.armor.material.color.setHex(0xd8d0c8);
+      this.equipCutouts.helmet.material.color.setHex(0xdcd5cc);
+      this.capeCloth.mesh.renderOrder = 14;
+      this.capeCloth.mesh.position.z = 0.24;
+    } else {
+      this.equipCutouts.armor.mesh.renderOrder = 4;
+      this.equipCutouts.helmet.mesh.renderOrder = 8;
+      this.equipCutouts.shield.mesh.renderOrder = 9;
+      this.equipCutouts.weapon.mesh.renderOrder = 10;
+      this.equipCutouts.armor.material.color.setHex(0xffffff);
+      this.equipCutouts.helmet.material.color.setHex(0xffffff);
+      this.capeCloth.mesh.renderOrder = 2;
+      this.capeCloth.mesh.position.z = 0;
+    }
+
+    // Masquage anatomique 3D (désactivé sur vue de dos pour préserver la silhouette dorsale tigrée)
+    const mask = computeHeroEquipmentMaskState(
+      {
+        equipped: p.equipped,
+        heroState,
+        bonePose,
+        showSocketEquip:
+          !dirDesc.isBackView &&
+          showSocketEquip &&
+          (this.equipCutouts.armor.pivot.visible || this.equipCutouts.helmet.pivot.visible),
+      },
+      this.heroMaskScratch,
+    );
+    const torsoActive = !dirDesc.isBackView && mask.torsoMasked && this.equipCutouts.armor.pivot.visible;
+    const headActive = !dirDesc.isBackView && mask.headMaskEnabled && this.equipCutouts.helmet.pivot.visible;
+    this.heroMaskUniforms.uHeroTorsoMask.value.set(
+      mask.torsoCenterU,
+      mask.torsoCenterV,
+      mask.torsoHalfW,
+      mask.torsoHalfH,
+    );
+    this.heroMaskUniforms.uHeroHeadMask.value.set(
+      mask.headCenterU,
+      mask.headCenterV,
+      mask.headHalfW,
+      mask.headHalfH,
+    );
+    this.heroMaskUniforms.uHeroMaskMeta.value.set(
+      torsoActive ? 1 : 0,
+      headActive ? 1 : 0,
+      mask.torsoRotZ,
+      mask.headRotZ,
+    );
 
     // Couche d'occlusion arrière du casque/chapeau (derrière la tête pour un port cohérent)
     const helmEntry = this.equipCutouts.helmet;
@@ -1572,34 +2069,28 @@ export class EntityRenderer {
       clearSpriteLight(SPRITE_LIGHT_SLOT.HERO_LANTERN);
     }
 
-    // 5. Vraie PointLight de l'arme lumineuse (`staff_arcane`, `blade_dragon`) ou du bijou (slot 9)
+    // 5. Vraie PointLight de l'arme lumineuse (`staff_arcane`, `blade_dragon`, ou arme forgée +3 prismatique) (slot 9)
+    const equippedWeaponOwned = p.equipped.weapon ? p.inventory[p.equipped.weapon] : undefined;
+    const isWeaponPrismatic =
+      (equippedWeaponOwned?.upgradeLevel ?? 0) >= MAX_FORGE_UPGRADE_LEVEL;
     const weaponRealLight = this.equipCutouts.weapon.calibration?.pbr.realLight;
-    const trinketRealLight = this.equipCutouts.trinket.calibration?.pbr.realLight;
-    if (!isDead && weaponRealLight && this.equipCutouts.weapon.pivot.visible) {
+    if (!isDead && (weaponRealLight || isWeaponPrismatic) && this.equipCutouts.weapon.pivot.visible) {
       this.equipCutouts.weapon.mesh.getWorldPosition(this.scratchWorldPosC);
       this.scratchWorldPosC.y += 0.18;
       this.scratchWorldPosC.z += 0.25;
       const wWave = 0.88 + Math.sin(this.animTime * 4.6) * 0.12;
       this.playerWeaponLight.visible = true;
-      this.playerWeaponLight.color.setHex(weaponRealLight.colorHex);
-      this.playerWeaponLight.intensity = weaponRealLight.intensity * wWave;
-      this.playerWeaponLight.distance = weaponRealLight.distance;
-      this.playerWeaponLight.position.copy(this.scratchWorldPosC);
-      setSpriteLight(
-        SPRITE_LIGHT_SLOT.HERO_WEAPON,
-        this.playerWeaponLight.position,
-        this.playerWeaponLight.color,
-        this.playerWeaponLight.intensity,
-        this.playerWeaponLight.distance,
-      );
-    } else if (!isDead && trinketRealLight && this.equipCutouts.trinket.pivot.visible) {
-      this.equipCutouts.trinket.mesh.getWorldPosition(this.scratchWorldPosC);
-      this.scratchWorldPosC.z += 0.22;
-      const tWave = 0.8 + Math.sin(this.animTime * 3.8) * 0.2;
-      this.playerWeaponLight.visible = true;
-      this.playerWeaponLight.color.setHex(trinketRealLight.colorHex);
-      this.playerWeaponLight.intensity = trinketRealLight.intensity * tWave;
-      this.playerWeaponLight.distance = trinketRealLight.distance;
+      if (isWeaponPrismatic) {
+        const hue = (this.animTime * 0.28) % 1;
+        this.prismaticColorScratch.setHSL(hue, 0.82, 0.66);
+        this.playerWeaponLight.color.copy(this.prismaticColorScratch);
+        this.playerWeaponLight.intensity = (weaponRealLight ? weaponRealLight.intensity : 1.05) * wWave;
+        this.playerWeaponLight.distance = weaponRealLight ? weaponRealLight.distance : 3.2;
+      } else if (weaponRealLight) {
+        this.playerWeaponLight.color.setHex(weaponRealLight.colorHex);
+        this.playerWeaponLight.intensity = weaponRealLight.intensity * wWave;
+        this.playerWeaponLight.distance = weaponRealLight.distance;
+      }
       this.playerWeaponLight.position.copy(this.scratchWorldPosC);
       setSpriteLight(
         SPRITE_LIGHT_SLOT.HERO_WEAPON,
@@ -1684,6 +2175,38 @@ export class EntityRenderer {
       this.playerMat.emissive.setHex(0xffe9b0);
       this.playerMat.emissiveIntensity = pulse;
       this.playerMat.color.setHex(0xffffff);
+    } else if ((p.perfectDodgeBuffTimer ?? 0) > 0) {
+      this.playerMat.emissive.setHex(0xffd859);
+      this.playerMat.emissiveIntensity = 0.28 + Math.sin(this.animTime * 10) * 0.12;
+      this.playerMat.color.setHex(0xffffff);
+    } else if (hasStatus(p, 'burn')) {
+      this.playerMat.emissive.setHex(0xff5e1a);
+      this.playerMat.emissiveIntensity = 0.42 + Math.sin(this.animTime * 10) * 0.14;
+      this.playerMat.color.setHex(0xffd0b0);
+    } else if (hasStatus(p, 'chill')) {
+      this.playerMat.emissive.setHex(0x2884c8);
+      this.playerMat.emissiveIntensity = 0.45;
+      this.playerMat.color.setHex(0x88dcff);
+    } else if (hasStatus(p, 'poison')) {
+      this.playerMat.emissive.setHex(0x46b830);
+      this.playerMat.emissiveIntensity = 0.38;
+      this.playerMat.color.setHex(0xc8ffb8);
+    } else if (hasStatus(p, 'bleed')) {
+      this.playerMat.emissive.setHex(0xc91e3a);
+      this.playerMat.emissiveIntensity = 0.38 + Math.sin(this.animTime * 12) * 0.12;
+      this.playerMat.color.setHex(0xffb8c2);
+    } else if (hasStatus(p, 'stun')) {
+      this.playerMat.emissive.setHex(0xffcf40);
+      this.playerMat.emissiveIntensity = 0.44 + Math.sin(this.animTime * 18) * 0.16;
+      this.playerMat.color.setHex(0xfff4c2);
+    } else if (hasStatus(p, 'shock')) {
+      this.playerMat.emissive.setHex(0xffe042);
+      this.playerMat.emissiveIntensity = 0.46;
+      this.playerMat.color.setHex(0xfff6b8);
+    } else if (hasStatus(p, 'curse')) {
+      this.playerMat.emissive.setHex(0x7e22ce);
+      this.playerMat.emissiveIntensity = 0.46 + Math.sin(this.animTime * 8) * 0.14;
+      this.playerMat.color.setHex(0xd8b4fe);
     } else {
       this.playerMat.emissive.setHex(0x000000);
       this.playerMat.emissiveIntensity = 0;
@@ -1691,11 +2214,16 @@ export class EntityRenderer {
     }
     const eqEmissiveHex = this.playerMat.emissive.getHex();
     const eqEmissiveInt = this.playerMat.emissiveIntensity;
-    for (const eq of Object.values(this.equipCutouts)) {
+    for (const [slotKey, eq] of Object.entries(this.equipCutouts)) {
       if (!eq.pivot.visible) continue;
       if (eqEmissiveInt > 0.01) {
         eq.material.emissive.setHex(eqEmissiveHex);
         eq.material.emissiveIntensity = eqEmissiveInt;
+      } else if (slotKey === 'weapon' && isWeaponPrismatic) {
+        const hue = (this.animTime * 0.34) % 1;
+        this.prismaticColorScratch.setHSL(hue, 0.85, 0.58);
+        eq.material.emissive.copy(this.prismaticColorScratch);
+        eq.material.emissiveIntensity = 0.28 + Math.sin(this.animTime * 4.8) * 0.1;
       } else {
         const pbr = eq.calibration?.pbr;
         if (pbr?.emissiveHex !== undefined && pbr.emissiveIntensity) {
@@ -1736,8 +2264,10 @@ export class EntityRenderer {
     state: GameState,
     dt: number,
     shipDeck?: DeckAnchorsLike | null,
+    weather?: CapeWeatherWind,
   ): void {
     this.companionRoot.visible = true;
+    this.companionMixer?.update(dt);
 
     const p = state.player;
     const comp = state.companion;
@@ -1749,7 +2279,32 @@ export class EntityRenderer {
       state.zoneId === 'overworld' &&
       (shipMode === 'boarding' || shipMode === 'disembarking');
 
-    let bobY = 1.45 + Math.sin(this.animTime * 4.0 + comp.bobPhase) * 0.24;
+    const reactTimer = comp.reactionTimer ?? 0;
+    const reactDur = Math.max(0.01, comp.reactionDuration ?? 0.5);
+    const reactProgress = reactTimer > 0 ? 1 - reactTimer / reactDur : 0;
+    let reactBounceY = 0;
+    let reactSpinY = 0;
+    let reactScale = 1;
+    let reactEmissiveBoost = 0;
+    if (reactTimer > 0 && comp.reactionKind) {
+      if (comp.reactionKind === 'crit') {
+        reactBounceY = Math.abs(Math.sin(reactProgress * Math.PI * 2)) * 0.42;
+        reactScale = 1 + Math.sin(reactProgress * Math.PI) * 0.22;
+        reactEmissiveBoost = 0.55 * (1 - reactProgress);
+      } else if (comp.reactionKind === 'perfect_dodge') {
+        reactBounceY = Math.sin(reactProgress * Math.PI) * 0.48;
+        reactSpinY = reactProgress * Math.PI * 2;
+        reactScale = 1 + Math.sin(reactProgress * Math.PI) * 0.28;
+        reactEmissiveBoost = 0.85 * Math.sin(reactProgress * Math.PI);
+      } else if (comp.reactionKind === 'boss_victory') {
+        reactBounceY = Math.abs(Math.sin(reactProgress * Math.PI * 3)) * 0.65;
+        reactSpinY = Math.sin(reactProgress * Math.PI * 4) * 0.45;
+        reactScale = 1 + Math.sin(reactProgress * Math.PI) * 0.34;
+        reactEmissiveBoost = 1.05 * (0.5 + 0.5 * Math.sin(reactProgress * Math.PI * 3));
+      }
+    }
+
+    let bobY = 1.25 + Math.sin(this.animTime * 4.0 + comp.bobPhase) * 0.22 + reactBounceY;
 
     if (isOnDeck && shipDeck) {
       this.companionRoot.position.set(
@@ -1757,16 +2312,16 @@ export class EntityRenderer {
         shipDeck.companionWorldPos.y,
         shipDeck.companionWorldPos.z,
       );
-      bobY = 0.42 + Math.sin(this.animTime * 3.6 + comp.bobPhase) * 0.14;
-      this.companionMesh.position.y = bobY;
+      bobY = 0.35 + Math.sin(this.animTime * 3.6 + comp.bobPhase) * 0.14 + reactBounceY;
+      this.companionPivot.position.y = bobY;
       this.companionShadow.visible = true;
       this.companionShadow.position.y = -0.11;
       this.companionShadow.scale.set(0.32, 1, 0.22);
     } else if (isShipJumping) {
       const compY = comp.y ?? 0;
       this.companionRoot.position.set(comp.x, compY, comp.z);
-      bobY = 0.72 + Math.sin(this.animTime * 4.2 + comp.bobPhase) * 0.12;
-      this.companionMesh.position.y = bobY;
+      bobY = 0.68 + Math.sin(this.animTime * 4.2 + comp.bobPhase) * 0.12 + reactBounceY;
+      this.companionPivot.position.y = bobY;
       this.companionShadow.visible = false;
     } else {
       const distToPlayer = Math.hypot(comp.x - p.x, comp.z - p.z);
@@ -1774,28 +2329,35 @@ export class EntityRenderer {
       const cz = distToPlayer < 16 ? comp.z : p.z - 0.8;
 
       this.companionRoot.position.set(cx, 0, cz);
-      this.companionMesh.position.y = bobY;
+      this.companionPivot.position.y = bobY;
       this.companionShadow.visible = true;
       this.companionShadow.position.y = 0.03;
 
-      const shadowScale = 0.42 - (bobY - 1.2) * 0.1;
+      const shadowScale = 0.44 - (bobY - 1.0) * 0.09;
       this.companionShadow.scale.set(
         Math.max(0.24, shadowScale),
         1,
-        Math.max(0.18, shadowScale * 0.65),
+        Math.max(0.18, shadowScale * 0.68),
       );
     }
 
-    // Sélection d'état 30 FPS de Miaou-sprit (idle / move / talk lors d'un dialogue actif)
     let compSpeed = 0;
     const curX = this.companionRoot.position.x;
     const curZ = this.companionRoot.position.z;
+    let moveDx = p.x - curX;
+    let moveDz = p.z - curZ;
     if (this.hasPrevCompPos && dt > 1e-4) {
-      const jumpDist = Math.hypot(curX - this.prevCompX, curZ - this.prevCompZ);
+      const dx = curX - this.prevCompX;
+      const dz = curZ - this.prevCompZ;
+      const jumpDist = Math.hypot(dx, dz);
       if (jumpDist > 5.5) {
         this.companionTeleportTimer = 0.36;
       }
       compSpeed = jumpDist / dt;
+      if (jumpDist > 0.02) {
+        moveDx = dx;
+        moveDz = dz;
+      }
     }
     this.prevCompX = curX;
     this.prevCompZ = curZ;
@@ -1810,59 +2372,139 @@ export class EntityRenderer {
     const isCompanionSpeaking = Boolean(
       currentDialogueLine && currentDialogueLine.portraitId === 'miaou_sprit',
     );
+    this.activeCompanionState = isCompanionSpeaking
+      ? 'talk'
+      : !isOnDeck && compSpeed > 0.45
+        ? 'move'
+        : 'idle';
 
-    let compState: NpcAnimState = 'idle';
-    if (isCompanionSpeaking) {
-      compState = 'talk';
-    } else if (!isOnDeck && compSpeed > 0.45) {
-      compState = 'move';
-    }
-    this.activeCompanionState = compState;
-
-    const compClips = this.ensureCompanionClipTable();
-    const activeCompClip = compClips[compState];
-    const compFrameIdx = advanceSpriteAnimCursor(
-      this.companionAnimCursor,
-      activeCompClip.clip,
-      activeCompClip.frameCount,
-      dt,
-    );
-    bindResolvedFrameToMaterial(
-      activeCompClip,
-      compFrameIdx,
-      this.companionUvBinding,
-      this.companionUvRect,
-      this.companionMat,
-      true,
-      null,
+    // Orientation 3D fluide + inclinaison cinématique (pitch/bank) du Petit Esprit
+    const targetYaw = Math.atan2(moveDx, moveDz);
+    let yawDiff = targetYaw - this.companionYaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    this.companionYaw += yawDiff * Math.min(1, dt * 8.0);
+    const speedFactor = Math.min(1, compSpeed / 5.5);
+    const targetPitch = speedFactor * 0.28;
+    const targetRoll = THREE.MathUtils.clamp(-yawDiff * 0.35, -0.32, 0.32);
+    this.companionPitch = THREE.MathUtils.damp(this.companionPitch, targetPitch, 9, dt);
+    this.companionRoll = THREE.MathUtils.damp(this.companionRoll, targetRoll, 9, dt);
+    this.companionPivot.rotation.set(
+      this.companionPitch,
+      this.companionYaw + reactSpinY,
+      this.companionRoll,
     );
 
-    // Pulsation astrale HDR (> 1.2) + sursaut de téléportation / prise de parole
     const tpRatio = this.companionTeleportTimer > 0 ? this.companionTeleportTimer / 0.36 : 0;
     const talkBoost = isCompanionSpeaking ? 0.24 + Math.abs(Math.sin(this.animTime * 11.5)) * 0.2 : 0;
-    this.companionMat.emissiveIntensity =
-      1.36 + Math.sin(this.animTime * 3.4 + comp.bobPhase) * 0.16 + talkBoost + tpRatio * 1.15;
+    const isGuiding = comp.guideKind === 'chest' || comp.guideKind === 'quest';
+    const guideBoost = isGuiding ? 0.18 + Math.sin(this.animTime * 5.2) * 0.12 : 0;
 
-    const targetFlip = p.facingX < 0 ? -1 : 1;
-    this.companionFlipX = approachFlip(this.companionFlipX, targetFlip, dt * 10);
-    this.companionMesh.rotation.y = 0;
-    const talkScaleY = isCompanionSpeaking ? 1 + Math.sin(this.animTime * 12) * 0.055 : 1;
+    const emissiveInt =
+      0.66 +
+      Math.sin(this.animTime * 3.4 + comp.bobPhase) * 0.16 +
+      talkBoost +
+      guideBoost +
+      reactEmissiveBoost +
+      tpRatio * 0.9;
+    for (const mat of this.companionMaterials) {
+      mat.emissiveIntensity = emissiveInt;
+    }
+
+    this.companionRingMesh.rotation.z = this.animTime * 1.9;
+    this.companionRingMesh.position.y = 1.08 + Math.sin(this.animTime * 5.2) * 0.06;
+    if (this.companionHaloSubNode) {
+      this.companionHaloSubNode.rotation.z = -this.animTime * 2.2;
+    }
+
+    // Traînée d'étincelles 3D InstancedMesh du Petit Esprit (zéro allocation par frame)
+    this.companionSparkleAccum += dt;
+    const spawnInterval = compSpeed > 0.6 ? 0.055 : 0.11;
+    if (this.companionSparkleAccum >= spawnInterval) {
+      this.companionSparkleAccum = 0;
+      const idx = this.companionSparkleCursor;
+      this.companionSparkleCursor = (idx + 1) % COMPANION_SPARKLE_COUNT;
+      const jitterAngle = this.animTime * 5.3 + idx * 1.7;
+      this.companionSparklePos[idx * 3] =
+        this.companionRoot.position.x + Math.cos(jitterAngle) * 0.24;
+      this.companionSparklePos[idx * 3 + 1] =
+        this.companionRoot.position.y + bobY + 0.38 + Math.sin(jitterAngle * 1.3) * 0.14;
+      this.companionSparklePos[idx * 3 + 2] =
+        this.companionRoot.position.z + Math.sin(jitterAngle) * 0.24;
+      this.companionSparkleLife[idx] = 1.0;
+    }
+    for (let i = 0; i < COMPANION_SPARKLE_COUNT; i++) {
+      const life = this.companionSparkleLife[i];
+      if (life > 0) {
+        const nextLife = Math.max(0, life - dt * 1.45);
+        this.companionSparkleLife[i] = nextLife;
+        this.companionSparklePos[i * 3 + 1] += dt * 0.55;
+        const sc = Math.sin(nextLife * Math.PI) * 1.15;
+        _sparkleDummy.position.set(
+          this.companionSparklePos[i * 3],
+          this.companionSparklePos[i * 3 + 1],
+          this.companionSparklePos[i * 3 + 2],
+        );
+        _sparkleDummy.rotation.set(
+          this.animTime * 3.1 + i,
+          this.animTime * 4.2 + i,
+          0,
+        );
+        _sparkleDummy.scale.setScalar(Math.max(0.001, sc));
+      } else {
+        _sparkleDummy.position.set(0, -100, 0);
+        _sparkleDummy.scale.setScalar(0.001);
+      }
+      _sparkleDummy.updateMatrix();
+      this.companionSparkles.setMatrixAt(i, _sparkleDummy.matrix);
+    }
+    this.companionSparkles.instanceMatrix.needsUpdate = true;
+
+    const talkScaleY = isCompanionSpeaking ? 1 + Math.sin(this.animTime * 12) * 0.06 : 1;
     const tpPop = tpRatio > 0 ? 1 + Math.sin((1 - tpRatio) * Math.PI) * 0.32 : 1;
-    this.companionMesh.scale.set(
-      1.3 * this.companionFlipX * tpPop,
-      1.3 * talkScaleY * tpPop,
-      1,
+    this.companionPivot.scale.set(
+      tpPop * reactScale,
+      talkScaleY * tpPop * reactScale,
+      tpPop * reactScale,
     );
 
-    // Vraie PointLight cyan de Miaou-sprit (éclaire sol, herbe, héros et murs de donjon — slot 10)
-    const compLightPulse = 0.9 + Math.sin(this.animTime * 3.4 + comp.bobPhase) * 0.12 + tpRatio * 0.8;
+    const inDungeon = state.zoneId !== 'overworld';
+    const nightDarkness = Math.max(
+      weather?.nightFactor ?? 0,
+      (weather?.lanternBoost ?? 0) * 0.85,
+    );
+    const warmthBlend = inDungeon ? 1.0 : Math.max(0, Math.min(1, nightDarkness));
+    this.companionLight.color.setRGB(
+      0.47 + (1.0 - 0.47) * warmthBlend,
+      0.91 + (0.78 - 0.91) * warmthBlend,
+      1.0 + (0.47 - 1.0) * warmthBlend,
+    );
+    this.companionLight.distance = 7.0 + warmthBlend * 3.5;
+
+    const compLightPulse =
+      0.9 +
+      Math.sin(this.animTime * 3.4 + comp.bobPhase) * 0.12 +
+      tpRatio * 0.8 +
+      reactEmissiveBoost * 0.45;
     this.companionLight.position.set(
       this.companionRoot.position.x,
-      this.companionRoot.position.y + bobY + 0.35,
+      this.companionRoot.position.y + bobY + 0.55,
       this.companionRoot.position.z + 0.18,
     );
-    this.companionLight.intensity = 2.0 * compLightPulse;
+    this.companionLight.intensity = (2.0 + warmthBlend * 1.4) * compLightPulse;
     this.companionLight.visible = true;
+
+    this.companionHaloMesh.position.set(0, bobY + 0.52, -0.05);
+    const haloScale =
+      (1.75 + warmthBlend * 0.5 + (isGuiding ? 0.35 : 0) + reactEmissiveBoost * 0.4) *
+      (1 + Math.sin(this.animTime * 4.2) * 0.08);
+    this.companionHaloMesh.scale.set(haloScale, haloScale, 1);
+    this.companionHaloMat.color.copy(this.companionLight.color);
+    this.companionHaloMat.opacity = Math.min(
+      0.5,
+      0.14 + warmthBlend * 0.16 + (isGuiding ? 0.12 : 0) + reactEmissiveBoost * 0.14,
+    );
+
     setSpriteLight(
       SPRITE_LIGHT_SLOT.COMPANION,
       this.companionLight.position,
@@ -1872,10 +2514,26 @@ export class EntityRenderer {
     );
   }
 
+  private switchEnemyAnimation(vis: EnemyVisual, nextState: EnemyAnimState): void {
+    if (!vis.mixer) return;
+    const clip = vis.clipsByState[nextState] ?? vis.clipsByState.idle;
+    if (!clip) return;
+    const nextAction = vis.mixer.clipAction(clip);
+    if (vis.activeAction === nextAction) return;
+    if (nextState === 'death') {
+      nextAction.setLoop(THREE.LoopOnce, 1);
+      nextAction.clampWhenFinished = true;
+    } else {
+      nextAction.setLoop(THREE.LoopRepeat, Infinity);
+    }
+    nextAction.reset().fadeIn(0.14).play();
+    vis.activeAction?.fadeOut(0.14);
+    vis.activeAction = nextAction;
+  }
+
   private updateEnemies(state: GameState, dt: number): void {
     const seenIds = this.seenEnemyIds;
     seenIds.clear();
-    const texRev = this.textures.revision;
     let bestEnemyLightDistSq = Number.POSITIVE_INFINITY;
     let bestEnemyLightX = 0;
     let bestEnemyLightY = 1.4;
@@ -1893,72 +2551,171 @@ export class EntityRenderer {
         this.enemies.set(enemy.id, vis);
       }
 
-      // Mise à jour Phase 2 du Boss Dragon ou rechargement d'assets -> rafraîchit la table de clips
-      if (vis.phase !== enemy.phase || vis.registryRevision !== texRev) {
+      vis.mixer?.update(dt);
+
+      if (vis.phase !== enemy.phase) {
         if (vis.phase === 1 && enemy.phase === 2 && enemy.typeId === 'boss_dragon_claw') {
           vis.phase2TransitionTimer = 0.95;
         }
         vis.phase = enemy.phase;
-        vis.registryRevision = texRev;
-        vis.clips = this.buildEnemyClipTable(enemy.typeId, enemy.phase);
       }
       if (vis.phase2TransitionTimer > 0) {
         vis.phase2TransitionTimer = Math.max(0, vis.phase2TransitionTimer - dt);
       }
 
       const isDead = enemy.state === 'dead' || enemy.hp <= 0;
-      if (isDead) {
-        const deathClip = vis.clips.death;
-        if (deathClip.isDedicatedAsset && deathClip.frameCount > 1) {
-          vis.activeState = 'death';
-          const deathFrame = advanceSpriteAnimCursor(
-            vis.animCursor,
-            deathClip.clip,
-            deathClip.frameCount,
-            dt,
-          );
-          if (vis.animCursor.finished) {
-            vis.root.visible = false;
-            continue;
+      const cin = state.cinematic;
+      const isBossInDeathCin =
+        isDead && cin && cin.kind === 'boss_death' && cin.bossId === enemy.id;
+      const isBossInIntroCin =
+        !isDead && cin && cin.kind === 'boss_intro' && cin.bossId === enemy.id;
+
+      // Nuée InstancedMesh de 3 variantes de souris (36 souris en 3 draw calls) + 3 variantes de Fromages 3D en cinématique
+      if (enemy.typeId === 'boss_rat_king' && (!isDead || isBossInDeathCin)) {
+        if (!vis.ratSwarm) {
+          vis.ratSwarm = this.createRatKingSwarmVisual();
+          vis.root.add(vis.ratSwarm.group);
+        }
+        const swarm = vis.ratSwarm;
+        swarm.group.visible = true;
+        const cProg = cin ? Math.min(1, cin.elapsed / Math.max(0.1, cin.duration)) : 0;
+        const phaseMult = enemy.phase === 2 ? 1.55 : 1.0;
+        const attackExpand =
+          enemy.state === 'recover' ? 1.45 : enemy.state === 'windup' ? 0.78 : 1.0;
+
+        for (let v = 0; v < swarm.mouseBatches.length; v++) {
+          const batch = swarm.mouseBatches[v];
+          const baseSc = swarm.mouseScaleFactors[v];
+          const baseOffY = swarm.mouseOffsetYs[v];
+          for (let i = 0; i < RAT_SWARM_PER_VARIANT; i++) {
+            const gIdx = v * RAT_SWARM_PER_VARIANT + i;
+            const a0 = swarm.mouseSeeds[gIdx * 3];
+            const r0 = swarm.mouseSeeds[gIdx * 3 + 1];
+            const spd = swarm.mouseSeeds[gIdx * 3 + 2] * phaseMult;
+
+            let mx = 0;
+            let my = baseOffY;
+            let mz = 0;
+            let yaw = 0;
+            let sc = baseSc;
+
+            if (isBossInDeathCin) {
+              // Fuite radiale paniquée des souris lors de la cinématique de fin
+              const fleeDist = r0 + cProg * 11.5;
+              const angle = a0 + cProg * spd * 0.45;
+              mx = Math.cos(angle) * fleeDist;
+              mz = Math.sin(angle) * fleeDist;
+              my = baseOffY + Math.abs(Math.sin(this.animTime * 18 + gIdx)) * 0.24;
+              yaw = Math.atan2(mx, mz);
+              sc = baseSc * Math.max(0.02, 1 - Math.max(0, cProg - 0.55) / 0.45);
+            } else if (isBossInIntroCin) {
+              // Éruption tourbillonnante autour du trône gothique au début du combat
+              const swirlRadius = 1.15 + cProg * (r0 * 1.15);
+              const angle = a0 + this.animTime * spd * 1.35;
+              mx = Math.cos(angle) * swirlRadius;
+              mz = Math.sin(angle) * swirlRadius;
+              my = baseOffY + Math.abs(Math.sin(this.animTime * 14 + gIdx)) * 0.22;
+              yaw = angle + (spd >= 0 ? Math.PI : 0);
+            } else {
+              // Combat actif : meute dynamique qui orbite et surgit lors des attaques du Roi Rat
+              const orbitR = r0 * attackExpand + Math.sin(this.animTime * 2.4 + gIdx) * 0.35;
+              const angle = a0 + this.animTime * spd;
+              mx = Math.cos(angle) * orbitR;
+              mz = Math.sin(angle) * orbitR;
+              my = baseOffY + Math.abs(Math.sin(this.animTime * 13 * phaseMult + gIdx)) * 0.16;
+              yaw = angle + (spd >= 0 ? Math.PI : 0);
+            }
+
+            _swarmDummy.position.set(mx, my, mz);
+            _swarmDummy.rotation.set(0, yaw, 0);
+            _swarmDummy.scale.setScalar(sc);
+            _swarmDummy.updateMatrix();
+            batch.setMatrixAt(i, _swarmDummy.matrix);
           }
+          batch.instanceMatrix.needsUpdate = true;
+        }
+
+        // Chorégraphie des 3 variantes de Fromages 3D en cinématique de début & de fin
+        if (isBossInIntroCin || isBossInDeathCin) {
+          swarm.cheeseGroup.visible = true;
+          for (let c = 0; c < swarm.cheeses.length; c++) {
+            const cObj = swarm.cheeses[c];
+            const baseAngle = (c / swarm.cheeses.length) * Math.PI * 2;
+            if (isBossInDeathCin) {
+              const scatter = 1.8 + cProg * 5.6;
+              const bounce = Math.abs(Math.sin(cProg * Math.PI * 2.5 + c * 0.9)) * (1.25 - cProg * 0.75);
+              cObj.position.set(
+                Math.cos(baseAngle + cProg * 0.6) * scatter,
+                Math.max(0.05, bounce),
+                Math.sin(baseAngle + cProg * 0.6) * scatter,
+              );
+              cObj.rotation.set(cProg * 4.5 + c, cProg * 6.5 + c, cProg * 3.2);
+              const fadeScale = cProg > 0.75 ? Math.max(0.05, 1 - (cProg - 0.75) / 0.25) : 1;
+              cObj.scale.setScalar(fadeScale);
+            } else {
+              // Cinématique d'intro : festin royal de fromages flottants/tournoyants devant le trône
+              const introAngle = baseAngle + this.animTime * 1.15;
+              const introR = 2.0 + Math.sin(cProg * Math.PI) * 0.65;
+              cObj.position.set(
+                Math.cos(introAngle) * introR,
+                0.28 + Math.sin(this.animTime * 3.6 + c) * 0.22 + cProg * 0.35,
+                Math.sin(introAngle) * introR,
+              );
+              cObj.rotation.set(0, introAngle * 1.4, Math.sin(this.animTime * 2.5 + c) * 0.14);
+              cObj.scale.setScalar(0.85 + Math.sin(cProg * Math.PI) * 0.25);
+            }
+          }
+        } else {
+          swarm.cheeseGroup.visible = false;
+        }
+      } else if (vis.ratSwarm) {
+        vis.ratSwarm.group.visible = false;
+      }
+
+      if (isDead) {
+        if (vis.activeState !== 'death') {
+          vis.activeState = 'death';
+          this.switchEnemyAnimation(vis, 'death');
+        }
+        if (isBossInDeathCin && cin) {
+          const cProg = Math.min(1, cin.elapsed / Math.max(0.1, cin.duration));
           vis.root.visible = true;
+          vis.root.position.set(enemy.x, 0, enemy.z);
           vis.hpGroup.visible = false;
-          bindResolvedFrameToMaterial(
-            deathClip,
-            deathFrame,
-            vis.uvBinding,
-            vis.uvRect,
-            vis.material,
-            Boolean(getEnemyBaseGlow(enemy.typeId)),
-            vis.fringeMat,
-          );
+          const shrink = cProg > 0.65 ? Math.max(0.05, 1 - (cProg - 0.65) / 0.35) : 1;
+          vis.modelPivot.scale.setScalar(shrink);
+          vis.modelPivot.rotation.z = cProg * 0.85;
+          for (const mat of vis.materials) {
+            mat.emissive.setHex(enemy.typeId === 'boss_dragon_claw' ? 0xff6224 : 0xffcc66);
+            mat.emissiveIntensity = (0.6 + Math.abs(Math.sin(this.animTime * 16)) * 1.0) * (1 - cProg * 0.4);
+          }
           continue;
         }
+
+        if ((enemy.deathTimer ?? 0) > 0 && (enemy.deathDuration ?? 0) > 0) {
+          const dProg = 1 - (enemy.deathTimer ?? 0) / Math.max(0.05, enemy.deathDuration ?? 0.35);
+          vis.root.visible = true;
+          vis.root.position.set(enemy.x, 0, enemy.z);
+          vis.hpGroup.visible = false;
+          vis.modelPivot.rotation.z = dProg * 1.25;
+          vis.modelPivot.position.y = Math.sin(dProg * Math.PI) * 0.35;
+          vis.modelPivot.scale.setScalar(Math.max(0.08, 1 - dProg * 0.85));
+          continue;
+        }
+
         vis.root.visible = false;
         continue;
       }
+
       vis.root.visible = true;
       vis.root.position.set(enemy.x, 0, enemy.z);
-
-      // Suivi de la durée d'état (`windup` / `recover`) lors des transitions IA
-      if (vis.lastStateName !== enemy.state) {
-        vis.lastStateName = enemy.state;
-        if (enemy.state === 'windup' || enemy.state === 'recover') {
-          vis.stateDuration = Math.max(0.08, enemy.stateTimer);
-          vis.animCursor.elapsed = 0;
-          vis.animCursor.frameIndex = 0;
-          vis.animCursor.finished = false;
-        }
-      } else if (
-        (enemy.state === 'windup' || enemy.state === 'recover') &&
-        enemy.stateTimer > vis.stateDuration
-      ) {
-        vis.stateDuration = enemy.stateTimer;
-      }
+      vis.modelPivot.rotation.z = 0;
 
       const moveSpeed = Math.hypot(enemy.vx ?? 0, enemy.vz ?? 0);
       let enemyState: EnemyAnimState = 'idle';
-      if (enemy.state === 'windup') {
+      if (enemy.state === 'staggered' || (enemy.staggeredTimer ?? 0) > 0) {
+        enemyState = 'hurt';
+      } else if (enemy.state === 'windup') {
         enemyState = 'windup';
       } else if (enemy.state === 'recover') {
         enemyState = 'attack';
@@ -1967,122 +2724,219 @@ export class EntityRenderer {
       } else if (enemy.state === 'chase' || moveSpeed > 0.25) {
         enemyState = 'move';
       }
-      vis.activeState = enemyState;
+      if (vis.activeState !== enemyState) {
+        vis.activeState = enemyState;
+        this.switchEnemyAnimation(vis, enemyState);
+      }
+      vis.lastStateName = enemy.state;
 
-      const clipSource = vis.clips[enemyState];
-      let enemyFrame = 0;
-      if (enemyState === 'windup' || enemyState === 'attack') {
-        const progress = Math.max(
-          0,
-          Math.min(1, 1 - enemy.stateTimer / Math.max(0.08, vis.stateDuration)),
-        );
-        vis.animCursor.clipId = clipSource.clip.id;
-        vis.animCursor.elapsed = (progress * clipSource.frameCount) / clipSource.clip.fps;
-        enemyFrame = sampleOneShotProgressFrame(progress, clipSource.frameCount);
-        vis.animCursor.frameIndex = enemyFrame;
-        vis.animCursor.finished = progress >= 1 - 1e-4;
+      const isMimic = enemy.typeId === 'mimic';
+      const isMimicDisguised = isMimic && enemy.state === 'disguised';
+      const isMimicReveal = isMimic && enemy.state === 'reveal';
+
+      // Orientation 3D naturelle (un Mimic déguisé reste orienté comme un vrai coffre)
+      if (!isMimicDisguised) {
+        const lookDx =
+          moveSpeed > 0.3 ? (enemy.vx ?? 0) : state.player.x - enemy.x;
+        const lookDz =
+          moveSpeed > 0.3 ? (enemy.vz ?? 0) : state.player.z - enemy.z;
+        if (Math.hypot(lookDx, lookDz) > 0.05) {
+          const targetYaw = Math.atan2(lookDx, lookDz);
+          let diff = targetYaw - vis.facingYaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          vis.facingYaw += diff * Math.min(1, dt * 10);
+        }
       } else {
-        enemyFrame = advanceSpriteAnimCursor(
-          vis.animCursor,
-          clipSource.clip,
-          clipSource.frameCount,
-          dt,
-        );
+        vis.facingYaw = 0;
+      }
+      vis.modelPivot.rotation.y = vis.facingYaw;
+
+      // Squash & stretch 3D expressif + cinématique Mimic (déguisement, révélation, morsure)
+      let scaleXZ = 1;
+      let scaleY = 1;
+      let hopY = 0;
+      const isStaggered = enemy.state === 'staggered' || (enemy.staggeredTimer ?? 0) > 0;
+      const isChilled = enemy.slowTimer > 0 || hasStatus(enemy, 'chill');
+
+      if (isMimicDisguised) {
+        // Presque immobile comme un vrai coffre, avec un très léger frémissement suspect toutes les ~3,8 s
+        const twitchCycle = (this.animTime + (enemy.mimicTwitchPhase ?? vis.animSeed)) % 3.8;
+        if (twitchCycle < 0.28) {
+          const tProg = twitchCycle / 0.28;
+          const shiver = Math.sin(tProg * Math.PI * 4) * 0.035;
+          vis.modelPivot.rotation.z = shiver;
+          if (vis.mimicLidNode) {
+            vis.mimicLidNode.rotation.x =
+              (vis.mimicLidBaseRotX ?? 0) - Math.sin(tProg * Math.PI) * 0.16;
+          }
+        } else if (vis.mimicLidNode) {
+          vis.mimicLidNode.rotation.x = vis.mimicLidBaseRotX ?? 0;
+        }
+      } else if (isMimicReveal) {
+        const rProg = 1 - Math.max(0, Math.min(1, enemy.stateTimer / 0.52));
+        const leapArc = Math.sin(rProg * Math.PI);
+        hopY = leapArc * 1.45;
+        scaleY = 1 + leapArc * 0.34;
+        scaleXZ = 1.14 - leapArc * 0.12;
+        if (vis.mimicLidNode) {
+          vis.mimicLidNode.rotation.x =
+            (vis.mimicLidBaseRotX ?? 0) - Math.sin(Math.min(1, rProg * 1.55) * Math.PI * 0.5) * 1.28;
+        }
+      } else if (isStaggered) {
+        const wobble = Math.sin(this.animTime * 16) * 0.06;
+        scaleXZ = 1.08 + wobble;
+        scaleY = 0.86 - wobble * 0.5;
+        if (vis.mimicLidNode) {
+          vis.mimicLidNode.rotation.x =
+            (vis.mimicLidBaseRotX ?? 0) - 0.65 + Math.sin(this.animTime * 14) * 0.14;
+        }
+      } else if (enemy.state === 'windup') {
+        const pulse = 1 + Math.sin(this.animTime * 22) * 0.06;
+        scaleXZ = 1.1 * pulse;
+        scaleY = 0.9 / pulse;
+        if (vis.mimicLidNode) {
+          vis.mimicLidNode.rotation.x =
+            (vis.mimicLidBaseRotX ?? 0) - 1.22 + Math.sin(this.animTime * 28) * 0.08;
+        }
+      } else if (enemy.state === 'recover' && isMimic) {
+        const snap = Math.abs(Math.sin(this.animTime * 16));
+        scaleXZ = 1.14;
+        scaleY = 0.88;
+        if (vis.mimicLidNode) {
+          vis.mimicLidNode.rotation.x = (vis.mimicLidBaseRotX ?? 0) - (0.18 + snap * 0.65);
+        }
+      } else if (enemy.state === 'chase') {
+        const pace =
+          enemy.typeId === 'slime_yarn' || enemy.typeId === 'swamp_toad'
+            ? 7.5
+            : isMimic
+              ? 8.8
+              : 9.5;
+        const hop = Math.abs(Math.sin(this.animTime * pace + vis.animSeed));
+        const amp =
+          enemy.typeId === 'slime_yarn' || enemy.typeId === 'swamp_toad'
+            ? 0.32
+            : isMimic
+              ? 0.28
+              : 0.1;
+        scaleXZ = 1.05 - hop * 0.08;
+        scaleY = 0.95 + hop * 0.1;
+        hopY = hop * amp;
+        if (vis.mimicLidNode) {
+          vis.mimicLidNode.rotation.x = (vis.mimicLidBaseRotX ?? 0) - (0.35 + hop * 0.68);
+        }
+      } else {
+        const breath = Math.sin(this.animTime * 2.8 + vis.animSeed) * 0.025;
+        scaleXZ = 1 - breath * 0.5;
+        scaleY = 1 + breath;
+        if (vis.mimicLidNode) {
+          vis.mimicLidNode.rotation.x =
+            (vis.mimicLidBaseRotX ?? 0) - (0.42 + Math.sin(this.animTime * 4.5) * 0.18);
+        }
       }
 
-      const baseGlow = getEnemyBaseGlow(enemy.typeId);
-      bindResolvedFrameToMaterial(
-        clipSource,
-        enemyFrame,
-        vis.uvBinding,
-        vis.uvRect,
-        vis.material,
-        Boolean(baseGlow) && enemy.hitFlashTimer <= 0,
-        vis.fringeMat,
-      );
-
-      const targetFlip = enemy.facingX < 0 ? -1 : 1;
-      vis.flipScaleX = approachFlip(vis.flipScaleX, targetFlip, dt * 14);
-      vis.spriteMesh.rotation.y = 0;
-
-      // Squash & stretch selon l'état d'IA & le type de monstre
-      let sx = vis.baseScale;
-      let sy = vis.baseScale;
-      let hopY = 0;
-
-      if (enemy.state === 'windup') {
-        const pulse = 1 + Math.sin(this.animTime * 22) * 0.05;
-        sx = vis.baseScale * 1.12 * pulse;
-        sy = (vis.baseScale * 0.88) / pulse;
-      } else if (enemy.state === 'chase') {
-        const pace = enemy.typeId === 'slime_yarn' ? 7.5 : 9.5;
-        const hop = Math.abs(Math.sin(this.animTime * pace + vis.animSeed));
-        const amp = enemy.typeId === 'slime_yarn' ? 0.28 : 0.1;
-        sx = vis.baseScale * (1.07 - hop * 0.12);
-        sy = vis.baseScale * (0.93 + hop * 0.14);
-        hopY = hop * amp;
-      } else {
-        const breath = Math.sin(this.animTime * 2.8 + vis.animSeed) * 0.03;
-        sx = vis.baseScale * (1 - breath * 0.5);
-        sy = vis.baseScale * (1 + breath);
+      if (vis.iceCoreNode) {
+        vis.iceCoreNode.rotation.y = this.animTime * 1.4;
       }
 
       if (vis.phase2TransitionTimer > 0) {
         const tr = vis.phase2TransitionTimer / 0.95;
         const roarSwell = 1 + Math.sin(tr * Math.PI) * 0.16;
-        sx *= roarSwell;
-        sy *= roarSwell * (1 + Math.sin(this.animTime * 24) * 0.04);
+        scaleXZ *= roarSwell;
+        scaleY *= roarSwell;
       }
 
-      vis.spriteMesh.scale.set(sx * vis.flipScaleX, sy, 1);
-      if (vis.fringeMesh) {
-        vis.fringeMesh.scale.set(sx * vis.flipScaleX, sy, 1);
-      }
-      vis.tiltGroup.position.y = hopY;
-
-      // Couleur / Emissive HDR : Flash blanc > Givre > Boss Phase 2 > Lueur magique naturelle
-      if (enemy.hitFlashTimer > 0) {
-        if (vis.material.emissiveMap !== null) {
-          vis.material.emissiveMap = null;
-          vis.material.needsUpdate = true;
+      if (isBossInIntroCin && cin) {
+        if (enemy.typeId === 'boss_dragon_claw') {
+          const cProg = Math.min(1, cin.elapsed / Math.max(0.1, cin.duration));
+          const desc = cProg < 0.55 ? 1 - cProg / 0.55 : 0;
+          hopY = desc * desc * 10.5;
+          vis.shadowMesh.scale.set(
+            enemy.radius * (1.05 - desc * 0.55),
+            1,
+            enemy.radius * (0.78 - desc * 0.35),
+          );
+        } else if (enemy.typeId === 'boss_rat_king') {
+          hopY = 0.52 + Math.sin(this.animTime * 8) * 0.06;
         }
-        vis.material.color.setHex(0xffffff);
-        vis.material.emissive.setHex(0xffffff);
-        vis.material.emissiveIntensity = 1.25;
-      } else if (enemy.slowTimer > 0) {
-        if (vis.material.emissiveMap !== vis.material.map) {
-          vis.material.emissiveMap = vis.material.map;
-          vis.material.needsUpdate = true;
-        }
-        vis.material.color.setHex(0x88dcff);
-        vis.material.emissive.setHex(0x2884c8);
-        vis.material.emissiveIntensity = 0.52;
-      } else if (enemy.isBoss && enemy.phase === 2) {
-        if (vis.material.emissiveMap !== vis.material.map) {
-          vis.material.emissiveMap = vis.material.map;
-          vis.material.needsUpdate = true;
-        }
-        const surge = vis.phase2TransitionTimer > 0 ? 0.65 * (vis.phase2TransitionTimer / 0.95) : 0;
-        const rage = 0.85 + Math.sin(this.animTime * 9) * 0.28 + surge;
-        vis.material.color.setHex(0xffd8d0);
-        vis.material.emissive.setHex(0xff3822);
-        vis.material.emissiveIntensity = rage;
-      } else if (baseGlow) {
-        if (vis.material.emissiveMap !== vis.material.map) {
-          vis.material.emissiveMap = vis.material.map;
-          vis.material.needsUpdate = true;
-        }
-        vis.material.color.setHex(0xffffff);
-        vis.material.emissive.setHex(baseGlow.hex);
-        vis.material.emissiveIntensity =
-          baseGlow.intensity * (0.9 + Math.sin(this.animTime * 3.5 + vis.animSeed) * 0.12);
       } else {
-        vis.material.color.setHex(0xffffff);
-        vis.material.emissive.setHex(0x000000);
-        vis.material.emissiveIntensity = 0;
+        vis.shadowMesh.scale.set(enemy.radius * 1.05, 1, enemy.radius * 0.78);
       }
 
-      // Enregistre l'ennemi/boss lumineux le plus proche pour la vraie PointLight dynamique (slot 11)
+      vis.modelPivot.scale.set(scaleXZ, scaleY, scaleXZ);
+      vis.modelPivot.position.y = hopY;
+
+      // Émissif & teintes PBR de combat sur tous les sous-matériaux 3D
+      const baseGlow = getEnemyBaseGlow(enemy.typeId);
+      let tintHex: number | null = null;
+      let emissiveHex = 0x000000;
+      let emissiveInt = 0;
+
+      if (enemy.hitFlashTimer > 0) {
+        emissiveHex = 0xffffff;
+        emissiveInt = 1.35;
+      } else if (isMimicReveal) {
+        tintHex = 0xffd6a5;
+        emissiveHex = 0xff3b1f;
+        emissiveInt = 0.95 + Math.sin(this.animTime * 28) * 0.35;
+      } else if (isStaggered) {
+        tintHex = 0xffe8b0;
+        emissiveHex = 0xffaa2b;
+        emissiveInt = 0.65 + Math.sin(this.animTime * 14) * 0.22;
+      } else if (isChilled) {
+        tintHex = 0x88dcff;
+        emissiveHex = 0x2884c8;
+        emissiveInt = 0.52;
+      } else if (hasStatus(enemy, 'burn')) {
+        tintHex = 0xffc8a0;
+        emissiveHex = 0xff5e1a;
+        emissiveInt = 0.48 + Math.sin(this.animTime * 10) * 0.14;
+      } else if (hasStatus(enemy, 'poison')) {
+        tintHex = 0xc8ffb8;
+        emissiveHex = 0x46b830;
+        emissiveInt = 0.42;
+      } else if (hasStatus(enemy, 'shock')) {
+        tintHex = 0xfff6b8;
+        emissiveHex = 0xffe042;
+        emissiveInt = 0.48;
+      } else if (hasStatus(enemy, 'bleed')) {
+        tintHex = 0xffb8c2;
+        emissiveHex = 0xc91e3a;
+        emissiveInt = 0.42 + Math.sin(this.animTime * 12) * 0.14;
+      } else if (hasStatus(enemy, 'stun')) {
+        tintHex = 0xfff4c2;
+        emissiveHex = 0xffcf40;
+        emissiveInt = 0.46 + Math.sin(this.animTime * 18) * 0.16;
+      } else if (hasStatus(enemy, 'curse')) {
+        tintHex = 0xd8b4fe;
+        emissiveHex = 0x7e22ce;
+        emissiveInt = 0.48 + Math.sin(this.animTime * 8) * 0.14;
+      } else if (enemy.isBoss && enemy.phase === 2) {
+        const surge = vis.phase2TransitionTimer > 0 ? 0.65 * (vis.phase2TransitionTimer / 0.95) : 0;
+        tintHex = 0xffd0c4;
+        emissiveHex = 0xff3822;
+        emissiveInt = 0.78 + Math.sin(this.animTime * 9) * 0.25 + surge;
+      } else if (isMimic && !isMimicDisguised) {
+        emissiveHex = 0xdc2626;
+        emissiveInt = 0.28 + Math.sin(this.animTime * 7 + vis.animSeed) * 0.1;
+      } else if (baseGlow) {
+        emissiveHex = baseGlow.hex;
+        emissiveInt =
+          baseGlow.intensity * (0.9 + Math.sin(this.animTime * 3.5 + vis.animSeed) * 0.12);
+      }
+
+      for (let mIdx = 0; mIdx < vis.materials.length; mIdx++) {
+        const mat = vis.materials[mIdx];
+        mat.color.copy(vis.baseColors[mIdx]);
+        if (tintHex !== null) {
+          this.prismaticColorScratch.setHex(tintHex);
+          mat.color.lerp(this.prismaticColorScratch, 0.45);
+        }
+        mat.emissive.setHex(emissiveHex);
+        mat.emissiveIntensity = emissiveInt;
+      }
+
       if (baseGlow || (enemy.isBoss && enemy.phase === 2)) {
         const dSq =
           (enemy.x - state.player.x) * (enemy.x - state.player.x) +
@@ -2092,7 +2946,7 @@ export class EntityRenderer {
         if (effectiveDistSq < bestEnemyLightDistSq && dSq < 26 * 26) {
           bestEnemyLightDistSq = effectiveDistSq;
           bestEnemyLightX = enemy.x;
-          bestEnemyLightY = Math.max(1.2, vis.baseScale * 0.52);
+          bestEnemyLightY = Math.max(1.2, vis.modelHeight * 0.55);
           bestEnemyLightZ = enemy.z + 0.35;
           if (isPhase2Boss) {
             bestEnemyLightHex = 0xff441e;
@@ -2100,40 +2954,73 @@ export class EntityRenderer {
             bestEnemyLightRange = 14.5;
           } else if (baseGlow) {
             bestEnemyLightHex = baseGlow.hex;
-            bestEnemyLightInt = (enemy.isBoss ? 8.5 : 5.2) * (0.9 + Math.sin(this.animTime * 3.5 + vis.animSeed) * 0.12);
+            bestEnemyLightInt =
+              (enemy.isBoss ? 8.5 : 5.2) *
+              (0.9 + Math.sin(this.animTime * 3.5 + vis.animSeed) * 0.12);
             bestEnemyLightRange = enemy.isBoss ? 12.0 : 8.5;
           }
         }
       }
 
-      // Anneau de givre au sol si ralenti
-      vis.frostRing.visible = enemy.slowTimer > 0;
-      if (enemy.slowTimer > 0) {
+      vis.frostRing.visible = isChilled;
+      if (isChilled) {
         vis.frostRing.rotation.y = -this.animTime * 1.8;
       }
 
-      // Aura cramoisie palpitante sous le Boss Dragon en Phase 2
       if (vis.bossAuraRing && vis.bossAuraMat) {
         const showPhase2 = enemy.isBoss && enemy.phase === 2;
         vis.bossAuraRing.visible = showPhase2;
         if (showPhase2) {
-          const p2Scale =
-            enemy.radius * (1.48 + Math.sin(this.animTime * 8) * 0.14);
+          const p2Scale = enemy.radius * (1.48 + Math.sin(this.animTime * 8) * 0.14);
           vis.bossAuraRing.scale.set(p2Scale, 1, p2Scale);
           vis.bossAuraRing.rotation.y = this.animTime * 1.5;
           vis.bossAuraMat.opacity = 0.58 + Math.sin(this.animTime * 8) * 0.22;
         }
       }
 
-      // Barre de vie discrète au-dessus des ennemis blessés
       const isActiveHudBoss = enemy.isBoss && state.activeBossId === enemy.id;
+      const activeStatuses = enemy.activeStatuses ?? [];
+      const hasAnyStatusPip = activeStatuses.length > 0 || isStaggered;
       const showHpBar =
-        !isActiveHudBoss && enemy.hp > 0 && enemy.hp < enemy.maxHp;
+        !isActiveHudBoss &&
+        !isMimicDisguised &&
+        enemy.hp > 0 &&
+        (enemy.hp < enemy.maxHp || hasAnyStatusPip || isMimicReveal);
       vis.hpGroup.visible = showHpBar;
       if (showHpBar) {
         const ratio = Math.max(0.02, Math.min(1, enemy.hp / enemy.maxHp));
         vis.hpFillMesh.scale.x = ratio;
         vis.hpFillMat.color.setHex(ratio > 0.35 ? 0xe63946 : 0xff7b29);
+
+        const pipColors: number[] = [];
+        if (isStaggered) {
+          pipColors.push(0xffc83d);
+        }
+        for (let s = 0; s < activeStatuses.length && pipColors.length < MAX_ENEMY_STATUS_PIPS; s++) {
+          const st = activeStatuses[s];
+          if (st.remainingSec > 0) {
+            pipColors.push(STATUS_PIP_HEX[st.id] ?? 0xffffff);
+          }
+        }
+        const pipCount = pipColors.length;
+        const pipSpacing = 0.31;
+        const startX = -((pipCount - 1) * pipSpacing) * 0.5;
+        for (let pIdx = 0; pIdx < MAX_ENEMY_STATUS_PIPS; pIdx++) {
+          const pip = vis.statusPips[pIdx];
+          if (pIdx < pipCount) {
+            pip.visible = true;
+            pip.position.x = startX + pIdx * pipSpacing;
+            const pulse = 0.92 + Math.sin(this.animTime * 8 + pIdx) * 0.12;
+            pip.scale.set(pulse, pulse, 1);
+            vis.statusPipMats[pIdx].color.setHex(pipColors[pIdx]);
+          } else {
+            pip.visible = false;
+          }
+        }
+      } else {
+        for (let pIdx = 0; pIdx < MAX_ENEMY_STATUS_PIPS; pIdx++) {
+          vis.statusPips[pIdx].visible = false;
+        }
       }
     }
 
@@ -2175,7 +3062,7 @@ export class EntityRenderer {
     stepFixed30FpsClock(this.animClock30Fps, safeDt);
 
     this.updatePlayer(state, safeDt, shipDeck, weather);
-    this.updateCompanion(state, safeDt, shipDeck);
+    this.updateCompanion(state, safeDt, shipDeck, weather);
     this.updateEnemies(state, safeDt);
   }
 
@@ -2236,6 +3123,7 @@ export class EntityRenderer {
   public getAnimationDiagnostics(): {
     hero: {
       state: HeroAnimState;
+      dir8: HeroDirection8;
       frameIndex: number;
       frameCount: number;
       finished: boolean;
@@ -2244,10 +3132,7 @@ export class EntityRenderer {
     };
     companion: {
       state: NpcAnimState;
-      frameIndex: number;
-      frameCount: number;
-      uv: Readonly<SpriteUvRect>;
-      textureUuid: string;
+      is3D: boolean;
     };
     enemies: Record<
       string,
@@ -2256,16 +3141,11 @@ export class EntityRenderer {
         phase: 1 | 2;
         visible: boolean;
         state: EnemyAnimState;
-        frameIndex: number;
-        frameCount: number;
-        finished: boolean;
-        uv: Readonly<SpriteUvRect>;
-        textureUuid: string;
+        is3D: boolean;
       }
     >;
   } {
     const heroClip = this.heroClipsCache?.[this.activeHeroState];
-    const compClip = this.companionClipsCache?.[this.activeCompanionState];
     const enemiesOut: Record<
       string,
       {
@@ -2273,32 +3153,24 @@ export class EntityRenderer {
         phase: 1 | 2;
         visible: boolean;
         state: EnemyAnimState;
-        frameIndex: number;
-        frameCount: number;
-        finished: boolean;
-        uv: Readonly<SpriteUvRect>;
-        textureUuid: string;
+        is3D: boolean;
       }
     > = {};
 
     for (const [id, vis] of this.enemies.entries()) {
-      const c = vis.clips[vis.activeState];
       enemiesOut[id] = {
         typeId: vis.typeId,
         phase: vis.phase,
         visible: vis.root.visible,
         state: vis.activeState,
-        frameIndex: vis.animCursor.frameIndex,
-        frameCount: c.frameCount,
-        finished: vis.animCursor.finished,
-        uv: { ...vis.uvRect },
-        textureUuid: vis.material.map?.uuid ?? '',
+        is3D: true,
       };
     }
 
     return {
       hero: {
         state: this.activeHeroState,
+        dir8: this.activeHeroDir8,
         frameIndex: this.heroAnimCursor.frameIndex,
         frameCount: heroClip?.frameCount ?? 1,
         finished: this.heroAnimCursor.finished,
@@ -2307,10 +3179,7 @@ export class EntityRenderer {
       },
       companion: {
         state: this.activeCompanionState,
-        frameIndex: this.companionAnimCursor.frameIndex,
-        frameCount: compClip?.frameCount ?? 1,
-        uv: { ...this.companionUvRect },
-        textureUuid: this.companionMat.map?.uuid ?? '',
+        is3D: true,
       },
       enemies: enemiesOut,
     };
@@ -2334,7 +3203,11 @@ export class EntityRenderer {
     clearSpriteLight(SPRITE_LIGHT_SLOT.COMPANION);
     clearSpriteLight(SPRITE_LIGHT_SLOT.ENEMY_OR_SPELL);
     disposeUvTextureBinding(this.heroUvBinding);
-    disposeUvTextureBinding(this.companionUvBinding);
+    this.companionMixer?.stopAllAction();
+    for (const mat of this.companionMaterials) {
+      mat.dispose();
+    }
+    this.companionMaterials = [];
     this.scene.remove(this.rootGroup);
     this.spriteGeo.dispose();
     this.lanternGeo.dispose();
@@ -2342,7 +3215,12 @@ export class EntityRenderer {
     this.shadowGeo.dispose();
     this.hpBgGeo.dispose();
     this.hpFillGeo.dispose();
+    this.statusPipGeo.dispose();
     this.auraRingGeo.dispose();
+    this.companionRingGeo.dispose();
+    this.companionRingMat.dispose();
+    this.companionSparkleGeo.dispose();
+    this.companionSparkleMat.dispose();
     this.playerMat.dispose();
     for (const eq of Object.values(this.equipCutouts)) {
       eq.material.dispose();
@@ -2354,7 +3232,7 @@ export class EntityRenderer {
     this.playerShadowMat.dispose();
     this.playerRegenMat.dispose();
     this.playerShieldMat.dispose();
-    this.companionMat.dispose();
+    this.companionHaloMat.dispose();
     this.companionShadowMat.dispose();
   }
 }

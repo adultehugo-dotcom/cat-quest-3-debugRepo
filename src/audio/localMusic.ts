@@ -1,22 +1,27 @@
 import type { MusicTrackId } from '../game/types';
 import { resolveAssetUrl } from '../art/hdAssets';
+import { AUDIO_MUSIC_TRACKS } from './audioManifest';
 
 const MUSIC_FILES: Record<MusicTrackId, string> = {
-  menu: 'assets/audio/music/menu.ogg',
-  overworld: 'assets/audio/music/overworld.wav',
-  maritime: 'assets/audio/music/maritime.ogg',
-  dungeon: 'assets/audio/music/dungeon.ogg',
-  combat: 'assets/audio/music/combat.ogg',
-  boss: 'assets/audio/music/boss.mp3',
+  menu: AUDIO_MUSIC_TRACKS.menu.path,
+  overworld: AUDIO_MUSIC_TRACKS.overworld.path,
+  maritime: AUDIO_MUSIC_TRACKS.maritime.path,
+  dungeon: AUDIO_MUSIC_TRACKS.dungeon.path,
+  combat: AUDIO_MUSIC_TRACKS.combat.path,
+  boss: AUDIO_MUSIC_TRACKS.boss.path,
+  boss_phase2: AUDIO_MUSIC_TRACKS.boss_phase2.path,
+  victory: AUDIO_MUSIC_TRACKS.victory.path,
 };
 
 const TRACK_GAIN_SCALE: Record<MusicTrackId, number> = {
-  menu: 0.92,
-  overworld: 1.0,
-  maritime: 0.9,
-  dungeon: 0.96,
-  combat: 0.95,
-  boss: 1.0,
+  menu: AUDIO_MUSIC_TRACKS.menu.defaultGain,
+  overworld: AUDIO_MUSIC_TRACKS.overworld.defaultGain,
+  maritime: 1.25, // Gain augmenté dédié pour Le Patte-au-Vent au-dessus des vagues
+  dungeon: AUDIO_MUSIC_TRACKS.dungeon.defaultGain,
+  combat: 0.98,
+  boss: AUDIO_MUSIC_TRACKS.boss.defaultGain,
+  boss_phase2: 1.08,
+  victory: 1.04,
 };
 
 interface MusicVoice {
@@ -46,7 +51,7 @@ export class LocalMusicPlayer {
     return this.currentTheme;
   }
 
-  public setTheme(theme: MusicTrackId | null, fadeSeconds = 1.0): void {
+  public setTheme(theme: MusicTrackId | null, fadeSeconds = 1.35): void {
     if (this.disposed) return;
     this.desiredTheme = theme;
     if (theme === this.currentTheme && theme !== null) {
@@ -157,7 +162,7 @@ export class LocalMusicPlayer {
     const source = this.ctx.createBufferSource();
     const gain = this.ctx.createGain();
     source.buffer = buffer;
-    source.loop = true;
+    source.loop = AUDIO_MUSIC_TRACKS[theme]?.loop ?? true;
 
     const targetGain = TRACK_GAIN_SCALE[theme] ?? 1.0;
     gain.gain.setValueAtTime(0, now);

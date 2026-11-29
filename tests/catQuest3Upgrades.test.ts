@@ -93,8 +93,8 @@ describe('Cat Quest 3 — Armes, Sorts, Boss, Interactions, Lanterne & Audio', (
     expect(resolveWeaponAttackStyle('staff_arcane')).toBe('arcane_sweep');
     expect(resolveWeaponAttackStyle('blade_dragon')).toBe('dragon_cleave');
 
-    // Vérifie que les poses d'attaque diffèrent par arme sur le squelette 16 os
-    expect(HERO_BONE_ORDER.length).toBe(16);
+    // Vérifie que les poses d'attaque diffèrent par arme sur le squelette 15 os
+    expect(HERO_BONE_ORDER.length).toBe(15);
     const poseWood = createHeroSkeletonPose();
     const poseSteel = createHeroSkeletonPose();
     const poseStaff = createHeroSkeletonPose();
@@ -305,9 +305,9 @@ describe('Cat Quest 3 — Armes, Sorts, Boss, Interactions, Lanterne & Audio', (
     expect(engine.state.portalTransition).not.toBeNull();
     expect(engine.state.portalTransition?.phase).toBe('entering');
 
-    // Avance jusqu'à la bascule en donjon puis sortie du portail
+    // Avance jusqu'à la bascule en donjon puis sortie du portail (transition cinématique 1.8 s)
     let sawExiting = false;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 48; i++) {
       engine.step(0.04, createIdleInput());
       if (engine.state.portalTransition?.phase === 'exiting') {
         sawExiting = true;
