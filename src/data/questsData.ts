@@ -131,12 +131,246 @@ export const QUESTS: Record<QuestId, QuestDefinition> = {
       },
     ],
   },
+
+  side_corsair_bounty: {
+    id: 'side_corsair_bounty',
+    title: 'Prime de la Côte des Corsaires',
+    isMain: false,
+    recommendedLevel: 4,
+    summary:
+      'Des Crabes-Corsaires pillent les épaves de la Côte des Corsaires au Sud-Est ! Embarque sur le Patte-au-Vent et nettoie la plage.',
+    steps: [
+      {
+        id: 'corsair_crabs_kill',
+        title: 'Nettoyer les Lagons',
+        description: 'Vaincre 4 Crabes-Corsaires sur la Côte des Corsaires (Sud-Est).',
+        objectiveType: 'kill_enemy',
+        targetId: 'corsair_crab',
+        requiredCount: 4,
+        targetZoneId: 'overworld',
+        targetPos: { x: 92, z: 48 },
+      },
+    ],
+    completionReward: { xp: 240, gold: 220, itemId: 'claws_lynx' },
+  },
+
+  side_lighthouse_chest: {
+    id: 'side_lighthouse_chest',
+    title: 'Le Trésor du Capitaine Griffe-Noire',
+    isMain: false,
+    recommendedLevel: 5,
+    summary:
+      'Le redoutable Capitaine Griffe-Noire a amassé un butin fabuleux au fond de la Crique des Corsaires.',
+    steps: [
+      {
+        id: 'corsair_captain_boss',
+        title: 'Abordage en Crique',
+        description: 'Entrer dans la Crique des Corsaires et vaincre le Capitaine Griffe-Noire.',
+        objectiveType: 'defeat_boss',
+        targetId: 'boss_corsair_captain',
+        requiredCount: 1,
+        targetZoneId: 'dungeon_corsair_cove',
+        targetPos: { x: 0, z: -18 },
+        overworldPortalPos: { x: 92, z: 36 },
+      },
+    ],
+    completionReward: { xp: 340, gold: 320, itemId: 'spear_fishbone' },
+  },
+
+  side_swamp_toads: {
+    id: 'side_swamp_toads',
+    title: 'Coassements dans la Brume',
+    isMain: false,
+    recommendedLevel: 7,
+    summary:
+      'Les Crapauds-Brumeux empoisonnent les eaux du Marais des Moustaches Brumeuses au Sud-Ouest.',
+    steps: [
+      {
+        id: 'swamp_toads_kill',
+        title: 'Assainir le Marais',
+        description: 'Vaincre 4 Crapauds-Brumeux dans le Marais des Moustaches Brumeuses.',
+        objectiveType: 'kill_enemy',
+        targetId: 'swamp_toad',
+        requiredCount: 4,
+        targetZoneId: 'overworld',
+        targetPos: { x: -80, z: 60 },
+      },
+    ],
+    completionReward: { xp: 420, gold: 350, itemId: 'staff_ember' },
+  },
+
+  side_sunken_relic: {
+    id: 'side_sunken_relic',
+    title: 'La Relique du Sanctuaire Englouti',
+    isMain: false,
+    recommendedLevel: 8,
+    summary:
+      "L'Hydre des Moustaches garde une relique arcanique dans les profondeurs du Sanctuaire Englouti.",
+    steps: [
+      {
+        id: 'sunken_hydra_boss',
+        title: 'Dompter l’Hydre',
+        description: "Explorer le Sanctuaire Englouti (Marais, Niv. 8) et vaincre l'Hydre des Moustaches.",
+        objectiveType: 'defeat_boss',
+        targetId: 'boss_swamp_hydra',
+        requiredCount: 1,
+        targetZoneId: 'dungeon_sunken_sanctum',
+        targetPos: { x: 0, z: -18 },
+        overworldPortalPos: { x: -82, z: 49 },
+      },
+    ],
+    completionReward: { xp: 520, gold: 440, itemId: 'armor_robe' },
+  },
+
+  side_dune_vipers: {
+    id: 'side_dune_vipers',
+    title: 'Venin sur les Dunes Dorées',
+    isMain: false,
+    recommendedLevel: 10,
+    summary:
+      'Des Vipères des Dunes harcèlent les caravanes près de l’Oasis du Sud.',
+    steps: [
+      {
+        id: 'dune_vipers_kill',
+        title: 'Sécuriser l’Oasis',
+        description: 'Vaincre 4 Vipères des Dunes dans le Désert des Dunes Dorées (Sud).',
+        objectiveType: 'kill_enemy',
+        targetId: 'dune_viper',
+        requiredCount: 4,
+        targetZoneId: 'overworld',
+        targetPos: { x: 6, z: 106 },
+      },
+    ],
+    completionReward: { xp: 620, gold: 480, itemId: 'bow_hunter' },
+  },
+
+  side_oasis_treasure: {
+    id: 'side_oasis_treasure',
+    title: 'L’Énigme du Sphinx-Miaou',
+    isMain: false,
+    recommendedLevel: 11,
+    summary:
+      'Au sud des Dunes Dorées s’ouvre le Tombeau du Sphinx, gardé par un colosse de grès solaire.',
+    steps: [
+      {
+        id: 'sand_sphinx_boss',
+        title: 'Défier le Sphinx',
+        description: 'Entrer dans le Tombeau du Sphinx (Désert, Niv. 11) et vaincre le Sphinx-Miaou.',
+        objectiveType: 'defeat_boss',
+        targetId: 'boss_sand_sphinx',
+        requiredCount: 1,
+        targetZoneId: 'dungeon_sphinx_tomb',
+        targetPos: { x: 0, z: -18 },
+        overworldPortalPos: { x: 6, z: 118 },
+      },
+    ],
+    completionReward: { xp: 760, gold: 600, itemId: 'axe_battle' },
+  },
+
+  side_mountain_golems: {
+    id: 'side_mountain_golems',
+    title: 'Titans de Griffe-de-Roc',
+    isMain: false,
+    recommendedLevel: 13,
+    summary:
+      'Les Golems de Givre s’éveillent sur les Pics de Griffe-de-Roc au Nord-Est.',
+    steps: [
+      {
+        id: 'mountain_golems_kill',
+        title: 'Briser la Glace',
+        description: 'Vaincre 4 Golems de Givre sur les Pics de Griffe-de-Roc ou les Monts Prr-Glacés.',
+        objectiveType: 'kill_enemy',
+        targetId: 'frost_golem',
+        requiredCount: 4,
+        targetZoneId: 'overworld',
+        targetPos: { x: 75, z: -85 },
+      },
+    ],
+    completionReward: { xp: 840, gold: 650, itemId: 'hammer_frost' },
+  },
+
+  side_frost_forges: {
+    id: 'side_frost_forges',
+    title: 'Le Maître de la Forge Glaciale',
+    isMain: false,
+    recommendedLevel: 15,
+    summary:
+      'Le Colosse de la Forge Glaciale protège les secrets des anciens forgerons félins de Griffe-de-Roc.',
+    steps: [
+      {
+        id: 'frost_colossus_boss',
+        title: 'Éteindre le Colosse',
+        description: 'Entrer dans la Forge Glaciale (Griffe-de-Roc, Niv. 15) et vaincre le Colosse.',
+        objectiveType: 'defeat_boss',
+        targetId: 'boss_frost_colossus',
+        requiredCount: 1,
+        targetZoneId: 'dungeon_frost_forge',
+        targetPos: { x: 0, z: -18 },
+        overworldPortalPos: { x: 75, z: -97 },
+      },
+    ],
+    completionReward: { xp: 1050, gold: 800, itemId: 'helm_dragon' },
+  },
+
+  side_obsidian_spiders: {
+    id: 'side_obsidian_spiders',
+    title: 'Toiles de Basalte',
+    isMain: false,
+    recommendedLevel: 16,
+    summary:
+      "Sur les Terres Volcaniques à l'Est, des Araignées d'Obsidienne bloquent les sentiers de la caldeira.",
+    steps: [
+      {
+        id: 'obsidian_spiders_kill',
+        title: 'Trancher les Toiles',
+        description: "Vaincre 4 Araignées d'Obsidienne sur les Terres Volcaniques (Est).",
+        objectiveType: 'kill_enemy',
+        targetId: 'obsidian_spider',
+        requiredCount: 4,
+        targetZoneId: 'overworld',
+        targetPos: { x: 112, z: -20 },
+      },
+    ],
+    completionReward: { xp: 1150, gold: 880, itemId: 'armor_dragon' },
+  },
+
+  side_volcanic_vanguard: {
+    id: 'side_volcanic_vanguard',
+    title: 'Avant-Garde de Drak-Miaou',
+    isMain: false,
+    recommendedLevel: 18,
+    summary:
+      'Les Chevaliers de Lave montent la garde autour de la caldeira volcanique. Écrasez l’élite de Drak-Miaou !',
+    steps: [
+      {
+        id: 'lava_knights_kill',
+        title: 'Vaincre les Chevaliers de Lave',
+        description: 'Vaincre 3 Chevaliers de Lave sur les Terres Volcaniques de Drak-Miaou.',
+        objectiveType: 'kill_enemy',
+        targetId: 'lava_knight',
+        requiredCount: 3,
+        targetZoneId: 'overworld',
+        targetPos: { x: 112, z: -20 },
+      },
+    ],
+    completionReward: { xp: 1450, gold: 1100, itemId: 'blade_dragon' },
+  },
 };
 
 export const QUEST_LIST: QuestDefinition[] = [
   QUESTS.main_dragon_blood,
   QUESTS.side_yarn_hunt,
   QUESTS.side_lost_blade,
+  QUESTS.side_corsair_bounty,
+  QUESTS.side_lighthouse_chest,
+  QUESTS.side_swamp_toads,
+  QUESTS.side_sunken_relic,
+  QUESTS.side_dune_vipers,
+  QUESTS.side_oasis_treasure,
+  QUESTS.side_mountain_golems,
+  QUESTS.side_frost_forges,
+  QUESTS.side_obsidian_spiders,
+  QUESTS.side_volcanic_vanguard,
 ];
 
 export function getQuestDefinition(id: QuestId): QuestDefinition {

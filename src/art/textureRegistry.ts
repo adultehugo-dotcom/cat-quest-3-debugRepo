@@ -3,11 +3,13 @@ import type {
   BuildingDef,
   ChestTier,
   DungeonDefinition,
+  DungeonThemeId,
   EnemyTypeId,
   EquipSlot,
   PropKind,
   SpeakerPortraitId,
 } from '../game/types';
+import type { HeroDirection8 } from '../game/heroDirection';
 import {
   ENEMY_ANIM_CLIPS,
   HD_CAPE_FABRIC_FILES,
@@ -50,6 +52,7 @@ import {
   normalizeSpriteGridSpec,
   resolveActiveSpriteGrid,
   resolveEnemyAtlasStateGrid,
+  resolveEnemyFallbackSheetKey,
   resolveEnemySixStateGrid,
   resolveMayorMoustacheGrid,
 } from './hdAssets';
@@ -65,10 +68,12 @@ import {
   type HeroModularImages,
   computeIdealArmorFit,
   createFittedArmorCanvas,
+  drawHeroBackBodyCanvas,
   drawHeroCanvas,
   drawHeroFullPreviewDataUrl,
   drawHeroLanternCanvas,
   drawHeroPortraitDataUrl,
+  drawProceduralWeaponCanvas,
   getHeroBodyTextureKey,
   measureArmorImageMetrics,
 } from './spriteHero';
@@ -80,6 +85,7 @@ import {
   getEquipmentCalibration,
 } from './equipmentRig';
 import { getEquipmentDefinition } from '../data/equipmentData';
+import { VFX_ASSETS, type VfxAssetId } from './vfxManifest';
 import {
   type HdPortraitImages,
   drawBossDragonPhase2HdCanvas,
@@ -246,8 +252,8 @@ export class TextureRegistry {
   private readonly hdHeroSheetGridOverrides = new Map<HeroAnimState, SpriteGridSpec>();
   private readonly hdHeroFrameSequences = new Map<HeroAnimState, readonly THREE.Texture[]>();
 
-  private readonly hdEnemySheets = new Map<HdEnemySheetKey, THREE.Texture>();
-  private readonly hdEnemyPhase2Sheets = new Map<HdEnemySheetKey, THREE.Texture>();
+  private readonly hdEnemySheets = new Map<EnemyTypeId, THREE.Texture>();
+  private readonly hdEnemyPhase2Sheets = new Map<EnemyTypeId, THREE.Texture>();
   private readonly hdEnemyStateSheets = new Map<string, THREE.Texture>();
   private readonly hdEnemyGridOverrides = new Map<string, SpriteGridSpec>();
   private readonly hdEnemyFrameSequences = new Map<string, readonly THREE.Texture[]>();
@@ -277,6 +283,7 @@ export class TextureRegistry {
   private readonly hdCapeFabrics = new Map<string, THREE.Texture>();
   private readonly hdProps = new Map<HdPropKey, THREE.Texture>();
   private readonly hdPropSheets = new Map<string, THREE.Texture>();
+  private readonly vfxTextures = new Map<VfxAssetId, THREE.Texture>();
   private animationManifest: AnimationManifest | null = null;
   private readonly hdSurfaces = new Map<
     HdSurfaceKey,
@@ -352,6 +359,9 @@ export class TextureRegistry {
       tex.anisotropy = this.maxAnisotropy;
     }
     for (const tex of this.hdPropSheets.values()) {
+      tex.anisotropy = this.maxAnisotropy;
+    }
+    for (const tex of this.vfxTextures.values()) {
       tex.anisotropy = this.maxAnisotropy;
     }
     for (const surf of this.hdSurfaces.values()) {
@@ -737,6 +747,25 @@ export class TextureRegistry {
           }),
         );
       }
+    }
+
+    for (const entry of Object.values(VFX_ASSETS)) {
+      const isDataMap = Boolean(entry.dataMap);
+      const repeat = entry.kind === 'normalMap';
+      tasks.push(
+        loadTextureSafe(loader, entry.path, {
+          isDataMap,
+          repeat,
+          anisotropy: this.maxAnisotropy,
+        }).then((tex) => {
+          if (!tex) return false;
+          if (entry.kind === 'flipbook' || entry.frames > 1) {
+            configureSpritesheetTexture(tex, this.maxAnisotropy);
+          }
+          this.vfxTextures.set(entry.id, tex);
+          return true;
+        }),
+      );
     }
 
     const manifest = await loadAnimationManifestSafe();
@@ -1177,12 +1206,13 @@ export class TextureRegistry {
     state: EnemyAnimState,
     phase: 1 | 2 = 1,
   ): ResolvedSpriteClipSource {
+    const sheetKey = resolveEnemyFallbackSheetKey(typeId);
     const effPhase: 1 | 2 = typeId === 'boss_dragon_claw' ? phase : 1;
     const cacheKey = `${typeId}|${state}|p${effPhase}|r${this.revisionCounter}`;
     const cached = this.enemyResolvedClipCache.get(cacheKey);
     if (cached) return cached;
 
-    const clip = ENEMY_ANIM_CLIPS[typeId][state];
+    const clip = ENEMY_ANIM_CLIPS[sheetKey][state];
 
     // 1. Séquence de textures préchargées
     const seq =
@@ -1236,8 +1266,8 @@ export class TextureRegistry {
 
     // 3. Spritesheet partagée baked 10×9 (6 états × 15 frames = 90 frames @ 30 FPS)
     const baseSheet =
-      (effPhase === 2 ? this.hdEnemyPhase2Sheets.get(typeId) : undefined) ??
-      this.hdEnemySheets.get(typeId);
+      (effPhase === 2 ? this.hdEnemyPhase2Sheets.get(sheetKey) : undefined) ??
+      this.hdEnemySheets.get(sheetKey);
     if (baseSheet) {
       const dims = getTextureDimensions(baseSheet);
       const w = dims?.width ?? 0;
@@ -1249,8 +1279,8 @@ export class TextureRegistry {
         !atlasOverride &&
         ((w === 10 * 256 && h === 9 * 256) || (w === 10 * 384 && h === 9 * 384));
       const grid = isBakedSixState10x9
-        ? resolveEnemySixStateGrid(typeId, state, w, h)
-        : resolveEnemyAtlasStateGrid(typeId, state, w, h, atlasOverride);
+        ? resolveEnemySixStateGrid(sheetKey, state, w, h)
+        : resolveEnemyAtlasStateGrid(sheetKey, state, w, h, atlasOverride);
       const hasDedicatedRow =
         isBakedSixState10x9 ||
         !clip.sharedFrom ||
@@ -1258,7 +1288,7 @@ export class TextureRegistry {
         (grid.rows >= 5 && state === 'hurt') ||
         Boolean(atlasOverride);
       const finalSheet =
-        effPhase === 2 && !this.hdEnemyPhase2Sheets.get(typeId)
+        effPhase === 2 && !this.hdEnemyPhase2Sheets.get(sheetKey)
           ? this.getOrBuildEnemyPhase2SheetTexture(typeId, baseSheet, grid)
           : baseSheet;
       const resolved: ResolvedSpriteClipSource = {
@@ -1294,14 +1324,15 @@ export class TextureRegistry {
     frameIndex = 0,
     phase: 1 | 2 = 1,
   ): THREE.Texture {
+    const sheetKey = resolveEnemyFallbackSheetKey(typeId);
     const effectivePhase = typeId === 'boss_dragon_claw' ? phase : 1;
-    const sheetTex = this.hdEnemySheets.get(typeId);
+    const sheetTex = this.hdEnemySheets.get(sheetKey);
     const sheetImg = extractHtmlImage(sheetTex);
     if (sheetImg) {
       const imgW = sheetImg.naturalWidth || sheetImg.width;
       const imgH = sheetImg.naturalHeight || sheetImg.height;
       const grid = resolveActiveSpriteGrid(
-        ENEMY_ANIM_CLIPS[typeId].idle,
+        ENEMY_ANIM_CLIPS[sheetKey].idle,
         imgW,
         imgH,
         imgW === imgH * 4 ? { cols: 4, rows: 1, frameCount: 4 } : undefined,
@@ -1340,7 +1371,8 @@ export class TextureRegistry {
     phase: 1 | 2 = 1,
   ): THREE.Texture {
     const effectivePhase = typeId === 'boss_dragon_claw' ? phase : 1;
-    const hdTex = this.hdCharacters.get(typeId);
+    const sheetKey = resolveEnemyFallbackSheetKey(typeId);
+    const hdTex = this.hdCharacters.get(sheetKey);
     if (hdTex) {
       if (typeId === 'boss_dragon_claw' && effectivePhase === 2) {
         const hdImg = extractHtmlImage(hdTex);
@@ -1559,7 +1591,7 @@ export class TextureRegistry {
   }
 
   public getDungeonEntranceTexture(
-    theme: 'ghost_cave' | 'dragon_lair',
+    theme: DungeonThemeId,
     levelLabel: string,
     sealed: boolean,
   ): THREE.CanvasTexture {
@@ -1574,7 +1606,7 @@ export class TextureRegistry {
   }
 
   public getDungeonExitPortalTexture(
-    theme: 'ghost_cave' | 'dragon_lair',
+    theme: DungeonThemeId,
   ): THREE.CanvasTexture {
     return this.getOrCreate(`exit_portal_${theme}`, () =>
       drawDungeonExitPortalCanvas(theme),
@@ -1606,7 +1638,7 @@ export class TextureRegistry {
   }
 
   public getPillarTexture(
-    theme: 'ghost_cave' | 'dragon_lair',
+    theme: DungeonThemeId,
   ): THREE.Texture {
     const hdImg = this.getHdPropImage('prop_pillar');
     if (hdImg) {
@@ -1684,14 +1716,16 @@ export class TextureRegistry {
   }
 
   public getWallPbrTextures(
-    theme: 'ghost_cave' | 'dragon_lair',
+    theme: DungeonThemeId,
   ): WallPbrTextureSet {
     const cacheKey = `wall_${theme}_${this.hdLoaded ? 'hd' : 'proc'}`;
     const existing = this.wallPbrCache.get(cacheKey);
     if (existing) return existing;
 
     const surfKey: HdSurfaceKey =
-      theme === 'dragon_lair' ? 'dungeon_dragon' : 'dungeon_ghost';
+      theme === 'dragon_lair' || theme === 'sphinx_tomb'
+        ? 'dungeon_dragon'
+        : 'dungeon_ghost';
     const canvases = generateDungeonWallPbrCanvases(
       theme,
       this.getHdSurfaceImages(surfKey),
@@ -1711,7 +1745,7 @@ export class TextureRegistry {
   }
 
   public getWallTexture(
-    theme: 'ghost_cave' | 'dragon_lair',
+    theme: DungeonThemeId,
   ): THREE.CanvasTexture {
     return this.getWallPbrTextures(theme).map;
   }
@@ -1800,8 +1834,8 @@ export class TextureRegistry {
 
   /**
    * Retourne la texture normalisée (marges transparentes recadrées, orientation canonique
-   * unifiée et pivot calibré) pour n'importe quel des 27 équipements du héros.
-   * Utilise strictement les PNG existants (zéro génération d'image).
+   * unifiée et pivot calibré) pour n'importe quel équipement du héros.
+   * Utilise les PNG existants ou un canvas procédural zéro-404 pour les armes sans PNG.
    */
   public getNormalizedEquipmentOverlay(itemId: string): {
     texture: THREE.Texture;
@@ -1822,7 +1856,34 @@ export class TextureRegistry {
     if (!calibration) return null;
 
     const rawTex = this.hdEquipment.get(itemId as HdEquipmentKey);
-    if (!rawTex) return null;
+    if (!rawTex) {
+      const def = getEquipmentDefinition(itemId);
+      if (def?.slot !== 'weapon') return null;
+
+      if (typeof document !== 'undefined') {
+        const procCanvas = drawProceduralWeaponCanvas(def);
+        const normalized = createNormalizedEquipmentCanvas(procCanvas, calibration);
+        const texture = this.createCanvasTexture(normalized.canvas, { repeat: false });
+        const fit = computeNormalizedEquipmentFit(calibration, normalized.bounds);
+        this.normalizedEquipmentCache.set(itemId, {
+          texture,
+          ownsTexture: true,
+          calibration,
+          fit,
+        });
+        return { texture, calibration, fit };
+      }
+
+      const texture = this.getOrCreateHeadlessDataTexture(`proc_weapon_${itemId}`);
+      const fit = computeNormalizedEquipmentFit(calibration);
+      this.normalizedEquipmentCache.set(itemId, {
+        texture,
+        ownsTexture: false,
+        calibration,
+        fit,
+      });
+      return { texture, calibration, fit };
+    }
 
     // Pour les armures, réutilise exactement le pipeline d'ajustement de torse idéal
     if (calibration.slot === 'armor') {
@@ -1902,8 +1963,23 @@ export class TextureRegistry {
     return drawHeroPortraitDataUrl(equipped, this.getHeroModularImages());
   }
 
-  public getHeroFullPreviewUrl(equipped: Record<EquipSlot, string>): string {
-    return drawHeroFullPreviewDataUrl(equipped, this.getHeroModularImages());
+  public getHeroFullPreviewUrl(
+    equipped: Record<EquipSlot, string>,
+    dir8: HeroDirection8 = 'S',
+  ): string {
+    return drawHeroFullPreviewDataUrl(equipped, this.getHeroModularImages(), dir8);
+  }
+
+  /**
+   * Retourne la texture 2D de dos du héros (vues N / NE / NW) mise en cache par état et frame (8 pas).
+   */
+  public getHeroBackBodyTexture(
+    animState: HeroAnimState = 'idle',
+    frameIndex = 0,
+  ): THREE.CanvasTexture {
+    const step = ((Math.floor(frameIndex) % 8) + 8) % 8;
+    const key = `hero_back_body_${animState}_f${step}`;
+    return this.getOrCreate(key, () => drawHeroBackBodyCanvas(animState, step));
   }
 
   public getSpeakerPortraitUrl(
@@ -1924,6 +2000,41 @@ export class TextureRegistry {
 
   public getMiniMapUrl(): string {
     return getOverworldMiniMapDataUrl(this.getHdTerrainBundle());
+  }
+
+  public hasLoadedVfxTexture(id: VfxAssetId): boolean {
+    return this.vfxTextures.has(id);
+  }
+
+  public getVfxTexture(id: VfxAssetId): THREE.Texture {
+    const loaded = this.vfxTextures.get(id);
+    if (loaded) return loaded;
+
+    const entry = VFX_ASSETS[id];
+    const repeat = entry?.kind === 'normalMap';
+    const key = `vfx_fallback_${id}`;
+    const existing = this.headlessCache.get(key);
+    if (existing) return existing;
+
+    if (entry?.dataMap) {
+      const data = new Uint8Array([128, 128, 255, 255]);
+      const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+      tex.name = key;
+      configureDioramaTexture(tex, {
+        isDataMap: true,
+        repeat: true,
+        anisotropy: this.maxAnisotropy,
+      });
+      this.headlessCache.set(key, tex);
+      return tex;
+    }
+
+    if (typeof document !== 'undefined') {
+      return id === 'melee_slash_trail' || id === 'projectile_trail'
+        ? this.getParticleTexture()
+        : this.getOrCreateHeadlessDataTexture(key, repeat);
+    }
+    return this.getOrCreateHeadlessDataTexture(key, repeat);
   }
 
   public getArchipelagoMapCanvas(): HTMLCanvasElement {
@@ -1947,6 +2058,7 @@ export class TextureRegistry {
       this.hdEquipment.size +
       this.hdCapeFabrics.size +
       this.hdProps.size +
+      this.vfxTextures.size +
       surfaceCount +
       this.overworldPbrCache.size * 3 +
       this.dungeonPbrCache.size * 4 +
@@ -2032,6 +2144,10 @@ export class TextureRegistry {
       tex.dispose();
     }
     this.hdPropSheets.clear();
+    for (const tex of this.vfxTextures.values()) {
+      tex.dispose();
+    }
+    this.vfxTextures.clear();
     for (const surf of this.hdSurfaces.values()) {
       for (const tex of Object.values(surf)) {
         tex?.dispose();

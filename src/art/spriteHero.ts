@@ -1,4 +1,12 @@
-import type { EquipSlot, EquipmentVisualStyle } from '../game/types';
+import type {
+  EquipSlot,
+  EquipmentDefinition,
+  EquipmentVisualStyle,
+} from '../game/types';
+import {
+  HERO_DIRECTION_DESCRIPTORS,
+  type HeroDirection8,
+} from '../game/heroDirection';
 import { getEquipmentDefinition } from '../data/equipmentData';
 import {
   HERO_ANIM_CLIPS,
@@ -11,18 +19,19 @@ import {
 } from './hdAssets';
 import {
   type EquipmentCalibrationEntry,
+  computeHeroEquipmentMaskState,
   computeNormalizedEquipmentFit,
   createNormalizedEquipmentCanvas,
   getBoneRestWorldPosition,
   getEquipmentCalibration,
 } from './equipmentRig';
-import { createCanvas } from './palette';
+import { INK_COLOR, createCanvas } from './palette';
 
 // ============================================================================
 // Héros Chat-valier Modulaire 2.5D — Assemblage par couches d'assets externes
 // - Zéro halo global, zéro teinte globale (`source-atop`) sur le corps/fourrure.
-// - 8 emplacements strictement indépendants : `weapon`, `shield`, `helmet`,
-//   `armor`, `boots`, `gloves`, `cape`, `trinket` (aucune arme secondaire).
+// - 5 emplacements strictement indépendants : `weapon`, `shield`, `helmet`,
+//   `armor`, `cape` (aucune arme secondaire, ni bottes/gants/babiole).
 // - En 3D, la cape est simulée séparément par `CapeClothMesh` : modifier `cape`
 //   ne régénère ni ne modifie jamais la texture du corps/armure/casque.
 // - Supporte aussi bien les poses unitaires 512×512 actuelles que des planches
@@ -38,15 +47,12 @@ export type HeroAnimFrame =
   | 'hurt'
   | 'death';
 
-/** Les 7 emplacements dessinés sur le quad du corps 3D (hors `cape`, gérée par `CapeClothMesh`). */
+/** Les 4 emplacements dessinés sur le quad du corps 3D (hors `cape`, gérée par `CapeClothMesh`). */
 export const HERO_BODY_EQUIP_SLOTS: readonly Exclude<EquipSlot, 'cape'>[] = [
   'weapon',
   'shield',
   'helmet',
   'armor',
-  'boots',
-  'gloves',
-  'trinket',
 ];
 
 export interface HeroModularImages {
@@ -71,12 +77,10 @@ interface PoseAnchors {
   leftFootY: number;
   rightFootX: number;
   rightFootY: number;
-  bootSize: number;
   leftHandX: number;
   leftHandY: number;
   rightHandX: number;
   rightHandY: number;
-  gloveSize: number;
   weaponX: number;
   weaponY: number;
   weaponRot: number;
@@ -84,8 +88,6 @@ interface PoseAnchors {
   offhandX: number;
   offhandY: number;
   offhandScale: number;
-  trinketX: number;
-  trinketY: number;
   capeX: number;
   capeY: number;
   capeW: number;
@@ -106,12 +108,10 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     leftFootY: 446,
     rightFootX: 282,
     rightFootY: 446,
-    bootSize: 56,
     leftHandX: 194,
     leftHandY: 360,
     rightHandX: 316,
     rightHandY: 358,
-    gloveSize: 48,
     weaponX: 354,
     weaponY: 318,
     weaponRot: 0.28,
@@ -119,8 +119,6 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     offhandX: 184,
     offhandY: 362,
     offhandScale: 1.0,
-    trinketX: 256,
-    trinketY: 332,
     capeX: 244,
     capeY: 326,
     capeW: 196,
@@ -138,12 +136,10 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     leftFootY: 444,
     rightFootX: 294,
     rightFootY: 448,
-    bootSize: 56,
     leftHandX: 192,
     leftHandY: 354,
     rightHandX: 320,
     rightHandY: 354,
-    gloveSize: 48,
     weaponX: 360,
     weaponY: 314,
     weaponRot: 0.36,
@@ -151,8 +147,6 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     offhandX: 182,
     offhandY: 356,
     offhandScale: 1.0,
-    trinketX: 256,
-    trinketY: 328,
     capeX: 240,
     capeY: 322,
     capeW: 196,
@@ -170,12 +164,10 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     leftFootY: 448,
     rightFootX: 274,
     rightFootY: 442,
-    bootSize: 56,
     leftHandX: 198,
     leftHandY: 358,
     rightHandX: 312,
     rightHandY: 356,
-    gloveSize: 48,
     weaponX: 352,
     weaponY: 318,
     weaponRot: 0.22,
@@ -183,8 +175,6 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     offhandX: 188,
     offhandY: 360,
     offhandScale: 1.0,
-    trinketX: 256,
-    trinketY: 330,
     capeX: 242,
     capeY: 324,
     capeW: 196,
@@ -202,12 +192,10 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     leftFootY: 446,
     rightFootX: 306,
     rightFootY: 446,
-    bootSize: 56,
     leftHandX: 198,
     leftHandY: 354,
     rightHandX: 336,
     rightHandY: 342,
-    gloveSize: 48,
     weaponX: 392,
     weaponY: 288,
     weaponRot: 0.96,
@@ -215,8 +203,6 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     offhandX: 186,
     offhandY: 356,
     offhandScale: 1.0,
-    trinketX: 264,
-    trinketY: 330,
     capeX: 242,
     capeY: 324,
     capeW: 196,
@@ -234,12 +220,10 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     leftFootY: 446,
     rightFootX: 302,
     rightFootY: 442,
-    bootSize: 52,
     leftHandX: 204,
     leftHandY: 378,
     rightHandX: 312,
     rightHandY: 376,
-    gloveSize: 44,
     weaponX: 352,
     weaponY: 346,
     weaponRot: 0.55,
@@ -247,8 +231,6 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     offhandX: 192,
     offhandY: 382,
     offhandScale: 0.92,
-    trinketX: 256,
-    trinketY: 356,
     capeX: 238,
     capeY: 350,
     capeW: 180,
@@ -266,12 +248,10 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     leftFootY: 446,
     rightFootX: 282,
     rightFootY: 446,
-    bootSize: 56,
     leftHandX: 190,
     leftHandY: 358,
     rightHandX: 312,
     rightHandY: 360,
-    gloveSize: 48,
     weaponX: 346,
     weaponY: 324,
     weaponRot: 0.16,
@@ -279,8 +259,6 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     offhandX: 182,
     offhandY: 360,
     offhandScale: 1.0,
-    trinketX: 252,
-    trinketY: 334,
     capeX: 240,
     capeY: 328,
     capeW: 196,
@@ -298,12 +276,10 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     leftFootY: 446,
     rightFootX: 302,
     rightFootY: 446,
-    bootSize: 52,
     leftHandX: 204,
     leftHandY: 378,
     rightHandX: 312,
     rightHandY: 376,
-    gloveSize: 44,
     weaponX: 352,
     weaponY: 346,
     weaponRot: 0.55,
@@ -311,8 +287,6 @@ const POSE_ANCHORS: Record<HeroAnimFrame, PoseAnchors> = {
     offhandX: 192,
     offhandY: 382,
     offhandScale: 0.92,
-    trinketX: 256,
-    trinketY: 356,
     capeX: 238,
     capeY: 350,
     capeW: 180,
@@ -346,10 +320,7 @@ export function getHeroEquipmentKey(equipped: Record<EquipSlot, string>): string
     equipped.shield || '',
     equipped.helmet || '',
     equipped.armor || '',
-    equipped.boots || '',
-    equipped.gloves || '',
     equipped.cape || '',
-    equipped.trinket || '',
   ].join('|');
 }
 
@@ -364,9 +335,6 @@ export function getHeroBodyTextureKey(
     equipped.shield || '',
     equipped.helmet || '',
     equipped.armor || '',
-    equipped.boots || '',
-    equipped.gloves || '',
-    equipped.trinket || '',
   ].join('|');
   if (subFrameIndex > 0) {
     return `hero_body|${bodyKey}|${frame}|f${subFrameIndex}`;
@@ -854,9 +822,317 @@ export function createFittedArmorCanvas(
   return result;
 }
 
+const proceduralWeaponCanvasCache = new Map<string, HTMLCanvasElement>();
+
+/**
+ * Génère un sprite Canvas2D procédural haute netteté (256×256) pour toute arme
+ * sans PNG dédié (zéro génération IA, zéro 404, zéro arc de coupe peint).
+ * Orientation canonique : poignée/prise vers (u ≈ 0.26, v ≈ 0.74), pointe vers haut-droite.
+ */
+export function drawProceduralWeaponCanvas(def: EquipmentDefinition): HTMLCanvasElement {
+  const cached = proceduralWeaponCanvasCache.get(def.id);
+  if (cached) return cached;
+
+  const size = 256;
+  const { canvas, ctx } = createCanvas(size, size);
+  const { primaryColor, secondaryColor, accentColor, shape } = def.visualStyle;
+  const family = def.weaponFamily ?? 'sword';
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const drawOutlineStroke = (width: number) => {
+    ctx.strokeStyle = INK_COLOR;
+    ctx.lineWidth = width;
+  };
+
+  if (family === 'axe_hammer') {
+    // Manche diagonal du bas-gauche vers haut-droite
+    ctx.beginPath();
+    ctx.moveTo(56, 200);
+    ctx.lineTo(188, 68);
+    ctx.strokeStyle = INK_COLOR;
+    ctx.lineWidth = 22;
+    ctx.stroke();
+    ctx.strokeStyle = secondaryColor;
+    ctx.lineWidth = 13;
+    ctx.stroke();
+
+    if (shape === 'frost_hammer') {
+      // Tête de marteau runique octogonale
+      ctx.save();
+      ctx.translate(182, 74);
+      ctx.rotate(-Math.PI / 4);
+      ctx.beginPath();
+      ctx.roundRect(-44, -28, 88, 56, 10);
+      ctx.fillStyle = primaryColor;
+      ctx.fill();
+      drawOutlineStroke(6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.roundRect(-24, -18, 48, 36, 6);
+      ctx.fillStyle = accentColor;
+      ctx.fill();
+      ctx.restore();
+    } else {
+      // Fer de hache en croissant
+      ctx.save();
+      ctx.translate(178, 78);
+      ctx.rotate(-Math.PI / 4);
+      ctx.beginPath();
+      ctx.moveTo(-12, -16);
+      ctx.quadraticCurveTo(46, -42, 54, 0);
+      ctx.quadraticCurveTo(46, 42, -12, 16);
+      ctx.closePath();
+      ctx.fillStyle = primaryColor;
+      ctx.fill();
+      drawOutlineStroke(6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(28, -22);
+      ctx.quadraticCurveTo(48, 0, 28, 22);
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (family === 'dagger_claws') {
+    if (shape === 'lynx_claws') {
+      // Garde de cuir + 3 griffes acérées parallèles
+      ctx.save();
+      ctx.translate(76, 180);
+      ctx.rotate(-Math.PI / 4);
+      ctx.beginPath();
+      ctx.roundRect(-22, -24, 44, 48, 12);
+      ctx.fillStyle = secondaryColor;
+      ctx.fill();
+      drawOutlineStroke(6);
+      ctx.stroke();
+      for (const oy of [-16, 0, 16]) {
+        ctx.beginPath();
+        ctx.moveTo(16, oy - 5);
+        ctx.lineTo(130, oy - 2);
+        ctx.lineTo(16, oy + 6);
+        ctx.closePath();
+        ctx.fillStyle = primaryColor;
+        ctx.fill();
+        drawOutlineStroke(5);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      // Dague croc-de-vipère effilée
+      ctx.save();
+      ctx.translate(70, 186);
+      ctx.rotate(-Math.PI / 4);
+      ctx.beginPath();
+      ctx.moveTo(-24, -6);
+      ctx.lineTo(12, -6);
+      ctx.lineTo(12, 6);
+      ctx.lineTo(-24, 6);
+      ctx.closePath();
+      ctx.fillStyle = secondaryColor;
+      ctx.fill();
+      drawOutlineStroke(6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(10, -24);
+      ctx.lineTo(22, -24);
+      ctx.lineTo(22, 24);
+      ctx.lineTo(10, 24);
+      ctx.closePath();
+      ctx.fillStyle = accentColor;
+      ctx.fill();
+      drawOutlineStroke(5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(22, -11);
+      ctx.quadraticCurveTo(102, -16, 152, 0);
+      ctx.quadraticCurveTo(102, 16, 22, 11);
+      ctx.closePath();
+      ctx.fillStyle = primaryColor;
+      ctx.fill();
+      drawOutlineStroke(6);
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (family === 'spear') {
+    // Longue hampe + pointe d'arme d'hast
+    ctx.beginPath();
+    ctx.moveTo(42, 214);
+    ctx.lineTo(188, 68);
+    ctx.strokeStyle = INK_COLOR;
+    ctx.lineWidth = 17;
+    ctx.stroke();
+    ctx.strokeStyle = secondaryColor;
+    ctx.lineWidth = 10;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(182, 74);
+    ctx.rotate(-Math.PI / 4);
+    if (shape === 'royal_halberd') {
+      ctx.beginPath();
+      ctx.moveTo(-10, -10);
+      ctx.lineTo(54, 0);
+      ctx.lineTo(-10, 10);
+      ctx.closePath();
+      ctx.fillStyle = primaryColor;
+      ctx.fill();
+      drawOutlineStroke(6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-16, 8);
+      ctx.quadraticCurveTo(22, 44, 34, 18);
+      ctx.lineTo(4, 6);
+      ctx.closePath();
+      ctx.fillStyle = accentColor;
+      ctx.fill();
+      drawOutlineStroke(5);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-8, -14);
+      ctx.lineTo(58, 0);
+      ctx.lineTo(-8, 14);
+      ctx.closePath();
+      ctx.fillStyle = primaryColor;
+      ctx.fill();
+      drawOutlineStroke(6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-8, 0, 10, 0, Math.PI * 2);
+      ctx.fillStyle = accentColor;
+      ctx.fill();
+      drawOutlineStroke(4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (family === 'staff') {
+    ctx.beginPath();
+    ctx.moveTo(48, 208);
+    ctx.lineTo(176, 80);
+    ctx.strokeStyle = INK_COLOR;
+    ctx.lineWidth = 18;
+    ctx.stroke();
+    ctx.strokeStyle = primaryColor;
+    ctx.lineWidth = 11;
+    ctx.stroke();
+
+    // Orbe / cristal au sommet
+    ctx.beginPath();
+    ctx.arc(192, 64, 28, 0, Math.PI * 2);
+    ctx.fillStyle = accentColor;
+    ctx.fill();
+    drawOutlineStroke(6);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(185, 57, 10, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  } else if (family === 'bow_crossbow') {
+    if (shape === 'storm_crossbow') {
+      ctx.save();
+      ctx.translate(128, 128);
+      ctx.rotate(-Math.PI / 4);
+      // Crosse
+      ctx.beginPath();
+      ctx.roundRect(-64, -9, 136, 18, 6);
+      ctx.fillStyle = secondaryColor;
+      ctx.fill();
+      drawOutlineStroke(6);
+      ctx.stroke();
+      // Arc frontal
+      ctx.beginPath();
+      ctx.moveTo(32, -64);
+      ctx.quadraticCurveTo(68, 0, 32, 64);
+      ctx.strokeStyle = INK_COLOR;
+      ctx.lineWidth = 18;
+      ctx.stroke();
+      ctx.strokeStyle = primaryColor;
+      ctx.lineWidth = 11;
+      ctx.stroke();
+      // Corde + carreau lumineux
+      ctx.beginPath();
+      ctx.moveTo(32, -62);
+      ctx.lineTo(-14, 0);
+      ctx.lineTo(32, 62);
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-12, 0);
+      ctx.lineTo(86, 0);
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.translate(128, 128);
+      ctx.rotate(-Math.PI / 4);
+      ctx.beginPath();
+      ctx.moveTo(-12, -82);
+      ctx.quadraticCurveTo(56, 0, -12, 82);
+      ctx.strokeStyle = INK_COLOR;
+      ctx.lineWidth = 18;
+      ctx.stroke();
+      ctx.strokeStyle = primaryColor;
+      ctx.lineWidth = 11;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-12, -78);
+      ctx.lineTo(-12, 78);
+      ctx.strokeStyle = '#f5ecd4';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-14, 0);
+      ctx.lineTo(74, 0);
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else {
+    // Épée générique
+    ctx.save();
+    ctx.translate(66, 190);
+    ctx.rotate(-Math.PI / 4);
+    ctx.beginPath();
+    ctx.roundRect(-24, -7, 36, 14, 4);
+    ctx.fillStyle = secondaryColor;
+    ctx.fill();
+    drawOutlineStroke(5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.roundRect(10, -28, 12, 56, 4);
+    ctx.fillStyle = accentColor;
+    ctx.fill();
+    drawOutlineStroke(5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(22, -13);
+    ctx.lineTo(156, -8);
+    ctx.lineTo(176, 0);
+    ctx.lineTo(156, 8);
+    ctx.lineTo(22, 13);
+    ctx.closePath();
+    ctx.fillStyle = primaryColor;
+    ctx.fill();
+    drawOutlineStroke(6);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  proceduralWeaponCanvasCache.set(def.id, canvas);
+  return canvas;
+}
+
 function drawNormalizedEquipPiece2D(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   calibration: EquipmentCalibrationEntry,
   anchorX: number,
   anchorY: number,
@@ -890,9 +1166,194 @@ function drawNormalizedEquipPiece2D(
 }
 
 /**
- * Assemble le héros 2.5D en couches strictement indépendantes (512×512) en utilisant
- * le même squelette anatomique (`HERO_SKELETON_SPEC`) et le même registre de calibration
- * (`EQUIPMENT_CALIBRATION_REGISTRY`) que le rendu 3D, pour une cohérence 1:1.
+ * Peint le corps de dos du héros Chat-valier (vues `N`, `NE`, `NW`) :
+ * fourrure tigrée rousse assortie aux poses de face, arrière des oreilles pointues,
+ * rayures dorsales, pattes en foulée et queue rayée expressive (zéro œil ni museau visible).
+ */
+export function drawHeroBackBodyCanvas(
+  animState: HeroAnimState = 'idle',
+  subFrameIndex = 0,
+): HTMLCanvasElement {
+  const size = 512;
+  const { canvas, ctx } = createCanvas(size, size);
+  const cx = 256;
+  const phase = (subFrameIndex % 8) * (Math.PI * 0.25);
+  const walkSwing = animState === 'walk' ? Math.sin(phase) : 0;
+  const rollSquash = animState === 'roll' ? 0.84 : 1.0;
+  const atkLean = animState === 'attack' ? -10 : 0;
+
+  ctx.save();
+  ctx.translate(cx, 446);
+  ctx.scale(1, rollSquash);
+  ctx.translate(-cx, -446);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const drawFurEllipse = (
+    x: number,
+    y: number,
+    rx: number,
+    ry: number,
+    fill: string,
+    rot = 0,
+    strokeW = 5.5,
+  ) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = INK_COLOR;
+    ctx.lineWidth = strokeW;
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // 1. Pattes arrière (gauche & droite alternées pendant la marche)
+  const leftFootY = 418 - Math.max(0, walkSwing) * 14;
+  const rightFootY = 418 - Math.max(0, -walkSwing) * 14;
+  drawFurEllipse(cx - 32, leftFootY, 21, 24, '#cf7429', -0.08, 5.5);
+  drawFurEllipse(cx + 32, rightFootY, 21, 24, '#cf7429', 0.08, 5.5);
+  // Coussinets/bottines claires à l'arrière des pattes
+  drawFurEllipse(cx - 32, leftFootY + 11, 15, 10, '#f3d2a4', 0, 3.5);
+  drawFurEllipse(cx + 32, rightFootY + 11, 15, 10, '#f3d2a4', 0, 3.5);
+
+  // 2. Bras de dos (légèrement avancés)
+  const armSwing = walkSwing * 10;
+  drawFurEllipse(cx - 64, 316 + armSwing, 17, 29, '#de8232', 0.24, 5);
+  drawFurEllipse(cx + 64, 316 - armSwing + atkLean * 0.4, 17, 29, '#de8232', -0.24, 5);
+
+  // 3. Torse & dos tigré (silhouette poire compacte identique au sprite face)
+  const torsoGrad = ctx.createLinearGradient(cx, 252, cx, 408);
+  torsoGrad.addColorStop(0, '#f09a42');
+  torsoGrad.addColorStop(0.6, '#d97a2b');
+  torsoGrad.addColorStop(1, '#b85f1c');
+  ctx.beginPath();
+  ctx.moveTo(cx - 56, 286);
+  ctx.quadraticCurveTo(cx - 66, 368, cx - 44, 402);
+  ctx.quadraticCurveTo(cx, 418, cx + 44, 402);
+  ctx.quadraticCurveTo(cx + 66, 368, cx + 56, 286);
+  ctx.quadraticCurveTo(cx, 260, cx - 56, 286);
+  ctx.closePath();
+  ctx.fillStyle = torsoGrad;
+  ctx.fill();
+  ctx.strokeStyle = INK_COLOR;
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  // Rayures dorsales tabby rousses
+  ctx.strokeStyle = '#994716';
+  ctx.lineWidth = 7;
+  for (const ry of [302, 326, 350]) {
+    ctx.beginPath();
+    ctx.moveTo(cx - 30, ry);
+    ctx.quadraticCurveTo(cx, ry - 9, cx + 30, ry);
+    ctx.stroke();
+  }
+
+  // 4. Arrière de la tête ronde + dos des deux grandes oreilles félines
+  const headY = 186 + Math.abs(walkSwing) * 4 + atkLean * 0.25;
+  const drawBackEar = (dir: -1 | 1) => {
+    ctx.beginPath();
+    ctx.moveTo(cx + dir * 24, headY - 46);
+    ctx.quadraticCurveTo(cx + dir * 68, headY - 108, cx + dir * 74, headY - 92);
+    ctx.quadraticCurveTo(cx + dir * 84, headY - 40, cx + dir * 64, headY - 12);
+    ctx.closePath();
+    const earGrad = ctx.createLinearGradient(cx + dir * 24, headY - 104, cx + dir * 72, headY - 14);
+    earGrad.addColorStop(0, '#a84f18');
+    earGrad.addColorStop(0.55, '#d6782a');
+    earGrad.addColorStop(1, '#e88e3a');
+    ctx.fillStyle = earGrad;
+    ctx.fill();
+    ctx.strokeStyle = INK_COLOR;
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    // Touffe claire d'arête d'oreille vue de dos
+    ctx.strokeStyle = '#f6c37a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(cx + dir * 48, headY - 78);
+    ctx.quadraticCurveTo(cx + dir * 64, headY - 56, cx + dir * 58, headY - 30);
+    ctx.stroke();
+  };
+  drawBackEar(-1);
+  drawBackEar(1);
+
+  const headGrad = ctx.createRadialGradient(cx, headY - 22, 16, cx, headY, 84);
+  headGrad.addColorStop(0, '#f5a54d');
+  headGrad.addColorStop(0.65, '#de8230');
+  headGrad.addColorStop(1, '#ba5f1a');
+  ctx.beginPath();
+  ctx.ellipse(cx, headY, 76, 68, 0, 0, Math.PI * 2);
+  ctx.fillStyle = headGrad;
+  ctx.fill();
+  ctx.strokeStyle = INK_COLOR;
+  ctx.lineWidth = 6.2;
+  ctx.stroke();
+
+  // Motif tigré à l'arrière du crâne (nuque & sommet)
+  ctx.strokeStyle = '#994716';
+  ctx.lineWidth = 6.5;
+  ctx.beginPath();
+  ctx.moveTo(cx - 24, headY - 52);
+  ctx.quadraticCurveTo(cx, headY - 38, cx + 24, headY - 52);
+  ctx.moveTo(cx - 18, headY - 30);
+  ctx.quadraticCurveTo(cx, headY - 18, cx + 18, headY - 30);
+  ctx.moveTo(cx, headY - 58);
+  ctx.lineTo(cx, headY - 12);
+  ctx.stroke();
+
+  // Touffe de nuque douce
+  ctx.strokeStyle = '#f8cb88';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(cx - 32, headY + 42);
+  ctx.quadraticCurveTo(cx, headY + 54, cx + 32, headY + 42);
+  ctx.stroke();
+
+  // 5. Queue tigrée expressive animée (au premier plan du dos)
+  const tailSway = Math.sin(phase + 0.6) * 18;
+  ctx.beginPath();
+  ctx.moveTo(cx, 386);
+  ctx.bezierCurveTo(
+    cx + 42 + tailSway * 0.4,
+    396,
+    cx + 76 + tailSway,
+    350,
+    cx + 58 + tailSway * 1.15,
+    304,
+  );
+  ctx.strokeStyle = INK_COLOR;
+  ctx.lineWidth = 26;
+  ctx.stroke();
+
+  ctx.strokeStyle = '#e58833';
+  ctx.lineWidth = 15;
+  ctx.stroke();
+
+  // Anneaux rayés sur la queue + bout crème
+  ctx.strokeStyle = '#9c4816';
+  ctx.lineWidth = 5;
+  for (let t = 0.25; t <= 0.75; t += 0.24) {
+    const qx = cx + (58 + tailSway) * t + 10 * Math.sin(t * Math.PI);
+    const qy = 386 - 80 * t;
+    ctx.beginPath();
+    ctx.arc(qx, qy, 6, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  drawFurEllipse(cx + 58 + tailSway * 1.15, 304, 10, 10, '#fae0b2', 0, 3.5);
+
+  ctx.restore();
+  return canvas;
+}
+
+/**
+ * Assemble le héros 2.5D en couches strictement indépendantes (512×512) sur les 8 directions
+ * (`S, SE, E, NE, N, NW, W, SW`) en utilisant le même squelette anatomique (`HERO_SKELETON_SPEC`)
+ * et le même registre de calibration (`EQUIPMENT_CALIBRATION_REGISTRY`) que le rendu 3D.
  */
 export function drawHeroCanvas(
   equipped: Record<EquipSlot, string>,
@@ -901,6 +1362,7 @@ export function drawHeroCanvas(
   includeCapeLayer = false,
   subFrameIndex = 0,
   animStateOverride?: HeroAnimState,
+  dir8: HeroDirection8 = 'S',
 ): HTMLCanvasElement {
   const size = 512;
   const { canvas, ctx } = createCanvas(size, size);
@@ -910,6 +1372,15 @@ export function drawHeroCanvas(
   const animState = animStateOverride ?? mapHeroFrameToAnimState(frame);
   const a = POSE_ANCHORS[frame] ?? POSE_ANCHORS.idle;
   const idleA = POSE_ANCHORS.idle;
+  const desc = HERO_DIRECTION_DESCRIPTORS[dir8];
+  const isBackView = desc.isBackView;
+  const profileScaleX =
+    dir8 === 'E' || dir8 === 'W'
+      ? 0.87
+      : dir8 === 'SE' || dir8 === 'SW' || dir8 === 'NE' || dir8 === 'NW'
+        ? 0.94
+        : 1.0;
+
   const boneToCanvas = (
     boneId: Parameters<typeof getBoneRestWorldPosition>[0],
     extraNormX = 0,
@@ -924,231 +1395,268 @@ export function drawHeroCanvas(
     };
   };
 
-  // 1. Cape derrière le personnage (uniquement en aperçu 2D ; en 3D c'est CapeClothMesh)
-  if (includeCapeLayer && equipped.cape) {
-    if (!tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.cape, animState, subFrameIndex, size)) {
-      const capeImg = getEquipImage(images, equipped.cape);
-      if (capeImg) {
-        const collarPos = boneToCanvas(
-          'collar',
-          0,
-          -0.075,
-          a.capeX - idleA.capeX,
-          a.capeY - idleA.capeY,
-        );
-        drawPieceWithOptionalLocalGlow(
-          ctx,
-          capeImg,
-          collarPos.x,
-          collarPos.y,
-          a.capeW,
-          a.capeH,
-          equipped.cape,
-        );
+  // Transformation de silhouette 8 directions (miroir horizontal + compression profil E/W)
+  ctx.save();
+  ctx.translate(size * 0.5, 0);
+  ctx.scale(desc.facingX * profileScaleX, 1);
+  ctx.translate(-size * 0.5, 0);
+
+  const drawCape = (): void => {
+    if (!includeCapeLayer || !equipped.cape) return;
+    if (
+      !isBackView &&
+      tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.cape, animState, subFrameIndex, size)
+    ) {
+      return;
+    }
+    const capeImg = getEquipImage(images, equipped.cape);
+    if (capeImg) {
+      const collarPos = boneToCanvas(
+        'collar',
+        0,
+        isBackView ? -0.045 : -0.075,
+        a.capeX - idleA.capeX,
+        a.capeY - idleA.capeY,
+      );
+      drawPieceWithOptionalLocalGlow(
+        ctx,
+        capeImg,
+        collarPos.x,
+        collarPos.y,
+        isBackView ? a.capeW * 1.06 : a.capeW,
+        isBackView ? a.capeH * 1.04 : a.capeH,
+        equipped.cape,
+      );
+    }
+  };
+
+  const drawBody = (): void => {
+    if (isBackView) {
+      const backCanvas = drawHeroBackBodyCanvas(animState, subFrameIndex);
+      ctx.drawImage(backCanvas, 0, 0, size, size);
+      return;
+    }
+
+    const stateSheet = images?.stateSheets?.[animState];
+    const fallbackFrame: HeroAnimFrame =
+      frame === 'hurt' ? 'idle' : frame === 'death' ? 'roll' : frame;
+    const baseImg =
+      stateSheet ??
+      images?.basePoses[frame] ??
+      images?.basePoses[fallbackFrame] ??
+      images?.basePoses.idle;
+
+    if (baseImg) {
+      const bw = baseImg.naturalWidth || baseImg.width || size;
+      const bh = baseImg.naturalHeight || baseImg.height || size;
+      const baseGrid = resolveActiveSpriteGrid(HERO_ANIM_CLIPS[animState], bw, bh);
+      if (baseGrid.cols > 1 || baseGrid.rows > 1) {
+        drawSheetCell(ctx, baseImg, baseGrid, subFrameIndex, size);
+      } else {
+        ctx.drawImage(baseImg, 0, 0, size, size);
       }
-    }
-  }
 
-  // 2. Corps de base du héros félin (fourrure tigrée rousse intacte, jamais teintée)
-  const stateSheet = images?.stateSheets?.[animState];
-  const fallbackFrame: HeroAnimFrame =
-    frame === 'hurt' ? 'idle' : frame === 'death' ? 'roll' : frame;
-  const baseImg =
-    stateSheet ??
-    images?.basePoses[frame] ??
-    images?.basePoses[fallbackFrame] ??
-    images?.basePoses.idle;
-
-  if (baseImg) {
-    const bw = baseImg.naturalWidth || baseImg.width || size;
-    const bh = baseImg.naturalHeight || baseImg.height || size;
-    const baseGrid = resolveActiveSpriteGrid(HERO_ANIM_CLIPS[animState], bw, bh);
-    if (baseGrid.cols > 1 || baseGrid.rows > 1) {
-      drawSheetCell(ctx, baseImg, baseGrid, subFrameIndex, size);
-    } else {
-      ctx.drawImage(baseImg, 0, 0, size, size);
-    }
-  }
-
-  // 3. Bottes (pieds gauche & droit calibrés anatomiquement, orteils vers l'extérieur)
-  if (equipped.boots) {
-    if (!tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.boots, animState, subFrameIndex, size)) {
-      const bootsImg = getEquipImage(images, equipped.boots);
-      const cal = getEquipmentCalibration(equipped.boots);
-      if (bootsImg && cal) {
-        const lf = boneToCanvas(
-          'leftFoot',
-          cal.offsetX,
-          cal.offsetY,
-          a.leftFootX - idleA.leftFootX,
-          a.leftFootY - idleA.leftFootY,
-        );
-        const rf = boneToCanvas(
-          'rightFoot',
-          cal.offsetX,
-          cal.offsetY,
-          a.rightFootX - idleA.rightFootX,
-          a.rightFootY - idleA.rightFootY,
-        );
-        drawNormalizedEquipPiece2D(ctx, bootsImg, cal, lf.x, lf.y, size, {
-          mirrorSign: cal.leftMirrorSign ?? 1,
-        });
-        drawNormalizedEquipPiece2D(ctx, bootsImg, cal, rf.x, rf.y, size, {
-          mirrorSign: cal.rightMirrorSign ?? -1,
-        });
-      }
-    }
-  }
-
-  // 4. Armure (torse — ajustement automatique idéal sur le tronc félin réel)
-  if (equipped.armor) {
-    if (!tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.armor, animState, subFrameIndex, size)) {
-      const armorImg = getEquipImage(images, equipped.armor);
-      if (armorImg) {
-        const def = getEquipmentDefinition(equipped.armor);
-        const fitted = createFittedArmorCanvas(armorImg, def?.visualStyle.shape);
-        const fit = computeIdealArmorFit(fitted.metrics, def?.visualStyle.shape);
+      // Masquage anatomique 2D aligné 1:1 avec le shader 3D (`computeHeroEquipmentMaskState`)
+      const equipMask = computeHeroEquipmentMaskState({
+        equipped,
+        heroState: animState,
+        showSocketEquip: true,
+      });
+      if (equipMask.torsoMasked) {
         const torsoDx = a.torsoX - idleA.torsoX;
         const torsoDy = a.torsoY - idleA.torsoY;
-        const scaleFactor = a.torsoW / idleA.torsoW;
-        const destX = (0.5 + fit.normX) * size + torsoDx;
-        const destY = (1 - fit.normY) * size + torsoDy;
-        const destW = fit.quadW * size * scaleFactor;
-        const destH = fit.quadH * size * scaleFactor;
-        drawPieceWithOptionalLocalGlow(
-          ctx,
-          fitted.canvas,
-          destX,
-          destY,
-          destW,
-          destH,
-          equipped.armor,
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.beginPath();
+        ctx.ellipse(
+          equipMask.torsoCenterU * size + torsoDx,
+          (1 - equipMask.torsoCenterV) * size + torsoDy,
+          equipMask.torsoHalfW * size,
+          equipMask.torsoHalfH * size,
+          -equipMask.torsoRotZ,
+          0,
+          Math.PI * 2,
         );
+        ctx.fill();
+        ctx.restore();
       }
+      if (equipMask.headMaskEnabled) {
+        const headDx = a.headX - idleA.headX;
+        const headDy = a.headY - idleA.headY;
+        const browCanvasY = (1 - (equipMask.headBoneV - 0.035)) * size + headDy;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, size, Math.max(0, browCanvasY));
+        ctx.clip();
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.beginPath();
+        ctx.ellipse(
+          equipMask.headCenterU * size + headDx,
+          (1 - equipMask.headCenterV) * size + headDy,
+          equipMask.headHalfW * size * a.headScale,
+          equipMask.headHalfH * size * a.headScale,
+          -equipMask.headRotZ,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  };
+
+  const drawArmor = (): void => {
+    if (!equipped.armor) return;
+    if (
+      !isBackView &&
+      tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.armor, animState, subFrameIndex, size)
+    ) {
+      return;
+    }
+    const armorImg = getEquipImage(images, equipped.armor);
+    if (armorImg) {
+      const def = getEquipmentDefinition(equipped.armor);
+      const fitted = createFittedArmorCanvas(armorImg, def?.visualStyle.shape);
+      const fit = computeIdealArmorFit(fitted.metrics, def?.visualStyle.shape);
+      const torsoDx = a.torsoX - idleA.torsoX;
+      const torsoDy = a.torsoY - idleA.torsoY;
+      const scaleFactor = a.torsoW / idleA.torsoW;
+      const destX = (0.5 + fit.normX) * size + torsoDx;
+      const destY = (1 - fit.normY) * size + torsoDy;
+      const destW = fit.quadW * size * scaleFactor;
+      const destH = fit.quadH * size * scaleFactor;
+      ctx.save();
+      if (isBackView) ctx.filter = 'brightness(0.86)';
+      drawPieceWithOptionalLocalGlow(
+        ctx,
+        fitted.canvas,
+        destX,
+        destY,
+        destW,
+        destH,
+        equipped.armor,
+      );
+      ctx.restore();
+    }
+  };
+
+  const drawHelmet = (): void => {
+    if (!equipped.helmet) return;
+    if (
+      !isBackView &&
+      tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.helmet, animState, subFrameIndex, size)
+    ) {
+      return;
+    }
+    const helmImg = getEquipImage(images, equipped.helmet);
+    const cal = getEquipmentCalibration(equipped.helmet);
+    if (helmImg && cal) {
+      const hp = boneToCanvas(
+        'head',
+        cal.offsetX,
+        cal.offsetY + (isBackView ? 0.01 : 0),
+        a.headX - idleA.headX,
+        a.headY - idleA.headY,
+      );
+      ctx.save();
+      if (isBackView) ctx.filter = 'brightness(0.84)';
+      drawNormalizedEquipPiece2D(ctx, helmImg, cal, hp.x, hp.y, size, {
+        scale: a.headScale,
+      });
+      ctx.restore();
+    }
+  };
+
+  const drawShield = (): void => {
+    if (!equipped.shield) return;
+    if (
+      !isBackView &&
+      tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.shield, animState, subFrameIndex, size)
+    ) {
+      return;
+    }
+    const shieldImg = getEquipImage(images, equipped.shield);
+    const cal = getEquipmentCalibration(equipped.shield);
+    if (shieldImg && cal) {
+      const sp = boneToCanvas(
+        'leftHand',
+        cal.offsetX + desc.shieldOffsetX * 0.45,
+        cal.offsetY,
+        a.offhandX - idleA.offhandX,
+        a.offhandY - idleA.offhandY,
+      );
+      drawNormalizedEquipPiece2D(ctx, shieldImg, cal, sp.x, sp.y, size, {
+        scale: a.offhandScale * (isBackView ? 0.92 : 1.0),
+      });
+    }
+  };
+
+  const drawWeapon = (): void => {
+    if (!equipped.weapon) return;
+    if (
+      !isBackView &&
+      tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.weapon, animState, subFrameIndex, size)
+    ) {
+      return;
+    }
+    const def = getEquipmentDefinition(equipped.weapon);
+    const weapImg =
+      getEquipImage(images, equipped.weapon) ??
+      (def?.slot === 'weapon' && typeof document !== 'undefined'
+        ? drawProceduralWeaponCanvas(def)
+        : undefined);
+    const cal = getEquipmentCalibration(equipped.weapon);
+    if (weapImg && cal) {
+      const wp = boneToCanvas(
+        'rightHand',
+        cal.offsetX + desc.weaponOffsetX * 0.45,
+        cal.offsetY,
+        a.weaponX - idleA.weaponX,
+        a.weaponY - idleA.weaponY,
+      );
+      const attackDeltaRot = a.weaponRot - idleA.weaponRot;
+      drawNormalizedEquipPiece2D(ctx, weapImg, cal, wp.x, wp.y, size, {
+        scale: a.weaponScale * (isBackView ? 0.92 : 1.0),
+        rotation2D: -cal.baseRotZ + attackDeltaRot,
+      });
+    }
+  };
+
+  // Empilement Z exact par direction (ex: dos = arme/bouclier derrière, cape devant le dos !)
+  for (const layer of desc.layerOrder) {
+    switch (layer) {
+      case 'cape':
+        drawCape();
+        break;
+      case 'body_armor':
+        drawBody();
+        drawArmor();
+        break;
+      case 'head_helmet':
+        drawHelmet();
+        break;
+      case 'shield':
+        drawShield();
+        break;
+      case 'weapon':
+        drawWeapon();
+        break;
     }
   }
 
-  // 5. Accessoire / Babiole (poitrine)
-  if (equipped.trinket) {
-    if (!tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.trinket, animState, subFrameIndex, size)) {
-      const trinketImg = getEquipImage(images, equipped.trinket);
-      const cal = getEquipmentCalibration(equipped.trinket);
-      if (trinketImg && cal) {
-        const tp = boneToCanvas(
-          'trinket',
-          cal.offsetX,
-          cal.offsetY,
-          a.trinketX - idleA.trinketX,
-          a.trinketY - idleA.trinketY,
-        );
-        drawNormalizedEquipPiece2D(ctx, trinketImg, cal, tp.x, tp.y, size);
-      }
-    }
-  }
-
-  // 6. Gants (mains gauche & droite calibrées sur les pattes réelles)
-  if (equipped.gloves) {
-    if (!tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.gloves, animState, subFrameIndex, size)) {
-      const glovesImg = getEquipImage(images, equipped.gloves);
-      const cal = getEquipmentCalibration(equipped.gloves);
-      if (glovesImg && cal) {
-        const lh = boneToCanvas(
-          'leftHand',
-          cal.offsetX,
-          cal.offsetY,
-          a.leftHandX - idleA.leftHandX,
-          a.leftHandY - idleA.leftHandY,
-        );
-        const rh = boneToCanvas(
-          'rightHand',
-          cal.offsetX,
-          cal.offsetY,
-          a.rightHandX - idleA.rightHandX,
-          a.rightHandY - idleA.rightHandY,
-        );
-        drawNormalizedEquipPiece2D(ctx, glovesImg, cal, lh.x, lh.y, size, {
-          mirrorSign: cal.leftMirrorSign ?? -1,
-        });
-        drawNormalizedEquipPiece2D(ctx, glovesImg, cal, rh.x, rh.y, size, {
-          mirrorSign: cal.rightMirrorSign ?? 1,
-        });
-      }
-    }
-  }
-
-  // 7. Casque / Coiffe (centré sur le crâne réel x ≈ 230, y ≈ 176)
-  if (equipped.helmet) {
-    if (!tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.helmet, animState, subFrameIndex, size)) {
-      const helmImg = getEquipImage(images, equipped.helmet);
-      const cal = getEquipmentCalibration(equipped.helmet);
-      if (helmImg && cal) {
-        const hp = boneToCanvas(
-          'head',
-          cal.offsetX,
-          cal.offsetY,
-          a.headX - idleA.headX,
-          a.headY - idleA.headY,
-        );
-        drawNormalizedEquipPiece2D(ctx, helmImg, cal, hp.x, hp.y, size, {
-          scale: a.headScale,
-        });
-      }
-    }
-  }
-
-  // 8. Bouclier (main gauche)
-  if (equipped.shield) {
-    if (!tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.shield, animState, subFrameIndex, size)) {
-      const shieldImg = getEquipImage(images, equipped.shield);
-      const cal = getEquipmentCalibration(equipped.shield);
-      if (shieldImg && cal) {
-        const sp = boneToCanvas(
-          'leftHand',
-          cal.offsetX,
-          cal.offsetY,
-          a.offhandX - idleA.offhandX,
-          a.offhandY - idleA.offhandY,
-        );
-        drawNormalizedEquipPiece2D(ctx, shieldImg, cal, sp.x, sp.y, size, {
-          scale: a.offhandScale,
-        });
-      }
-    }
-  }
-
-  // 9. Arme principale (main droite — pivotée autour de la garde dans la patte)
-  if (equipped.weapon) {
-    if (!tryDrawEquipmentSynchronizedSheet(ctx, images, equipped.weapon, animState, subFrameIndex, size)) {
-      const weapImg = getEquipImage(images, equipped.weapon);
-      const cal = getEquipmentCalibration(equipped.weapon);
-      if (weapImg && cal) {
-        const wp = boneToCanvas(
-          'rightHand',
-          cal.offsetX,
-          cal.offsetY,
-          a.weaponX - idleA.weaponX,
-          a.weaponY - idleA.weaponY,
-        );
-        const attackDeltaRot = a.weaponRot - idleA.weaponRot;
-        drawNormalizedEquipPiece2D(ctx, weapImg, cal, wp.x, wp.y, size, {
-          scale: a.weaponScale,
-          rotation2D: -cal.baseRotZ + attackDeltaRot,
-        });
-      }
-    }
-  }
-
+  ctx.restore();
   return canvas;
 }
 
 /**
- * Aperçu complet du héros pour la modale Inventaire (inclut la cape 2D derrière).
+ * Aperçu complet du héros pour la modale Inventaire (inclut la cape 2D et la rotation 8 directions).
  */
 export function drawHeroFullPreviewDataUrl(
   equipped: Record<EquipSlot, string>,
   images?: HeroModularImages,
+  dir8: HeroDirection8 = 'S',
 ): string {
-  const full = drawHeroCanvas(equipped, 'idle', images, true, 0, 'idle');
+  const full = drawHeroCanvas(equipped, 'idle', images, true, 0, 'idle', dir8);
   const { canvas, ctx } = createCanvas(256, 256);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -1175,13 +1683,17 @@ export function drawHeroPortraitDataUrl(
   ctx.fillRect(0, 0, 128, 128);
 
   const full = drawHeroCanvas(equipped, 'idle', images, true, 0, 'idle');
-  // Recadre proprement sur le buste (tête + casque + épaules/armure/cape)
-  ctx.drawImage(full, 96, 56, 320, 320, 0, 2, 128, 128);
+  // Recadre proprement sur le buste (tête + casque + épaules/armure/cape) quelle que soit la résolution source
+  const sx = Math.round(full.width * (96 / 512));
+  const sy = Math.round(full.height * (48 / 512));
+  const sw = Math.round(full.width * (320 / 512));
+  const sh = Math.round(full.height * (320 / 512));
+  ctx.drawImage(full, sx, sy, sw, sh, 0, 2, 128, 128);
   return canvas.toDataURL('image/png');
 }
 
 // ============================================================================
-// SYSTÈME DE SOCKETS HIÉRARCHIQUES PAR FRAME (27 COUCHES + LANTERNE),
+// SYSTÈME DE SOCKETS HIÉRARCHIQUES PAR FRAME (27 COUCHES ACTIVES + LANTERNE),
 // FLIP 180° FEUILLE RIGIDE AVEC OVERSHOOT & RIG PENDULAIRE DE LANTERNE
 // ============================================================================
 
@@ -1194,7 +1706,6 @@ export type HeroSocketId =
   | 'rightFoot'
   | 'weapon'
   | 'shield'
-  | 'trinket'
   | 'cape'
   | 'lanternBelt'
   | 'lanternHand';
@@ -1211,23 +1722,20 @@ export interface HeroSocketPose {
 export type HeroFrameSockets = Record<HeroSocketId, HeroSocketPose>;
 
 /**
- * Associe chaque emplacement d'équipement (et ses 27 pièces) à son socket
+ * Associe chaque emplacement d'équipement (5 slots actifs) à son socket
  * hiérarchique de référence sur le rig du héros.
  */
 export const HERO_SLOT_TO_SOCKET: Readonly<Record<EquipSlot, HeroSocketId>> = {
   helmet: 'head',
   armor: 'torso',
-  boots: 'leftFoot',
-  gloves: 'rightHand',
   cape: 'cape',
   shield: 'shield',
-  trinket: 'trinket',
   weapon: 'weapon',
 };
 
 /**
- * Catalogue complet des 27 couches d'équipement dynamiques et leurs attributs
- * d'animation temps réel (pulsation lumineuse, levée de blocage, pendule, tissu).
+ * Catalogue complet des couches d'équipement dynamiques (27 pièces actives :
+ * 4 armures, 4 capes, 4 casques, 2 boucliers, 13 armes) et leurs attributs.
  */
 export const HERO_27_EQUIPMENT_LAYERS: Readonly<
   Record<
@@ -1248,21 +1756,11 @@ export const HERO_27_EQUIPMENT_LAYERS: Readonly<
   armor_mail: { slot: 'armor', socket: 'torso' },
   armor_robe: { slot: 'armor', socket: 'torso' },
   armor_dragon: { slot: 'armor', socket: 'torso', glowHex: 0xff5a28 },
-  // Bottes (4)
-  boots_leather: { slot: 'boots', socket: 'leftFoot' },
-  boots_iron: { slot: 'boots', socket: 'leftFoot' },
-  boots_arcane: { slot: 'boots', socket: 'leftFoot', glowHex: 0x62d9ff },
-  boots_dragon: { slot: 'boots', socket: 'leftFoot', glowHex: 0xff622e },
   // Capes (4)
   cape_traveler: { slot: 'cape', socket: 'cape', isCloth: true },
   cape_knight: { slot: 'cape', socket: 'cape', isCloth: true },
   cape_starlight: { slot: 'cape', socket: 'cape', isCloth: true, glowHex: 0x70d8ff },
   cape_dragon: { slot: 'cape', socket: 'cape', isCloth: true, glowHex: 0xff4d24 },
-  // Gants (4)
-  gloves_leather: { slot: 'gloves', socket: 'rightHand' },
-  gloves_iron: { slot: 'gloves', socket: 'rightHand' },
-  gloves_arcane: { slot: 'gloves', socket: 'rightHand', glowHex: 0x73dcff },
-  gloves_dragon: { slot: 'gloves', socket: 'rightHand', glowHex: 0xff5e2c },
   // Casques (4)
   helm_bandana: { slot: 'helmet', socket: 'head' },
   helm_knight: { slot: 'helmet', socket: 'head' },
@@ -1271,13 +1769,20 @@ export const HERO_27_EQUIPMENT_LAYERS: Readonly<
   // Boucliers (2)
   shield_wood: { slot: 'shield', socket: 'shield', raisesOnBlock: true },
   shield_knight: { slot: 'shield', socket: 'shield', raisesOnBlock: true },
-  // Bijou (1)
-  trinket_yarn: { slot: 'trinket', socket: 'trinket', isPendulum: true, glowHex: 0xffe480 },
-  // Armes (4) — règle stricte : AUCUN arc de coupe peint dans la texture
+  // Armes (13) — règle stricte : AUCUN arc de coupe peint dans la texture
   sword_wood: { slot: 'weapon', socket: 'weapon', noBakedSlashArc: true },
   sword_steel: { slot: 'weapon', socket: 'weapon', noBakedSlashArc: true },
-  staff_arcane: { slot: 'weapon', socket: 'weapon', glowHex: 0x66e8ff, noBakedSlashArc: true },
   blade_dragon: { slot: 'weapon', socket: 'weapon', glowHex: 0xff6b26, noBakedSlashArc: true },
+  axe_iron: { slot: 'weapon', socket: 'weapon', noBakedSlashArc: true },
+  hammer_frost: { slot: 'weapon', socket: 'weapon', glowHex: 0x68e3ff, noBakedSlashArc: true },
+  claws_lynx: { slot: 'weapon', socket: 'weapon', noBakedSlashArc: true },
+  dagger_viper: { slot: 'weapon', socket: 'weapon', glowHex: 0x6be854, noBakedSlashArc: true },
+  spear_fishbone: { slot: 'weapon', socket: 'weapon', noBakedSlashArc: true },
+  halberd_royal: { slot: 'weapon', socket: 'weapon', noBakedSlashArc: true },
+  staff_arcane: { slot: 'weapon', socket: 'weapon', glowHex: 0x66e8ff, noBakedSlashArc: true },
+  staff_ember: { slot: 'weapon', socket: 'weapon', glowHex: 0xff6e24, noBakedSlashArc: true },
+  bow_hunter: { slot: 'weapon', socket: 'weapon', noBakedSlashArc: true },
+  crossbow_storm: { slot: 'weapon', socket: 'weapon', glowHex: 0x66d9ff, noBakedSlashArc: true },
 };
 
 const SOCKET_Z_STEP = 0.002;
@@ -1429,7 +1934,6 @@ export function sampleHeroFrameSockets(
     rightFoot: make(rightFootX, rightFootY, SOCKET_Z_STEP * 2, -walkSwing * 0.18),
     weapon: make(weaponX, weaponY, SOCKET_Z_STEP * 5, weaponRot),
     shield: make(shieldX, shieldY, SOCKET_Z_STEP * 3, shieldRot),
-    trinket: make(0.05, 0.46 + bodyY, SOCKET_Z_STEP * 4, -bodyRot * 0.5),
     cape: make(-0.04, 0.52 + bodyY, -SOCKET_Z_STEP * 2, bodyRot * 0.4),
     lanternBelt: make(0.16, 0.28 + bodyY, SOCKET_Z_STEP * 5, walkSwing * 0.15),
     lanternHand: make(0.29, 0.40 + bodyY, SOCKET_Z_STEP * 7, 0.08 + walkSwing * 0.22),

@@ -309,25 +309,19 @@ describe('Parcours de Grille Multi-Lignes (col, row) & Paramètres UV Three.js Z
 });
 
 describe('Couches Modulaires Indépendantes du Héros & Intégrité de la Cape Verlet', () => {
-  it('maintient exactement 8 emplacements indépendants sans arme secondaire et isole la cape du cache corps 3D', () => {
+  it('maintient exactement 5 emplacements indépendants sans arme secondaire et isole la cape du cache corps 3D', () => {
     expect(ALL_EQUIP_SLOTS).toEqual([
       'weapon',
       'shield',
       'helmet',
       'armor',
-      'boots',
-      'gloves',
       'cape',
-      'trinket',
     ]);
     expect(HERO_BODY_EQUIP_SLOTS).toEqual([
       'weapon',
       'shield',
       'helmet',
       'armor',
-      'boots',
-      'gloves',
-      'trinket',
     ]);
     expect((ALL_EQUIP_SLOTS as readonly string[]).includes('secondary_weapon')).toBe(false);
     expect(EQUIPMENT['dagger_fang']).toBeUndefined();
@@ -342,9 +336,8 @@ describe('Couches Modulaires Indépendantes du Héros & Intégrité de la Cape V
       'cape_starlight',
       'cape_dragon',
       'shield_knight',
-      'boots_iron',
-      'gloves_arcane',
-      'trinket_yarn',
+      'hammer_frost',
+      'bow_hunter',
       'blade_dragon',
     ]) {
       addEquipment(p, id);
@@ -418,7 +411,7 @@ describe('Couches Modulaires Indépendantes du Héros & Intégrité de la Cape V
     expect(diag.hero.state).toBe('idle');
     expect(diag.hero.frameCount).toBe(30);
     expect(diag.hero.frameIndex).toBe(0);
-    expect(diag.companion.frameCount).toBe(45);
+    expect(diag.companion.is3D).toBe(true);
 
     for (let i = 0; i < 12; i++) {
       renderer.update(engine.state, 1 / 30);
@@ -427,7 +420,7 @@ describe('Couches Modulaires Indépendantes du Héros & Intégrité de la Cape V
     expect(diag.hero.frameIndex).toBe(12);
     expect(diag.hero.uv.row).toBe(2);
     expect(diag.hero.uv.col).toBe(0);
-    expect(diag.companion.frameIndex).toBe(12);
+    expect(diag.companion.is3D).toBe(true);
 
     // 2. Marche sur séquence préchargée de 30 textures
     p.vx = 6.5;
@@ -522,20 +515,19 @@ describe('Couches Modulaires Indépendantes du Héros & Intégrité de la Cape V
     const diag1 = renderer.getAnimationDiagnostics();
     expect(diag1.enemies.slime_a.state).toBe('idle');
     expect(diag1.enemies.slime_b.state).toBe('move');
-    expect(diag1.enemies.slime_a.textureUuid).not.toBe(diag1.enemies.slime_b.textureUuid);
-    expect(diag1.enemies.slime_a.uv.row).toBe(0);
-    expect(diag1.enemies.slime_b.uv.row).toBe(1);
+    expect(diag1.enemies.slime_a.is3D).toBe(true);
+    expect(diag1.enemies.slime_b.is3D).toBe(true);
+    expect(diag1.enemies.slime_a.visible).toBe(true);
+    expect(diag1.enemies.slime_b.visible).toBe(true);
 
-    const p1TexUuid = diag1.enemies.dragon_boss.textureUuid;
     expect(diag1.enemies.dragon_boss.phase).toBe(1);
-    expect(diag1.enemies.dragon_boss.frameCount).toBe(45);
+    expect(diag1.enemies.dragon_boss.is3D).toBe(true);
 
     dragon.phase = 2;
     renderer.update(engine.state, 1 / 30);
     const diag2 = renderer.getAnimationDiagnostics();
     expect(diag2.enemies.dragon_boss.phase).toBe(2);
-    expect(diag2.enemies.dragon_boss.frameCount).toBe(45);
-    expect(diag2.enemies.dragon_boss.textureUuid).not.toBe(p1TexUuid);
+    expect(diag2.enemies.dragon_boss.is3D).toBe(true);
 
     renderer.dispose();
     textures.dispose();

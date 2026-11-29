@@ -6,6 +6,8 @@
 // - Repli procédural Web Audio propre en cas d'indisponibilité de fetch / decodeAudioData
 // ============================================================================
 
+import { AUDIO_WEATHER_TRACKS } from './audioManifest';
+
 export interface WeatherAudioState {
   inOverworld: boolean;
   stormIntensity: number; // [0..1]
@@ -50,11 +52,11 @@ const WEATHER_LOOP_TRACKS: readonly WeatherLoopTrackId[] = [
 
 // Fichiers locaux présents dans public/assets/audio/weather/ (zéro URL externe, zéro 404)
 const WEATHER_ASSET_FILES: Readonly<Record<WeatherTrackId, string>> = {
-  ocean: 'assets/audio/weather/ocean_waves.ogg',
-  wind: 'assets/audio/weather/wind_gale.ogg',
-  rain: 'assets/audio/weather/rain_storm.ogg',
-  birds: 'assets/audio/weather/birds_day.ogg',
-  thunder: 'assets/audio/weather/thunder_clap.ogg',
+  ocean: AUDIO_WEATHER_TRACKS.ocean_waves.path,
+  wind: AUDIO_WEATHER_TRACKS.wind_gale.path,
+  rain: AUDIO_WEATHER_TRACKS.rain_storm.path,
+  birds: AUDIO_WEATHER_TRACKS.birds_day.path,
+  thunder: AUDIO_WEATHER_TRACKS.thunder_clap.path,
 };
 
 const LOOP_CROSSFADE_SEC = 0.35;

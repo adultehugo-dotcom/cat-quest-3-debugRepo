@@ -43,6 +43,115 @@ export const SHARED_PROP_WIND_UNIFORMS = {
 };
 
 /**
+ * Uniformes partagés pour l'interaction physique entre le héros et la végétation 3D instanciée
+ * (herbes, fleurs, champignons) : zéro boucle CPU par touffe.
+ */
+export const SHARED_HERO_BEND_UNIFORMS = {
+  uHeroPos: { value: new THREE.Vector3(0, 0, 24) },
+  uHeroAttackPulse: { value: 0 },
+};
+
+export interface InstancedVegetationShaderOptions {
+  strength?: number;
+  frequency?: number;
+  bendRadius?: number;
+  bendStrength?: number;
+}
+
+/**
+ * Applique un Vertex Shader de vent organique + courbure réactive au héros sur les
+ * matériaux PBR d'un `THREE.InstancedMesh` 3D (herbes, fleurs, champignons).
+ * Préserve 100 % de l'éclairage PBR, des ombres et de l'IBL.
+ */
+export function applyInstancedVegetationWindShader(
+  material: THREE.Material,
+  options: InstancedVegetationShaderOptions = {},
+): void {
+  const std = material as THREE.MeshStandardMaterial;
+  if (!std || !std.isMeshStandardMaterial) return;
+  if ((std.userData as { _instVegWindApplied?: boolean })._instVegWindApplied) return;
+  (std.userData as { _instVegWindApplied?: boolean })._instVegWindApplied = true;
+
+  const strength = options.strength ?? 0.095;
+  const frequency = options.frequency ?? 2.2;
+  const bendRadius = options.bendRadius ?? 2.35;
+  const bendStrength = options.bendStrength ?? 0.42;
+
+  const prevCompile = std.onBeforeCompile;
+  const prevCacheKey = std.customProgramCacheKey?.bind(std);
+
+  std.customProgramCacheKey = () =>
+    `${prevCacheKey ? prevCacheKey() : 'base'}|inst-veg-wind-v1-${strength.toFixed(3)}-${bendRadius.toFixed(2)}`;
+
+  std.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) {
+      prevCompile(shader, renderer);
+    }
+
+    shader.uniforms.uVegWindTime = SHARED_PROP_WIND_UNIFORMS.uGlobalWindTime;
+    shader.uniforms.uVegWindPower = SHARED_PROP_WIND_UNIFORMS.uGlobalWindPower;
+    shader.uniforms.uVegWindDirX = SHARED_PROP_WIND_UNIFORMS.uGlobalWindDirX;
+    shader.uniforms.uVegHeroPos = SHARED_HERO_BEND_UNIFORMS.uHeroPos;
+    shader.uniforms.uVegAttackPulse = SHARED_HERO_BEND_UNIFORMS.uHeroAttackPulse;
+    shader.uniforms.uVegStrength = { value: strength };
+    shader.uniforms.uVegFrequency = { value: frequency };
+    shader.uniforms.uVegBendRadius = { value: bendRadius };
+    shader.uniforms.uVegBendStrength = { value: bendStrength };
+
+    shader.vertexShader =
+      /* glsl */ `
+      uniform float uVegWindTime;
+      uniform float uVegWindPower;
+      uniform float uVegWindDirX;
+      uniform vec3 uVegHeroPos;
+      uniform float uVegAttackPulse;
+      uniform float uVegStrength;
+      uniform float uVegFrequency;
+      uniform float uVegBendRadius;
+      uniform float uVegBendStrength;
+      ` + shader.vertexShader;
+
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      /* glsl */ `
+      #include <begin_vertex>
+      {
+        float heightFactor = clamp(position.y, 0.0, 1.25);
+        float bendMask = heightFactor * heightFactor;
+        #ifdef USE_INSTANCING
+          vec3 instWorld = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        #else
+          vec3 instWorld = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        #endif
+
+        float phase = instWorld.x * 0.47 + instWorld.z * 0.63;
+        float gust = sin(uVegWindTime * uVegFrequency + phase)
+          + 0.45 * sin(uVegWindTime * (uVegFrequency * 1.93) + phase * 1.6);
+        float windAmp = uVegStrength * (0.75 + uVegWindPower * 1.75) * bendMask;
+        transformed.x += (gust + uVegWindDirX * 0.35) * windAmp;
+        transformed.z += cos(uVegWindTime * (uVegFrequency * 0.85) + phase) * windAmp * 0.55;
+
+        // Courbure physique autour du héros et de ses coups d'épée
+        vec2 away = instWorld.xz - uVegHeroPos.xz;
+        float distHero = length(away);
+        float effRadius = uVegBendRadius + uVegAttackPulse * 1.25;
+        if (distHero < effRadius && distHero > 0.001) {
+          float push = (1.0 - distHero / effRadius);
+          push = push * push * (uVegBendStrength + uVegAttackPulse * 0.35) * bendMask;
+          vec2 dir = away / distHero;
+          transformed.x += dir.x * push;
+          transformed.z += dir.y * push;
+          transformed.y -= push * 0.28;
+        }
+      }
+      `,
+    );
+  };
+
+  std.needsUpdate = true;
+}
+
+/**
  * Applique un Vertex Shader de balancement sinusoïdal strictement ancré à la
  * base (`uv.y == 0` => déplacement 0) sur un matériau de sprite 2.5D.
  * Compatible avec `enableSpriteLighting` (chaînage `onBeforeCompile`).

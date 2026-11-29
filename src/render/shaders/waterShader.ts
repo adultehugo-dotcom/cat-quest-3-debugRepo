@@ -92,7 +92,7 @@ uniform float uCoastOffset;
 uniform float uWaveAmplitude;
 uniform float uWaveChoppiness;
 uniform float uStormIntensity;
-uniform vec4 uIslandCoasts[6];
+uniform vec4 uIslandCoasts[8];
 uniform vec3 uShipPos;     // (x, z, heading)
 uniform vec2 uShipForward; // (fwdX, fwdZ)
 uniform vec4 uShipMotion;  // (signedSpeedRatio, absSpeedRatio, turnRate, active)
@@ -159,7 +159,7 @@ void main() {
   vec2 xz = worldBase.xz;
 
   float distFromCoast = 1.0e6;
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 8; i++) {
     vec4 island = uIslandCoasts[i];
     if (island.w < 0.5) continue;
     vec2 fromCenter = xz - island.xy;
@@ -252,7 +252,7 @@ uniform float uFogFar;
 uniform sampler2D uCoastMask;
 uniform float uUseCoastMask;
 uniform float uCoastMaskHalfSize;
-uniform vec4 uIslandCoasts[6];
+uniform vec4 uIslandCoasts[8];
 
 uniform float uStormIntensity;
 uniform float uWaveChoppiness;
@@ -380,10 +380,10 @@ float computeCaustics(vec2 p, float t) {
 void main() {
   vec2 xz = vWorldPos.xz;
 
-  // 1. Distance exacte au rivage des 6 îles
+  // 1. Distance exacte au rivage des 8 îles
   float distCoast = 1.0e6;
   float nearestAngle = 0.0;
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 8; i++) {
     vec4 island = uIslandCoasts[i];
     if (island.w < 0.5) continue;
     vec2 fromCenter = xz - island.xy;
@@ -683,16 +683,15 @@ export function createWaterMaterial(
       uUseCoastMask: { value: options.coastMask ? 1.0 : 0.0 },
       uCoastMaskHalfSize: { value: options.coastMaskHalfSize ?? 60.0 },
       uIslandCoasts: {
-        value:
-          options.coastIslands ??
-          [
-            new THREE.Vector4(0, 0, 52.5, 1),
-            new THREE.Vector4(10000, 10000, 0, 0),
-            new THREE.Vector4(10000, 10000, 0, 0),
-            new THREE.Vector4(10000, 10000, 0, 0),
-            new THREE.Vector4(10000, 10000, 0, 0),
-            new THREE.Vector4(10000, 10000, 0, 0),
-          ],
+        value: (() => {
+          const base = options.coastIslands
+            ? options.coastIslands.slice(0, 8)
+            : [new THREE.Vector4(0, 0, 52.5, 1)];
+          while (base.length < 8) {
+            base.push(new THREE.Vector4(10000, 10000, 0, 0));
+          }
+          return base;
+        })(),
       },
       uShipPos: { value: new THREE.Vector3(0, 53.03, 0) },
       uShipForward: { value: new THREE.Vector2(0, -1) },

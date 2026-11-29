@@ -1,14 +1,20 @@
 import { DUNGEONS } from '../data/dungeonsData';
 import { NEW_ISLANDS } from '../data/worldIslands';
 import type {
+  AudioBusVolumes,
+  AudioPrefs,
   GameEvent,
   GameState,
+  GraphicsQualityPreset,
   IslandId,
   ScreenMode,
   SpeakerPortraitId,
+  WildlifeDensity,
   ZoneId,
 } from '../game/types';
 import { DragonPortraitFacialController } from './modalsController';
+
+export type PauseAudioBusKey = keyof AudioBusVolumes;
 
 export interface ScreensCallbacks {
   onNewGame: () => void;
@@ -19,7 +25,40 @@ export interface ScreensCallbacks {
   onRespawnAtInn: () => void;
   onContinueAfterVictory: () => void;
   onSetWeather: (condition: 'auto' | 'clear' | 'fog' | 'storm') => void;
+  onSetAudioBus?: (bus: PauseAudioBusKey, volume: number) => void;
+  onToggleMute?: () => void;
+  onSetScreenShake?: (intensity: number) => void;
+  onSetWildlifeDensity?: (density: WildlifeDensity) => void;
+  onSetShowDamageNumbers?: (enabled: boolean) => void;
+  onSetGraphicsQuality?: (quality: GraphicsQualityPreset) => void;
+  onSetBloomEnabled?: (enabled: boolean) => void;
+  onSetSsaoEnabled?: (enabled: boolean) => void;
+  onSetTiltShiftEnabled?: (enabled: boolean) => void;
+  onSetParticleDensity?: (density: number) => void;
 }
+
+const PAUSE_AUDIO_BUSES: ReadonlyArray<{ key: PauseAudioBusKey; label: string }> = [
+  { key: 'master', label: 'Principal' },
+  { key: 'music', label: 'Musique' },
+  { key: 'sfx', label: 'Effets SFX' },
+  { key: 'ambience', label: 'Ambiance & Météo' },
+];
+
+const WILDLIFE_OPTIONS: ReadonlyArray<{ value: WildlifeDensity; label: string }> = [
+  { value: 'low', label: 'Faible' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'high', label: 'Élevée' },
+];
+
+const GRAPHICS_QUALITY_OPTIONS: ReadonlyArray<{
+  value: GraphicsQualityPreset;
+  label: string;
+}> = [
+  { value: 'ultra', label: 'Ultra' },
+  { value: 'high', label: 'Élevé' },
+  { value: 'medium', label: 'Moyen' },
+  { value: 'performance', label: 'Perf.' },
+];
 
 function encodeSvg(svg: string): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -115,7 +154,7 @@ function formatPlayTime(seconds: number): string {
   return `${mins} min ${pad(secs)} s`;
 }
 
-function getZoneBannerName(
+export function getZoneBannerName(
   zoneId: ZoneId | undefined,
   islandId?: IslandId,
 ): string {
@@ -160,8 +199,24 @@ export class ScreensController {
   private readonly dragonFacial = new DragonPortraitFacialController();
   private lastUpdatePerfMs = 0;
 
-  // Menu Pause
+  // Menu Pause & Options
   private readonly pauseEl: HTMLDivElement;
+  private readonly pauseMuteBtn: HTMLButtonElement;
+  private readonly pauseAudioSliders: Record<
+    PauseAudioBusKey,
+    { input: HTMLInputElement; valueEl: HTMLSpanElement }
+  >;
+  private readonly screenShakeInput: HTMLInputElement;
+  private readonly screenShakeValueEl: HTMLSpanElement;
+  private readonly wildlifeButtons: Record<WildlifeDensity, HTMLButtonElement>;
+  private readonly damageNumbersBtn: HTMLButtonElement;
+  private readonly graphicsQualityButtons: Record<GraphicsQualityPreset, HTMLButtonElement>;
+  private readonly bloomToggleBtn: HTMLButtonElement;
+  private readonly ssaoToggleBtn: HTMLButtonElement;
+  private readonly tiltShiftToggleBtn: HTMLButtonElement;
+  private readonly particleDensityInput: HTMLInputElement;
+  private readonly particleDensityValueEl: HTMLSpanElement;
+  private readonly onTitleKeyDown: (e: KeyboardEvent) => void;
 
   // Écran Défaite
   private readonly defeatEl: HTMLDivElement;
@@ -181,6 +236,7 @@ export class ScreensController {
   private hasSave = false;
   private lastScreen: ScreenMode | null = null;
   private lastPauseVisible = false;
+  private lastOptionsKey = '';
   private lastDialogueKey = '';
   private lastVictoryStatsKey = '';
   private lastFadeValue = -1;
@@ -222,7 +278,7 @@ export class ScreensController {
       </div>
       <h1 class="title-main">Les Chroniques de Félingard</h1>
       <div class="title-divider" aria-hidden="true"></div>
-      <p class="title-sub">L'Éveil du Sang-de-Dragon — Action-RPG 2.5D</p>
+      <p class="title-sub">L'Éveil du Sang-de-Dragon — Action-RPG 3D Stylisé</p>
     `;
 
     const titleActions = document.createElement('div');
@@ -231,6 +287,7 @@ export class ScreensController {
     const newGameBtn = document.createElement('button');
     newGameBtn.type = 'button';
     newGameBtn.className = 'wood-btn wood-btn--gold';
+    newGameBtn.dataset.start = 'true';
     newGameBtn.textContent = '⚔️ Nouvelle Partie';
     newGameBtn.addEventListener('click', () => this.callbacks.onNewGame());
 
@@ -324,23 +381,289 @@ export class ScreensController {
     this.dialogueWrap.appendChild(dialogueBox);
 
     // ========================================================================
-    // 3. MENU PAUSE
+    // 3. MENU PAUSE & OPTIONS (Audio 4-bus, Screen-Shake, Faune, Dégâts, Météo)
     // ========================================================================
     this.pauseEl = document.createElement('div');
     this.pauseEl.className = 'center-screen-overlay is-hidden';
 
     const pauseCard = document.createElement('div');
-    pauseCard.className = 'parchment-panel center-screen-card';
+    pauseCard.className = 'parchment-panel center-screen-card pause-options-card';
     pauseCard.innerHTML = `
-      <h2 class="center-screen-title">Pause</h2>
+      <h2 class="center-screen-title">Pause & Options</h2>
       <p class="center-screen-desc">
-        Prenez le temps de faire votre toilette, jeune Chat-valier.
+        Prenez le temps de faire votre toilette et d'ajuster vos réglages, jeune Chat-valier.
       </p>
-      <div class="center-screen-note">
-        🛏️ <strong>Sauvegarde à l'Auberge</strong> : Reposez-vous à
-        <em>l'Auberge du Coussin Doux</em> à Miaou-bourg pour restaurer 100 % de vos PV/PM
-        et enregistrer votre partie. Une sauvegarde automatique s'effectue aussi après chaque quête ou boss.
-      </div>
+    `;
+
+    const optionsGrid = document.createElement('div');
+    optionsGrid.className = 'pause-options-grid';
+
+    // Colonne 1 : Mixeur Audio 4 bus + Muet
+    const audioBox = document.createElement('div');
+    audioBox.className = 'pause-options-section';
+
+    const audioHeader = document.createElement('div');
+    audioHeader.className = 'pause-section-header';
+    const audioTitle = document.createElement('h3');
+    audioTitle.className = 'pause-section-title';
+    audioTitle.textContent = '🔊 Mixeur Audio';
+
+    this.pauseMuteBtn = document.createElement('button');
+    this.pauseMuteBtn.type = 'button';
+    this.pauseMuteBtn.className = 'wood-btn wood-btn--small pause-mute-btn';
+    this.pauseMuteBtn.textContent = '🔊 Son actif';
+    this.pauseMuteBtn.addEventListener('click', () => {
+      this.callbacks.onToggleMute?.();
+    });
+    audioHeader.append(audioTitle, this.pauseMuteBtn);
+    audioBox.appendChild(audioHeader);
+
+    const pauseAudioMap = {} as Record<
+      PauseAudioBusKey,
+      { input: HTMLInputElement; valueEl: HTMLSpanElement }
+    >;
+    for (const bus of PAUSE_AUDIO_BUSES) {
+      const row = document.createElement('label');
+      row.className = 'options-slider-row';
+
+      const head = document.createElement('div');
+      head.className = 'options-slider-head';
+      const lbl = document.createElement('span');
+      lbl.textContent = bus.label;
+      const valEl = document.createElement('span');
+      valEl.className = 'options-slider-val';
+      valEl.textContent = bus.key === 'master' ? '85 %' : '100 %';
+      head.append(lbl, valEl);
+
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = '0';
+      input.max = '100';
+      input.step = '1';
+      input.value = bus.key === 'master' ? '85' : '100';
+      input.className = 'felingard-range';
+      input.dataset.pauseAudioBus = bus.key;
+      input.setAttribute('aria-label', `Volume ${bus.label}`);
+      input.addEventListener('input', () => {
+        const pct = Math.max(0, Math.min(100, Number(input.value) || 0));
+        valEl.textContent = `${pct} %`;
+        this.callbacks.onSetAudioBus?.(bus.key, pct / 100);
+      });
+
+      row.append(head, input);
+      audioBox.appendChild(row);
+      pauseAudioMap[bus.key] = { input, valueEl: valEl };
+    }
+    this.pauseAudioSliders = pauseAudioMap;
+
+    // Colonne 2 : Confort & Gameplay (Screen-Shake, Faune, Chiffres de dégâts, Météo)
+    const gameplayBox = document.createElement('div');
+    gameplayBox.className = 'pause-options-section';
+
+    const gameplayTitle = document.createElement('h3');
+    gameplayTitle.className = 'pause-section-title';
+    gameplayTitle.textContent = '⚙️ Confort & Monde';
+    gameplayBox.appendChild(gameplayTitle);
+
+    // Screen-Shake 0 % - 100 %
+    const shakeRow = document.createElement('label');
+    shakeRow.className = 'options-slider-row';
+    const shakeHead = document.createElement('div');
+    shakeHead.className = 'options-slider-head';
+    const shakeLabel = document.createElement('span');
+    shakeLabel.textContent = 'Intensité Screen-Shake';
+    this.screenShakeValueEl = document.createElement('span');
+    this.screenShakeValueEl.className = 'options-slider-val';
+    this.screenShakeValueEl.textContent = '100 %';
+    shakeHead.append(shakeLabel, this.screenShakeValueEl);
+
+    this.screenShakeInput = document.createElement('input');
+    this.screenShakeInput.type = 'range';
+    this.screenShakeInput.min = '0';
+    this.screenShakeInput.max = '100';
+    this.screenShakeInput.step = '5';
+    this.screenShakeInput.value = '100';
+    this.screenShakeInput.className = 'felingard-range';
+    this.screenShakeInput.setAttribute('aria-label', 'Intensité Screen-Shake');
+    this.screenShakeInput.addEventListener('input', () => {
+      const pct = Math.max(0, Math.min(100, Number(this.screenShakeInput.value) || 0));
+      this.screenShakeValueEl.textContent = `${pct} %`;
+      this.callbacks.onSetScreenShake?.(pct / 100);
+    });
+    shakeRow.append(shakeHead, this.screenShakeInput);
+    gameplayBox.appendChild(shakeRow);
+
+    // Densité de faune (Faible / Normal / Élevée)
+    const wildlifeRow = document.createElement('div');
+    wildlifeRow.className = 'options-control-row';
+    const wildlifeLabel = document.createElement('span');
+    wildlifeLabel.className = 'options-control-label';
+    wildlifeLabel.textContent = 'Densité de faune';
+    const wildlifeSegmented = document.createElement('div');
+    wildlifeSegmented.className = 'options-segmented';
+    wildlifeSegmented.setAttribute('role', 'group');
+    wildlifeSegmented.setAttribute('aria-label', 'Densité de faune');
+    const wildlifeMap = {} as Record<WildlifeDensity, HTMLButtonElement>;
+    for (const opt of WILDLIFE_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'options-seg-btn';
+      btn.textContent = opt.label;
+      btn.dataset.wildlifeDensity = opt.value;
+      btn.addEventListener('click', () => {
+        this.callbacks.onSetWildlifeDensity?.(opt.value);
+      });
+      wildlifeSegmented.appendChild(btn);
+      wildlifeMap[opt.value] = btn;
+    }
+    this.wildlifeButtons = wildlifeMap;
+    wildlifeRow.append(wildlifeLabel, wildlifeSegmented);
+    gameplayBox.appendChild(wildlifeRow);
+
+    // Chiffres de dégâts (Activé / Désactivé)
+    const dmgRow = document.createElement('div');
+    dmgRow.className = 'options-control-row options-control-row--inline';
+    const dmgLabel = document.createElement('span');
+    dmgLabel.className = 'options-control-label';
+    dmgLabel.textContent = 'Chiffres de dégâts';
+    this.damageNumbersBtn = document.createElement('button');
+    this.damageNumbersBtn.type = 'button';
+    this.damageNumbersBtn.className = 'options-toggle-btn is-on';
+    this.damageNumbersBtn.textContent = 'Activé';
+    this.damageNumbersBtn.setAttribute('aria-pressed', 'true');
+    this.damageNumbersBtn.addEventListener('click', () => {
+      const next = this.damageNumbersBtn.getAttribute('aria-pressed') !== 'true';
+      this.callbacks.onSetShowDamageNumbers?.(next);
+    });
+    dmgRow.append(dmgLabel, this.damageNumbersBtn);
+    gameplayBox.appendChild(dmgRow);
+
+    // Météo
+    const weatherLabel = document.createElement('label');
+    weatherLabel.className = 'pause-weather-row';
+    weatherLabel.innerHTML = '<span>Météo</span>';
+    const weatherSelect = document.createElement('select');
+    weatherSelect.setAttribute('aria-label', 'Choisir la météo');
+    weatherSelect.innerHTML = `
+      <option value="auto">Automatique</option>
+      <option value="clear">Beau temps</option>
+      <option value="fog">Brouillard</option>
+      <option value="storm">Tempête</option>`;
+    weatherSelect.addEventListener('change', () => {
+      this.callbacks.onSetWeather(weatherSelect.value as 'auto' | 'clear' | 'fog' | 'storm');
+    });
+    weatherLabel.appendChild(weatherSelect);
+    gameplayBox.appendChild(weatherLabel);
+
+    // Section 3 (pleine largeur) : Graphismes PC (Qualité 3D, Post-Processing, Particules)
+    const graphicsBox = document.createElement('div');
+    graphicsBox.className = 'pause-options-section pause-options-section--wide';
+
+    const graphicsTitle = document.createElement('h3');
+    graphicsTitle.className = 'pause-section-title';
+    graphicsTitle.textContent = '🖥️ Graphismes PC & Post-Processing 3D';
+    graphicsBox.appendChild(graphicsTitle);
+
+    const qualityRow = document.createElement('div');
+    qualityRow.className = 'options-control-row';
+    const qualityLabel = document.createElement('span');
+    qualityLabel.className = 'options-control-label';
+    qualityLabel.textContent = 'Qualité globale (Ombres PBR, Pixel Ratio, Post-FX)';
+    const qualitySegmented = document.createElement('div');
+    qualitySegmented.className = 'options-segmented options-segmented--4';
+    qualitySegmented.setAttribute('role', 'group');
+    qualitySegmented.setAttribute('aria-label', 'Qualité graphique PC');
+    const qualityMap = {} as Record<GraphicsQualityPreset, HTMLButtonElement>;
+    for (const opt of GRAPHICS_QUALITY_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'options-seg-btn';
+      btn.textContent = opt.label;
+      btn.dataset.graphicsQuality = opt.value;
+      btn.addEventListener('click', () => {
+        this.callbacks.onSetGraphicsQuality?.(opt.value);
+      });
+      qualitySegmented.appendChild(btn);
+      qualityMap[opt.value] = btn;
+    }
+    this.graphicsQualityButtons = qualityMap;
+    qualityRow.append(qualityLabel, qualitySegmented);
+    graphicsBox.appendChild(qualityRow);
+
+    const fxTogglesGrid = document.createElement('div');
+    fxTogglesGrid.className = 'options-fx-grid';
+
+    const makeFxToggle = (
+      label: string,
+      dataAttr: string,
+      onToggle: (next: boolean) => void,
+    ): HTMLButtonElement => {
+      const row = document.createElement('div');
+      row.className = 'options-control-row options-control-row--inline';
+      const lbl = document.createElement('span');
+      lbl.className = 'options-control-label';
+      lbl.textContent = label;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'options-toggle-btn is-on';
+      btn.textContent = 'Activé';
+      btn.dataset.graphicsToggle = dataAttr;
+      btn.setAttribute('aria-pressed', 'true');
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('aria-pressed') !== 'true';
+        onToggle(next);
+      });
+      row.append(lbl, btn);
+      fxTogglesGrid.appendChild(row);
+      return btn;
+    };
+
+    this.bloomToggleBtn = makeFxToggle('Bloom HDR', 'bloom', (next) =>
+      this.callbacks.onSetBloomEnabled?.(next),
+    );
+    this.ssaoToggleBtn = makeFxToggle('Ombres SSAO', 'ssao', (next) =>
+      this.callbacks.onSetSsaoEnabled?.(next),
+    );
+    this.tiltShiftToggleBtn = makeFxToggle('Tilt-Shift 3D', 'tiltshift', (next) =>
+      this.callbacks.onSetTiltShiftEnabled?.(next),
+    );
+    graphicsBox.appendChild(fxTogglesGrid);
+
+    const particleRow = document.createElement('label');
+    particleRow.className = 'options-slider-row';
+    const particleHead = document.createElement('div');
+    particleHead.className = 'options-slider-head';
+    const particleLabel = document.createElement('span');
+    particleLabel.textContent = 'Densité des particules VFX';
+    this.particleDensityValueEl = document.createElement('span');
+    this.particleDensityValueEl.className = 'options-slider-val';
+    this.particleDensityValueEl.textContent = '100 %';
+    particleHead.append(particleLabel, this.particleDensityValueEl);
+
+    this.particleDensityInput = document.createElement('input');
+    this.particleDensityInput.type = 'range';
+    this.particleDensityInput.min = '50';
+    this.particleDensityInput.max = '150';
+    this.particleDensityInput.step = '10';
+    this.particleDensityInput.value = '100';
+    this.particleDensityInput.className = 'felingard-range';
+    this.particleDensityInput.setAttribute('aria-label', 'Densité des particules VFX');
+    this.particleDensityInput.addEventListener('input', () => {
+      const pct = Math.max(50, Math.min(150, Number(this.particleDensityInput.value) || 100));
+      this.particleDensityValueEl.textContent = `${pct} %`;
+      this.callbacks.onSetParticleDensity?.(pct / 100);
+    });
+    particleRow.append(particleHead, this.particleDensityInput);
+    graphicsBox.appendChild(particleRow);
+
+    optionsGrid.append(audioBox, gameplayBox, graphicsBox);
+
+    const saveNote = document.createElement('div');
+    saveNote.className = 'center-screen-note pause-save-note';
+    saveNote.innerHTML = `
+      🛏️ <strong>Sauvegarde à l'Auberge</strong> : Reposez-vous à
+      <em>l'Auberge du Coussin Doux</em> à Miaou-bourg pour restaurer 100 % de vos PV/PM
+      et enregistrer votre partie. Vos options audio et gameplay sont sauvegardées automatiquement.
     `;
 
     const pauseButtons = document.createElement('div');
@@ -357,23 +680,8 @@ export class ScreensController {
     returnTitleBtn.textContent = 'Retour au Titre';
     returnTitleBtn.addEventListener('click', () => this.callbacks.onReturnToTitle());
 
-    const weatherLabel = document.createElement('label');
-    weatherLabel.className = 'pause-weather-row';
-    weatherLabel.innerHTML = '<span>Météo</span>';
-    const weatherSelect = document.createElement('select');
-    weatherSelect.setAttribute('aria-label', 'Choisir la météo');
-    weatherSelect.innerHTML = `
-      <option value="auto">Automatique</option>
-      <option value="clear">Beau temps</option>
-      <option value="fog">Brouillard</option>
-      <option value="storm">Tempête</option>`;
-    weatherSelect.addEventListener('change', () => {
-      this.callbacks.onSetWeather(weatherSelect.value as 'auto' | 'clear' | 'fog' | 'storm');
-    });
-    weatherLabel.appendChild(weatherSelect);
-
     pauseButtons.append(resumeBtn, returnTitleBtn);
-    pauseCard.append(weatherLabel, pauseButtons);
+    pauseCard.append(optionsGrid, saveNote, pauseButtons);
     this.pauseEl.appendChild(pauseCard);
 
     // ========================================================================
@@ -488,6 +796,17 @@ export class ScreensController {
       this.zoneBannerEl,
     );
     this.container.appendChild(this.rootEl);
+
+    this.onTitleKeyDown = (e: KeyboardEvent) => {
+      if (this.lastScreen !== 'title') return;
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        this.callbacks.onNewGame();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this.onTitleKeyDown);
+    }
   }
 
   public setHasSave(hasSave: boolean): void {
@@ -496,6 +815,20 @@ export class ScreensController {
     this.continueBtn.title = hasSave
       ? 'Reprendre votre aventure sauvegardée'
       : 'Aucune sauvegarde trouvée';
+  }
+
+  public syncAudioPrefs(prefs: AudioPrefs): void {
+    this.pauseMuteBtn.textContent = prefs.muted ? '🔇 Muet (Actif)' : '🔊 Son actif';
+    this.pauseMuteBtn.classList.toggle('is-muted', prefs.muted);
+    for (const bus of PAUSE_AUDIO_BUSES) {
+      const ref = this.pauseAudioSliders[bus.key];
+      const pct = Math.round(Math.max(0, Math.min(1, prefs[bus.key])) * 100);
+      const pctStr = String(pct);
+      if (ref.input.value !== pctStr) {
+        ref.input.value = pctStr;
+      }
+      ref.valueEl.textContent = `${pct} %`;
+    }
   }
 
   public setPortrait(id: SpeakerPortraitId, dataUrl: string): void {
@@ -538,20 +871,23 @@ export class ScreensController {
     }
     this.zoneBannerEl.textContent = label;
     this.zoneBannerEl.style.transition = 'none';
+    this.zoneBannerEl.style.opacity = '0';
+    this.zoneBannerEl.style.transform = 'translate(-50%, -44%)';
+    void this.zoneBannerEl.offsetWidth;
+    this.zoneBannerEl.style.transition = 'opacity 0.38s ease, transform 0.38s ease';
     this.zoneBannerEl.style.opacity = '1';
     this.zoneBannerEl.style.transform = 'translate(-50%, -50%)';
-    void this.zoneBannerEl.offsetWidth;
-    this.zoneBannerEl.style.transition = 'opacity 0.42s ease, transform 0.42s ease';
 
     this.zoneBannerHoldTimer = window.setTimeout(() => {
       this.zoneBannerHoldTimer = null;
+      this.zoneBannerEl.style.transition = 'opacity 0.45s ease, transform 0.45s ease';
       this.zoneBannerEl.style.opacity = '0';
       this.zoneBannerEl.style.transform = 'translate(-50%, -56%)';
       this.zoneBannerClearTimer = window.setTimeout(() => {
         this.zoneBannerClearTimer = null;
         this.zoneBannerEl.textContent = '';
-      }, 450);
-    }, 1200);
+      }, 460);
+    }, 1450);
   }
 
   /**
@@ -598,6 +934,8 @@ export class ScreensController {
         this.showTransitionOverlay('Zzz... Miaou !', 1050);
       } else if (ev.type === 'zone_transition') {
         this.showZoneBanner(getZoneBannerName(ev.zoneId, ev.islandId));
+      } else if (ev.type === 'ship_disembarked' && ev.islandId) {
+        this.showZoneBanner(getZoneBannerName('overworld', ev.islandId));
       }
     }
   }
@@ -630,11 +968,67 @@ export class ScreensController {
       }
     }
 
-    // 2. Menu Pause
+    // 2. Menu Pause & Options
     const pauseVisible = state.screen === 'paused' || state.activeModal === 'pause';
     if (pauseVisible !== this.lastPauseVisible) {
       this.lastPauseVisible = pauseVisible;
       this.pauseEl.classList.toggle('is-hidden', !pauseVisible);
+    }
+
+    const opts = state.options;
+    if (opts) {
+      const shakePct = Math.round(Math.max(0, Math.min(1, opts.screenShakeIntensity ?? 1)) * 100);
+      const particlePct = Math.round(Math.max(0.5, Math.min(1.5, opts.particleDensity ?? 1)) * 100);
+      const gQual = opts.graphicsQuality ?? 'ultra';
+      const bloomOn = opts.bloomEnabled !== false;
+      const ssaoOn = opts.ssaoEnabled !== false;
+      const tiltOn = opts.tiltShiftEnabled !== false;
+      const optKey = `${opts.wildlifeDensity}|${shakePct}|${opts.showDamageNumbers ? 1 : 0}|${gQual}|${bloomOn ? 1 : 0}|${ssaoOn ? 1 : 0}|${tiltOn ? 1 : 0}|${particlePct}`;
+      if (optKey !== this.lastOptionsKey) {
+        this.lastOptionsKey = optKey;
+        const shakeStr = String(shakePct);
+        if (this.screenShakeInput.value !== shakeStr) {
+          this.screenShakeInput.value = shakeStr;
+        }
+        this.screenShakeValueEl.textContent = `${shakePct} %`;
+
+        for (const opt of WILDLIFE_OPTIONS) {
+          const active = opts.wildlifeDensity === opt.value;
+          this.wildlifeButtons[opt.value].classList.toggle('is-active', active);
+          this.wildlifeButtons[opt.value].setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+
+        const showDmg = opts.showDamageNumbers !== false;
+        this.damageNumbersBtn.textContent = showDmg ? 'Activé' : 'Désactivé';
+        this.damageNumbersBtn.classList.toggle('is-on', showDmg);
+        this.damageNumbersBtn.classList.toggle('is-off', !showDmg);
+        this.damageNumbersBtn.setAttribute('aria-pressed', showDmg ? 'true' : 'false');
+
+        for (const opt of GRAPHICS_QUALITY_OPTIONS) {
+          const active = gQual === opt.value;
+          this.graphicsQualityButtons[opt.value].classList.toggle('is-active', active);
+          this.graphicsQualityButtons[opt.value].setAttribute(
+            'aria-pressed',
+            active ? 'true' : 'false',
+          );
+        }
+
+        const syncToggle = (btn: HTMLButtonElement, on: boolean): void => {
+          btn.textContent = on ? 'Activé' : 'Désactivé';
+          btn.classList.toggle('is-on', on);
+          btn.classList.toggle('is-off', !on);
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        };
+        syncToggle(this.bloomToggleBtn, bloomOn);
+        syncToggle(this.ssaoToggleBtn, ssaoOn);
+        syncToggle(this.tiltShiftToggleBtn, tiltOn);
+
+        const pStr = String(particlePct);
+        if (this.particleDensityInput.value !== pStr) {
+          this.particleDensityInput.value = pStr;
+        }
+        this.particleDensityValueEl.textContent = `${particlePct} %`;
+      }
     }
 
     // 3. Stats de l'écran de Victoire
@@ -713,6 +1107,9 @@ export class ScreensController {
   }
 
   public dispose(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.onTitleKeyDown);
+    }
     this.clearZoneBanner();
     if (this.manualFadeTimer !== null) {
       window.clearTimeout(this.manualFadeTimer);

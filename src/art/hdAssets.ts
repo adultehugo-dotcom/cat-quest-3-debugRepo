@@ -41,6 +41,41 @@ export type HdEnemySheetKey =
   | 'boss_rat_king'
   | 'boss_dragon_claw';
 
+/**
+ * Associe n'importe quel archétype ennemi (16 types incluant nouveaux biomes & mini-boss)
+ * à une clé de spritesheet 2D de repli existante (zéro 404). En jeu, les ennemis sont rendus en vraie 3D .glb.
+ */
+export function resolveEnemyFallbackSheetKey(typeId: string): HdEnemySheetKey {
+  switch (typeId) {
+    case 'slime_yarn':
+    case 'mouse_goblin':
+    case 'thorn_wolf':
+    case 'fishbone_skeleton':
+    case 'frost_golem':
+    case 'boss_rat_king':
+    case 'boss_dragon_claw':
+      return typeId;
+    case 'corsair_crab':
+      return 'mouse_goblin';
+    case 'swamp_toad':
+      return 'slime_yarn';
+    case 'dune_viper':
+      return 'thorn_wolf';
+    case 'obsidian_spider':
+      return 'fishbone_skeleton';
+    case 'lava_knight':
+      return 'frost_golem';
+    case 'boss_corsair_captain':
+    case 'boss_swamp_hydra':
+      return 'boss_rat_king';
+    case 'boss_sand_sphinx':
+    case 'boss_frost_colossus':
+      return 'boss_dragon_claw';
+    default:
+      return 'slime_yarn';
+  }
+}
+
 export type HdEquipmentKey =
   | 'armor_tunic'
   | 'armor_mail'
@@ -56,15 +91,6 @@ export type HdEquipmentKey =
   | 'blade_dragon'
   | 'shield_wood'
   | 'shield_knight'
-  | 'trinket_yarn'
-  | 'boots_leather'
-  | 'boots_iron'
-  | 'boots_arcane'
-  | 'boots_dragon'
-  | 'gloves_leather'
-  | 'gloves_iron'
-  | 'gloves_arcane'
-  | 'gloves_dragon'
   | 'cape_traveler'
   | 'cape_knight'
   | 'cape_starlight'
@@ -592,7 +618,7 @@ export const HD_ENEMY_PHASE2_SHEET_FILES: Partial<Record<HdEnemySheetKey, string
 /** Textures planes de tissu de cape dédiées au maillage Verlet 3D (vide par défaut -> zéro 404) */
 export const HD_CAPE_FABRIC_FILES: Partial<Record<HdCapeKey, string>> = {};
 
-/** Pièces d'équipement modulaires externes séparées (8 emplacements actifs, aucune arme secondaire) */
+/** Pièces d'équipement modulaires externes séparées (5 emplacements actifs, aucune arme secondaire) */
 export const HD_EQUIPMENT_FILES: Record<HdEquipmentKey, string> = {
   armor_tunic: 'assets/equipment/armor_tunic.png',
   armor_mail: 'assets/equipment/armor_mail.png',
@@ -608,15 +634,6 @@ export const HD_EQUIPMENT_FILES: Record<HdEquipmentKey, string> = {
   blade_dragon: 'assets/equipment/blade_dragon.png',
   shield_wood: 'assets/equipment/shield_wood.png',
   shield_knight: 'assets/equipment/shield_knight.png',
-  trinket_yarn: 'assets/equipment/trinket_yarn.png',
-  boots_leather: 'assets/equipment/boots_leather.png',
-  boots_iron: 'assets/equipment/boots_iron.png',
-  boots_arcane: 'assets/equipment/boots_arcane.png',
-  boots_dragon: 'assets/equipment/boots_dragon.png',
-  gloves_leather: 'assets/equipment/gloves_leather.png',
-  gloves_iron: 'assets/equipment/gloves_iron.png',
-  gloves_arcane: 'assets/equipment/gloves_arcane.png',
-  gloves_dragon: 'assets/equipment/gloves_dragon.png',
   cape_traveler: 'assets/equipment/cape_traveler.png',
   cape_knight: 'assets/equipment/cape_knight.png',
   cape_starlight: 'assets/equipment/cape_starlight.png',

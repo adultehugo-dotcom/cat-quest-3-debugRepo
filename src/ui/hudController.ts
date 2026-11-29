@@ -1,3 +1,4 @@
+import { STATUS_DISPLAY_LABELS } from '../data/bestiaryData';
 import { DUNGEONS } from '../data/dungeonsData';
 import { getEquipmentDefinition } from '../data/equipmentData';
 import { QUESTS } from '../data/questsData';
@@ -6,13 +7,17 @@ import { getBiomeAt } from '../data/worldData';
 import { getBiomeAtNewIsland, NEW_ISLANDS } from '../data/worldIslands';
 import {
   MAX_PLAYER_LEVEL,
+  type AudioBusVolumes,
+  type AudioPrefs,
   type EnemyInstance,
   type GameEvent,
   type GameState,
   type SpellId,
+  type StatusEffectId,
 } from '../game/types';
 
 export type ToastVariant = 'info' | 'gold' | 'epic' | 'quest' | 'level' | 'warning';
+export type AudioBusKey = keyof AudioBusVolumes;
 
 export interface HudCallbacks {
   onCastSpell: (spellId: SpellId) => void;
@@ -20,8 +25,114 @@ export interface HudCallbacks {
   onToggleInventory: () => void;
   onToggleMap: () => void;
   onToggleMute: () => void;
+  onSetAudioBus?: (bus: AudioBusKey, volume: number) => void;
   onTogglePause: () => void;
   onOpenQuests?: () => void;
+}
+
+interface EffectVisualMeta {
+  icon: string;
+  label: string;
+  color: string;
+  kind: 'buff' | 'debuff';
+  detail: string;
+}
+
+const HERO_BUFF_META: Readonly<Record<'aegis' | 'regen' | 'reflex', EffectVisualMeta>> = {
+  aegis: {
+    icon: '🛡️',
+    label: 'Égide de Ronron',
+    color: '#3cd8eb',
+    kind: 'buff',
+    detail: 'Barrière protectrice absorbant les dégâts',
+  },
+  regen: {
+    icon: '💚',
+    label: 'Soin-velours',
+    color: '#5ce67a',
+    kind: 'buff',
+    detail: 'Régénération continue de PV',
+  },
+  reflex: {
+    icon: '⚡',
+    label: 'Réflexe félin',
+    color: '#ffd859',
+    kind: 'buff',
+    detail: 'Bonus +35 % dégâts sur la prochaine attaque',
+  },
+};
+
+const STATUS_EFFECT_META: Readonly<Record<StatusEffectId, EffectVisualMeta>> = {
+  burn: {
+    icon: '🔥',
+    label: STATUS_DISPLAY_LABELS.burn,
+    color: '#ff6b2b',
+    kind: 'debuff',
+    detail: 'Dégâts de feu périodiques (roulade pour atténuer)',
+  },
+  chill: {
+    icon: '❄️',
+    label: STATUS_DISPLAY_LABELS.chill,
+    color: '#38bdf8',
+    kind: 'debuff',
+    detail: 'Vitesse de déplacement réduite',
+  },
+  poison: {
+    icon: '☠️',
+    label: STATUS_DISPLAY_LABELS.poison,
+    color: '#4ade80',
+    kind: 'debuff',
+    detail: 'Dégâts toxiques périodiques',
+  },
+  bleed: {
+    icon: '🩸',
+    label: STATUS_DISPLAY_LABELS.bleed,
+    color: '#f43f5e',
+    kind: 'debuff',
+    detail: 'Dégâts accrus lors des déplacements',
+  },
+  stun: {
+    icon: '💫',
+    label: STATUS_DISPLAY_LABELS.stun,
+    color: '#facc15',
+    kind: 'debuff',
+    detail: 'Actions temporairement interrompues',
+  },
+  shock: {
+    icon: '⚡',
+    label: STATUS_DISPLAY_LABELS.shock,
+    color: '#fde047',
+    kind: 'debuff',
+    detail: 'Dégâts subis augmentés de +15 %',
+  },
+  curse: {
+    icon: '👁️',
+    label: STATUS_DISPLAY_LABELS.curse,
+    color: '#a855f7',
+    kind: 'debuff',
+    detail: 'Dégâts infligés -20 %, dégâts subis +15 %',
+  },
+};
+
+const MAX_HUD_EFFECT_CHIPS = 10;
+const MAX_BOSS_STATUS_PILLS = 5;
+
+const AUDIO_BUS_CONTROLS: ReadonlyArray<{ key: AudioBusKey; label: string }> = [
+  { key: 'master', label: 'Principal' },
+  { key: 'music', label: 'Musique' },
+  { key: 'sfx', label: 'Effets SFX' },
+  { key: 'ambience', label: 'Ambiance & Météo' },
+];
+
+interface EffectChipRef {
+  el: HTMLDivElement;
+  iconEl: HTMLSpanElement;
+  timeEl: HTMLSpanElement;
+}
+
+interface AudioSliderRef {
+  input: HTMLInputElement;
+  valueEl: HTMLSpanElement;
 }
 
 interface SpellSlotRefs {
@@ -62,7 +173,7 @@ const HUD_SPELL_PNG_IDS: ReadonlySet<SpellId> = new Set([
 
 function getSpellSlotIconMarkup(spellId: SpellId): string {
   if (HUD_SPELL_PNG_IDS.has(spellId)) {
-    return `<img class="spell-slot-icon spell-slot-icon--img" src="/assets/icons/spells/${spellId}.png" alt="" />`;
+    return `<img class="spell-slot-icon spell-slot-icon--img" src="./assets/icons/spells/${spellId}.png" alt="" />`;
   }
   return getSpellSvgMarkup(spellId);
 }
@@ -187,9 +298,13 @@ function getZoneDisplayName(state: GameState): string {
     case 'mountain':
       return 'Griffe-de-Roc';
     case 'mystic':
-      return 'Sanctuaire des Ronrons Oubliés';
+      return 'Marais des Moustaches Brumeuses';
     case 'wild':
       return 'Terres des Griffes Sauvages';
+    case 'desert':
+      return 'Désert des Dunes Dorées';
+    case 'volcanic':
+      return 'Terres Volcaniques de Drak-Miaou';
   }
 }
 
@@ -237,15 +352,24 @@ export class HudController {
   private readonly mpText: HTMLSpanElement;
   private readonly xpFill: HTMLDivElement;
   private readonly xpText: HTMLSpanElement;
+  private readonly effectsBar: HTMLDivElement;
+  private readonly effectChips: EffectChipRef[] = [];
 
   private readonly bossBox: HTMLDivElement;
   private readonly bossName: HTMLSpanElement;
   private readonly bossPhase: HTMLSpanElement;
   private readonly bossFill: HTMLDivElement;
   private readonly bossHpText: HTMLDivElement;
+  private readonly bossStatusesBar: HTMLDivElement;
+  private readonly bossStatusPills: HTMLSpanElement[] = [];
 
   private readonly muteBtn: HTMLButtonElement;
   private readonly muteIcon: HTMLSpanElement;
+  private readonly audioPopover: HTMLDivElement;
+  private readonly popoverMuteBtn: HTMLButtonElement;
+  private readonly audioSliders: Record<AudioBusKey, AudioSliderRef>;
+  private audioPopoverOpen = false;
+  private readonly onDocPointerDown: (e: MouseEvent) => void;
 
   private readonly questCard: HTMLDivElement;
   private readonly questBadge: HTMLSpanElement;
@@ -259,6 +383,7 @@ export class HudController {
   private readonly spellBar: HTMLDivElement;
 
   private readonly toastStack: HTMLDivElement;
+  private readonly lowHpVignette: HTMLDivElement;
   private readonly spellSlots: Record<SpellId, SpellSlotRefs>;
 
   // Cache de valeurs pour éviter tout thrashing DOM à 60 FPS
@@ -271,6 +396,7 @@ export class HudController {
   private lastMpStr = '';
   private lastXpStr = '';
   private lastLowHp = false;
+  private lastEffectsSignature = '';
   private lastBossSignature = '';
   private lastQuestSignature = '';
   private lastPromptText = '';
@@ -321,7 +447,7 @@ export class HudController {
     this.goldPill = document.createElement('div');
     this.goldPill.className = 'hud-gold-pill';
     this.goldPill.innerHTML =
-      '<img class="hud-ui-icon hud-ui-icon--sm" src="/assets/icons/ui/gold.png" alt="" aria-hidden="true" />';
+      '<img class="hud-ui-icon hud-ui-icon--sm" src="./assets/icons/ui/gold.png" alt="" aria-hidden="true" />';
     this.goldValueEl = document.createElement('span');
     this.goldValueEl.textContent = '0 Or';
     this.goldPill.appendChild(this.goldValueEl);
@@ -369,13 +495,30 @@ export class HudController {
     xpOverlay.appendChild(this.xpText);
     xpTrack.append(this.xpFill, xpOverlay);
 
+    // Barre d'effets actifs (buffs & débuffs) avec jauge circulaire temps réel
+    this.effectsBar = document.createElement('div');
+    this.effectsBar.className = 'hud-effects-bar is-hidden';
+    this.effectsBar.setAttribute('aria-label', 'Effets actifs');
+    for (let i = 0; i < MAX_HUD_EFFECT_CHIPS; i++) {
+      const chip = document.createElement('div');
+      chip.className = 'hud-effect-chip is-hidden';
+      const iconEl = document.createElement('span');
+      iconEl.className = 'hud-effect-icon';
+      iconEl.setAttribute('aria-hidden', 'true');
+      const timeEl = document.createElement('span');
+      timeEl.className = 'hud-effect-time';
+      chip.append(iconEl, timeEl);
+      this.effectsBar.appendChild(chip);
+      this.effectChips.push({ el: chip, iconEl, timeEl });
+    }
+
     // Badge Clé Runique
     this.keyBadge = document.createElement('div');
     this.keyBadge.className = 'hud-key-badge is-hidden';
     this.keyBadge.innerHTML =
-      '<img class="hud-ui-icon hud-ui-icon--sm" src="/assets/icons/ui/key.png" alt="" aria-hidden="true" /><span>Clé Runique</span>';
+      '<img class="hud-ui-icon hud-ui-icon--sm" src="./assets/icons/ui/key.png" alt="" aria-hidden="true" /><span>Clé Runique</span>';
 
-    barsCol.append(metaRow, this.hpTrack, mpTrack, xpTrack, this.keyBadge);
+    barsCol.append(metaRow, this.hpTrack, mpTrack, xpTrack, this.effectsBar, this.keyBadge);
     heroPanel.append(portraitWrap, barsCol);
 
     // --- 2. Haut-Centre : Barre Boss ---
@@ -398,29 +541,43 @@ export class HudController {
     this.bossHpText.className = 'hud-boss-hp-text';
     bossTrack.append(this.bossFill, this.bossHpText);
 
-    this.bossBox.append(bossHeader, bossTrack);
+    this.bossStatusesBar = document.createElement('div');
+    this.bossStatusesBar.className = 'hud-boss-statuses is-hidden';
+    for (let i = 0; i < MAX_BOSS_STATUS_PILLS; i++) {
+      const pill = document.createElement('span');
+      pill.className = 'hud-boss-status-pill is-hidden';
+      this.bossStatusesBar.appendChild(pill);
+      this.bossStatusPills.push(pill);
+    }
 
-    // --- 3. Haut-Droite : Boutons rapides + Encart Quête ---
+    this.bossBox.append(bossHeader, bossTrack, this.bossStatusesBar);
+
+    // --- 3. Haut-Droite : Boutons rapides + Popover Audio + Encart Quête ---
     const topRight = document.createElement('div');
     topRight.className = 'hud-top-right';
+
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'hud-actions-wrap';
 
     const actionsRow = document.createElement('div');
     actionsRow.className = 'hud-actions';
 
     const invBtn = this.createHudActionButton(
-      '/assets/icons/ui/inventory.png',
+      './assets/icons/ui/inventory.png',
       'I',
       'Inventaire & Équipement (I)',
       () => {
+        this.setAudioPopoverOpen(false);
         this.callbacks.onToggleInventory();
       },
       true,
     );
     const mapBtn = this.createHudActionButton(
-      '/assets/icons/ui/map.png',
+      './assets/icons/ui/map.png',
       'M',
       'Carte du Monde (M)',
       () => {
+        this.setAudioPopoverOpen(false);
         this.callbacks.onToggleMap();
       },
       true,
@@ -429,28 +586,102 @@ export class HudController {
     this.muteBtn = document.createElement('button');
     this.muteBtn.type = 'button';
     this.muteBtn.className = 'hud-btn';
-    this.muteBtn.title = 'Activer / Couper le son';
-    this.muteBtn.setAttribute('aria-label', 'Audio');
+    this.muteBtn.title = 'Mixeur audio rapide (4 bus + Muet)';
+    this.muteBtn.setAttribute('aria-label', 'Mixeur audio');
+    this.muteBtn.setAttribute('aria-expanded', 'false');
     this.muteIcon = document.createElement('span');
     this.muteIcon.textContent = '🔊';
     this.muteBtn.appendChild(this.muteIcon);
     this.muteBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.triggerElementPulse(this.muteBtn, 'is-clicked', 220);
-      this.callbacks.onToggleMute();
+      this.setAudioPopoverOpen(!this.audioPopoverOpen);
     });
 
-    const pauseBtn = this.createHudActionButton('⏸️', 'Éch', 'Pause (Échap)', () => {
+    const pauseBtn = this.createHudActionButton('⏸️', 'Éch', 'Pause & Options (Échap)', () => {
+      this.setAudioPopoverOpen(false);
       this.callbacks.onTogglePause();
     });
 
     actionsRow.append(invBtn, mapBtn, this.muteBtn, pauseBtn);
 
+    // Popover rapide Mixeur Audio 4 bus synchronisé avec Options
+    this.audioPopover = document.createElement('div');
+    this.audioPopover.className = 'parchment-panel hud-audio-popover is-hidden';
+    this.audioPopover.setAttribute('role', 'dialog');
+    this.audioPopover.setAttribute('aria-label', 'Mixeur Audio Rapide');
+    this.audioPopover.addEventListener('click', (e) => e.stopPropagation());
+
+    const popHead = document.createElement('div');
+    popHead.className = 'hud-audio-popover-head';
+    const popTitle = document.createElement('span');
+    popTitle.className = 'hud-audio-popover-title';
+    popTitle.textContent = '🔊 Mixeur Audio';
+    this.popoverMuteBtn = document.createElement('button');
+    this.popoverMuteBtn.type = 'button';
+    this.popoverMuteBtn.className = 'wood-btn wood-btn--small hud-audio-mute-btn';
+    this.popoverMuteBtn.textContent = 'Muet';
+    this.popoverMuteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onToggleMute();
+    });
+    popHead.append(popTitle, this.popoverMuteBtn);
+
+    const slidersWrap = document.createElement('div');
+    slidersWrap.className = 'hud-audio-sliders';
+    const slidersMap = {} as Record<AudioBusKey, AudioSliderRef>;
+    for (const item of AUDIO_BUS_CONTROLS) {
+      const row = document.createElement('label');
+      row.className = 'hud-audio-row';
+
+      const rowHead = document.createElement('div');
+      rowHead.className = 'hud-audio-row-head';
+      const lbl = document.createElement('span');
+      lbl.textContent = item.label;
+      const valEl = document.createElement('span');
+      valEl.className = 'hud-audio-row-val';
+      valEl.textContent = '100 %';
+      rowHead.append(lbl, valEl);
+
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = '0';
+      input.max = '100';
+      input.step = '1';
+      input.value = item.key === 'master' ? '85' : '100';
+      input.className = 'felingard-range';
+      input.setAttribute('aria-label', `Volume ${item.label}`);
+      input.dataset.audioBus = item.key;
+      input.addEventListener('input', () => {
+        const pct = Math.max(0, Math.min(100, Number(input.value) || 0));
+        valEl.textContent = `${pct} %`;
+        this.callbacks.onSetAudioBus?.(item.key, pct / 100);
+      });
+
+      row.append(rowHead, input);
+      slidersWrap.appendChild(row);
+      slidersMap[item.key] = { input, valueEl: valEl };
+    }
+    this.audioSliders = slidersMap;
+    this.audioPopover.append(popHead, slidersWrap);
+
+    actionsWrap.append(actionsRow, this.audioPopover);
+
+    this.onDocPointerDown = (e: MouseEvent) => {
+      if (!this.audioPopoverOpen) return;
+      const target = e.target as Node | null;
+      if (target && !actionsWrap.contains(target)) {
+        this.setAudioPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', this.onDocPointerDown);
+
     this.questCard = document.createElement('div');
     this.questCard.className = 'hud-quest-card';
-    this.questCard.title = 'Cliquer pour ouvrir le Panneau de Quêtes';
+    this.questCard.title = 'Cliquer pour ouvrir le Journal (Quêtes & Bestiaire)';
     this.questCard.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.setAudioPopoverOpen(false);
       this.callbacks.onOpenQuests?.();
     });
 
@@ -469,7 +700,7 @@ export class HudController {
     this.questObj.className = 'hud-quest-obj';
     this.questCard.append(questTop, this.questTitle, this.questObj);
 
-    topRight.append(actionsRow, this.questCard);
+    topRight.append(actionsWrap, this.questCard);
 
     // --- 4. Bas-Centre : Prompt Contextuel + Barre des 4 Sorts ---
     const bottomCenter = document.createElement('div');
@@ -550,11 +781,22 @@ export class HudController {
 
     bottomCenter.append(this.promptBtn, this.spellBar);
 
-    // --- 5. Toasts ---
+    // --- 5. Toasts & Vignette PV bas ---
     this.toastStack = document.createElement('div');
     this.toastStack.className = 'toast-stack';
 
-    this.rootEl.append(heroPanel, this.bossBox, topRight, bottomCenter, this.toastStack);
+    this.lowHpVignette = document.createElement('div');
+    this.lowHpVignette.className = 'hud-low-hp-vignette';
+    this.lowHpVignette.setAttribute('aria-hidden', 'true');
+
+    this.rootEl.append(
+      this.lowHpVignette,
+      heroPanel,
+      this.bossBox,
+      topRight,
+      bottomCenter,
+      this.toastStack,
+    );
     this.container.appendChild(this.rootEl);
   }
 
@@ -566,13 +808,41 @@ export class HudController {
   public setMuted(muted: boolean): void {
     this.muteIcon.textContent = muted ? '🔇' : '🔊';
     this.muteBtn.classList.toggle('is-muted', muted);
-    this.muteBtn.title = muted ? 'Son coupé — Cliquer pour réactiver' : 'Couper le son';
+    this.muteBtn.title = muted
+      ? 'Son coupé — Cliquer pour ouvrir le mixeur'
+      : 'Mixeur audio rapide (4 bus + Muet)';
+    this.popoverMuteBtn.textContent = muted ? '🔇 Muet (Actif)' : '🔊 Muet';
+    this.popoverMuteBtn.classList.toggle('is-muted', muted);
+  }
+
+  public syncAudioPrefs(prefs: AudioPrefs): void {
+    this.setMuted(prefs.muted);
+    for (const item of AUDIO_BUS_CONTROLS) {
+      const ref = this.audioSliders[item.key];
+      const pct = Math.round(Math.max(0, Math.min(1, prefs[item.key])) * 100);
+      const pctStr = String(pct);
+      if (ref.input.value !== pctStr) {
+        ref.input.value = pctStr;
+      }
+      ref.valueEl.textContent = `${pct} %`;
+    }
+  }
+
+  public setAudioPopoverOpen(open: boolean): void {
+    if (open === this.audioPopoverOpen) return;
+    this.audioPopoverOpen = open;
+    this.audioPopover.classList.toggle('is-hidden', !open);
+    this.muteBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    this.muteBtn.classList.toggle('is-open', open);
   }
 
   public setVisible(visible: boolean): void {
     if (visible === this.lastVisible) return;
     this.lastVisible = visible;
     this.rootEl.classList.toggle('is-hidden', !visible);
+    if (!visible) {
+      this.setAudioPopoverOpen(false);
+    }
   }
 
   /**
@@ -707,6 +977,9 @@ export class HudController {
   public update(state: GameState): void {
     const shouldShow = state.screen === 'playing' || state.screen === 'paused';
     const wasVisible = this.lastVisible;
+    if (this.audioPopoverOpen && (state.activeModal !== 'none' || state.screen !== 'playing')) {
+      this.setAudioPopoverOpen(false);
+    }
 
     // Synchronise la visibilité de la barre des sorts avant d'afficher le HUD
     // afin d'éviter tout flash fugace lors d'une Nouvelle Partie (dialogue d'intro immédiat)
@@ -782,10 +1055,17 @@ export class HudController {
       this.hpFill.style.width = `${(hpRatio * 100).toFixed(1)}%`;
     }
     this.hpTrack.classList.toggle('has-shield', shieldCur > 0);
-    const isLowHp = hpRatio > 0 && hpRatio < 0.28;
+    const isLowHp = state.lowHpActive ?? (hpRatio > 0 && hpRatio < 0.2);
     if (isLowHp !== this.lastLowHp) {
       this.lastLowHp = isLowHp;
       this.hpTrack.classList.toggle('is-low-hp', isLowHp);
+      this.lowHpVignette.classList.toggle('is-active', isLowHp);
+    }
+    if (isLowHp) {
+      this.lowHpVignette.style.setProperty(
+        '--low-hp-intensity',
+        (state.lowHpIntensity ?? 0.5).toFixed(2),
+      );
     }
 
     // PM
@@ -811,7 +1091,10 @@ export class HudController {
       this.xpFill.style.width = `${(xpRatio * 100).toFixed(1)}%`;
     }
 
-    // Barre de Boss conditionnelle
+    // Barre d'effets actifs du héros (buffs & débuffs)
+    this.updateHeroEffects(state);
+
+    // Barre de Boss conditionnelle (+ statuts actifs)
     this.updateBossBar(state);
 
     // Encart Quête active
@@ -859,6 +1142,7 @@ export class HudController {
   }
 
   public dispose(): void {
+    document.removeEventListener('mousedown', this.onDocPointerDown);
     if (this.goldBumpTimer !== null) {
       window.clearTimeout(this.goldBumpTimer);
       this.goldBumpTimer = null;
@@ -928,6 +1212,84 @@ export class HudController {
     return btn;
   }
 
+  private updateHeroEffects(state: GameState): void {
+    const p = state.player;
+    const entries: Array<{
+      id: string;
+      meta: EffectVisualMeta;
+      remainingSec: number;
+      durationSec: number;
+    }> = [];
+
+    if ((p.shieldTimer ?? 0) > 0.05 && (p.shieldHp ?? 0) > 0) {
+      entries.push({
+        id: 'buff_aegis',
+        meta: HERO_BUFF_META.aegis,
+        remainingSec: p.shieldTimer ?? 0,
+        durationSec: SPELLS.aegis_purr.shieldDuration ?? 8,
+      });
+    }
+    if (p.regenTimer > 0.05) {
+      entries.push({
+        id: 'buff_regen',
+        meta: HERO_BUFF_META.regen,
+        remainingSec: p.regenTimer,
+        durationSec: SPELLS.healing_paw.regenDuration ?? 5,
+      });
+    }
+    if ((p.perfectDodgeBuffTimer ?? 0) > 0.05) {
+      entries.push({
+        id: 'buff_reflex',
+        meta: HERO_BUFF_META.reflex,
+        remainingSec: p.perfectDodgeBuffTimer ?? 0,
+        durationSec: 4,
+      });
+    }
+    if (p.activeStatuses && p.activeStatuses.length > 0) {
+      for (const st of p.activeStatuses) {
+        if (st.remainingSec <= 0.04) continue;
+        const meta = STATUS_EFFECT_META[st.id];
+        if (!meta) continue;
+        entries.push({
+          id: `status_${st.id}`,
+          meta,
+          remainingSec: st.remainingSec,
+          durationSec: Math.max(0.1, st.durationSec || st.remainingSec),
+        });
+      }
+    }
+
+    const sig =
+      entries.length === 0
+        ? 'none'
+        : entries
+            .slice(0, MAX_HUD_EFFECT_CHIPS)
+            .map((e) => `${e.id}:${Math.round(e.remainingSec * 10)}`)
+            .join('|');
+    if (sig === this.lastEffectsSignature) return;
+    this.lastEffectsSignature = sig;
+
+    this.effectsBar.classList.toggle('is-hidden', entries.length === 0);
+    for (let i = 0; i < MAX_HUD_EFFECT_CHIPS; i++) {
+      const ref = this.effectChips[i];
+      const item = entries[i];
+      if (!item) {
+        ref.el.classList.add('is-hidden');
+        continue;
+      }
+      const ratio = Math.max(0, Math.min(1, item.remainingSec / Math.max(0.1, item.durationSec)));
+      const deg = (ratio * 360).toFixed(1);
+      ref.el.className = `hud-effect-chip hud-effect-chip--${item.meta.kind}`;
+      ref.el.dataset.effectId = item.id;
+      ref.el.dataset.effectKind = item.meta.kind;
+      ref.el.style.setProperty('--effect-deg', `${deg}deg`);
+      ref.el.style.setProperty('--effect-color', item.meta.color);
+      ref.el.title = `${item.meta.label} (${item.remainingSec.toFixed(1)} s) — ${item.meta.detail}`;
+      ref.iconEl.textContent = item.meta.icon;
+      ref.timeEl.textContent = `${item.remainingSec >= 10 ? Math.ceil(item.remainingSec) : item.remainingSec.toFixed(1)}s`;
+    }
+  }
+
   private updateBossBar(state: GameState): void {
     const boss = findActiveBoss(state);
     if (!boss) {
@@ -935,13 +1297,37 @@ export class HudController {
         this.lastBossSignature = 'none';
         this.bossBox.classList.add('is-hidden');
         this.bossBox.classList.remove('is-phase-two');
+        this.bossStatusesBar.classList.add('is-hidden');
       }
       return;
     }
 
     const hpCur = Math.max(0, Math.round(boss.hp));
     const hpMax = Math.max(1, Math.round(boss.maxHp));
-    const sig = `${boss.id}|${hpCur}|${hpMax}|${boss.phase}`;
+    const statusBadges: Array<{ text: string; color: string; title: string }> = [];
+    if ((boss.staggeredTimer ?? 0) > 0.05) {
+      const sec = (boss.staggeredTimer ?? 0).toFixed(1);
+      statusBadges.push({
+        text: `💥 Bris ${sec}s`,
+        color: '#ffc83d',
+        title: `Posture brisée (${sec} s) — Dégâts +35 %`,
+      });
+    }
+    if (boss.activeStatuses) {
+      for (const st of boss.activeStatuses) {
+        if (st.remainingSec <= 0.04) continue;
+        const meta = STATUS_EFFECT_META[st.id];
+        if (!meta) continue;
+        statusBadges.push({
+          text: `${meta.icon} ${meta.label} ${st.remainingSec.toFixed(1)}s`,
+          color: meta.color,
+          title: `${meta.label} (${st.remainingSec.toFixed(1)} s)`,
+        });
+      }
+    }
+
+    const statusSig = statusBadges.map((b) => b.text).join(',');
+    const sig = `${boss.id}|${hpCur}|${hpMax}|${boss.phase}|${statusSig}`;
     if (sig === this.lastBossSignature) return;
     this.lastBossSignature = sig;
 
@@ -952,6 +1338,20 @@ export class HudController {
     this.bossPhase.textContent = boss.phase === 2 ? 'Phase 2 — Fureur !' : 'Phase 1';
     this.bossFill.style.width = `${pct.toFixed(1)}%`;
     this.bossHpText.textContent = `${hpCur} / ${hpMax} PV`;
+
+    this.bossStatusesBar.classList.toggle('is-hidden', statusBadges.length === 0);
+    for (let i = 0; i < MAX_BOSS_STATUS_PILLS; i++) {
+      const pill = this.bossStatusPills[i];
+      const badge = statusBadges[i];
+      if (!badge) {
+        pill.classList.add('is-hidden');
+        continue;
+      }
+      pill.classList.remove('is-hidden');
+      pill.textContent = badge.text;
+      pill.title = badge.title;
+      pill.style.setProperty('--status-accent', badge.color);
+    }
   }
 
   private updateQuestCard(state: GameState): void {

@@ -195,6 +195,42 @@ export const ISLAND_COAST_PROFILES: Readonly<Record<IslandId, IslandCoastProfile
       defaultAnchorageAngle: 1.74,
       blockedArcs: Object.freeze([]),
     }),
+    desert: Object.freeze({
+      id: 'desert',
+      name: NEW_ISLANDS.desert.name,
+      centerX: NEW_ISLANDS.desert.centerX,
+      centerZ: NEW_ISLANDS.desert.centerZ,
+      baseRadius: NEW_ISLANDS.desert.radius,
+      // Plage Nord face à Félingard
+      defaultAnchorageAngle: -Math.PI * 0.5,
+      // Escarpement rocheux sur la face Sud
+      blockedArcs: Object.freeze([
+        Object.freeze({
+          startAngle: 1.15,
+          endAngle: 2.05,
+          kind: 'rocks' as const,
+          cliffHeight: 2.1,
+        }),
+      ]),
+    }),
+    volcanic: Object.freeze({
+      id: 'volcanic',
+      name: NEW_ISLANDS.volcanic.name,
+      centerX: NEW_ISLANDS.volcanic.centerX,
+      centerZ: NEW_ISLANDS.volcanic.centerZ,
+      baseRadius: NEW_ISLANDS.volcanic.radius,
+      // Crique Ouest face à Félingard
+      defaultAnchorageAngle: Math.PI,
+      // Falaises volcaniques sur la face Est
+      blockedArcs: Object.freeze([
+        Object.freeze({
+          startAngle: -0.95,
+          endAngle: 0.95,
+          kind: 'cliff' as const,
+          cliffHeight: 3.0,
+        }),
+      ]),
+    }),
   });
 
 // --- Types publics de requête côtière, coque, collision & débarquement ---
@@ -621,19 +657,50 @@ function sampleSingleIslandShoreline(
 }
 
 /**
- * Échantillonne le champ de distance signée côtier agrégé sur les 6 îles :
+ * Borne supérieure exacte de perturbation harmonique radiale des îles :
+ * - Félingard : 2.2 + 1.5 + 1.0 + WATERLINE_OFFSET(0.6) = 5.3 (< 6.2)
+ * - Autres îles : 2.0 + 1.5 + 0.8 + WATERLINE_OFFSET(0.6) = 4.9 (< 6.2)
+ */
+const MAX_ISLAND_HARMONIC_PAD = 6.2;
+
+/**
+ * Échantillonne le champ de distance signée côtier agrégé sur les 8 îles :
  * - `signedDistance > 0` : en eau libre
  * - `signedDistance = 0` : sur la ligne d'eau (`R_coast + 0.60`)
  * - `signedDistance < 0` : sur la terre ferme
+ * Optimisé par élagage exact par cercle englobant (zéro perte de précision mathématique).
  */
 export function sampleShorelineField(x: number, z: number): ShorelineSample {
-  let best = sampleSingleIslandShoreline(ALL_ISLAND_IDS[0], x, z);
-  for (let i = 1; i < ALL_ISLAND_IDS.length; i++) {
-    const candidate = sampleSingleIslandShoreline(ALL_ISLAND_IDS[i], x, z);
+  const count = ALL_ISLAND_IDS.length;
+  let closestIdx = 0;
+  let closestApprox = Infinity;
+
+  for (let i = 0; i < count; i++) {
+    const p = ISLAND_COAST_PROFILES[ALL_ISLAND_IDS[i]];
+    const approx = Math.hypot(x - p.centerX, z - p.centerZ) - p.baseRadius;
+    if (approx < closestApprox) {
+      closestApprox = approx;
+      closestIdx = i;
+    }
+  }
+
+  let best = sampleSingleIslandShoreline(ALL_ISLAND_IDS[closestIdx], x, z);
+
+  for (let i = 0; i < count; i++) {
+    if (i === closestIdx) continue;
+    const id = ALL_ISLAND_IDS[i];
+    const p = ISLAND_COAST_PROFILES[id];
+    const lowerBound =
+      Math.hypot(x - p.centerX, z - p.centerZ) - (p.baseRadius + MAX_ISLAND_HARMONIC_PAD);
+    if (lowerBound >= best.signedDistance) {
+      continue;
+    }
+    const candidate = sampleSingleIslandShoreline(id, x, z);
     if (candidate.signedDistance < best.signedDistance) {
       best = candidate;
     }
   }
+
   return best;
 }
 
@@ -1061,6 +1128,11 @@ function collectIslandStaticObstacles(islandId: IslandId): CircleObstacle[] {
   }
   for (const chest of def.chests) {
     obstacles.push({ x: chest.x, z: chest.z, radius: 1.05 });
+  }
+  if (def.dungeonPortals) {
+    for (const portal of def.dungeonPortals) {
+      obstacles.push({ x: portal.x, z: portal.z, radius: portal.radius * 0.65 });
+    }
   }
   return obstacles;
 }

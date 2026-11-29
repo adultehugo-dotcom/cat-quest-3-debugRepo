@@ -241,8 +241,8 @@ describe('Voyage et exploration des îles', () => {
     expect(engine.state.nearestInteractable?.type).toBe('ship_board');
   });
 
-  it('définit des plages accostables sûres, du terrain, des ennemis et un coffre pour chacune des cinq îles', () => {
-    expect(ALL_NEW_ISLANDS).toHaveLength(5);
+  it('définit des plages accostables sûres, du terrain, des ennemis et un coffre pour chacune des sept îles', () => {
+    expect(ALL_NEW_ISLANDS).toHaveLength(7);
     for (const islandId of ALL_NEW_ISLANDS) {
       const island = NEW_ISLANDS[islandId];
       expect(island.name.length).toBeGreaterThan(0);

@@ -6,13 +6,14 @@ import { SSAOPass } from 'three/examples/jsm/postprocessing/SSAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import type { GameState, Vec2, ZoneId } from '../game/types';
+import type { GameOptions, GameState, Vec2, ZoneId } from '../game/types';
 import { DUNGEONS } from '../data/dungeonsData';
 import { DUNGEON_PALETTE } from '../art/palette';
 import {
   createTiltShiftVignettePass,
   updateTiltShiftResolution,
 } from './shaders/tiltShiftShader';
+import { createHeatDistortionPass } from './shaders/heatDistortionShader';
 import type { WeatherSnapshot } from './weatherSystem';
 import { clearSpriteLight, setSpriteLight } from './spriteLighting';
 
@@ -214,6 +215,7 @@ export class SceneManager {
   private ssaoPass: DioramaSSAOPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private tiltShiftPass: ShaderPass | null = null;
+  private heatDistortionPass: ShaderPass | null = null;
   private outputPass: OutputPass | null = null;
   private postProcessingActive = false;
 
@@ -252,6 +254,7 @@ export class SceneManager {
   private readonly isSoftwareRenderer: boolean;
   private cameraInitialized = false;
   private lastScreen: GameState['screen'] | null = null;
+  private heatDistortionNormalMap: THREE.Texture | null = null;
 
   private readonly boundResize: () => void;
 
@@ -425,6 +428,11 @@ export class SceneManager {
       composer.addPass(tiltShiftPass);
       this.tiltShiftPass = tiltShiftPass;
 
+      // 4b. Distorsion thermique CC0 (`heat_distortion_normal.png`, active uniquement pendant intro/P2/onde Drak-Miaou)
+      const heatDistortionPass = createHeatDistortionPass();
+      composer.addPass(heatDistortionPass);
+      this.heatDistortionPass = heatDistortionPass;
+
       // 5. OutputPass : ACESFilmicToneMapping (exposure 1.05) + transfert sRGB final
       const outputPass = new OutputPass();
       composer.addPass(outputPass);
@@ -448,6 +456,8 @@ export class SceneManager {
     this.bloomPass = null;
     this.tiltShiftPass?.dispose();
     this.tiltShiftPass = null;
+    this.heatDistortionPass?.dispose();
+    this.heatDistortionPass = null;
     this.outputPass?.dispose();
     this.outputPass = null;
     this.renderPass?.dispose();
@@ -597,6 +607,95 @@ export class SceneManager {
         this.tiltShiftPass.uniforms.uVignetteStrength.value = config.vignetteStrength;
       }
     }
+  }
+
+  /** Indique si WebGL tourne sur un rasterizer logiciel (SwiftShader/llvmpipe). */
+  public get isSoftwareGl(): boolean {
+    return this.isSoftwareRenderer;
+  }
+
+  /**
+   * Pré-compile les shaders de la scène active pour éviter tout micro-stutter PC.
+   * Ignoré sur rasterizer logiciel où la compilation synchrone bloquerait la frame initiale.
+   */
+  public compileShadersAsync(): void {
+    if (this.isSoftwareRenderer) return;
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } catch {
+      // Silencieux en environnement headless
+    }
+  }
+
+  /**
+   * Applique le profil de qualité PC (`ultra | high | medium | performance`)
+   * et les interrupteurs individuels (`bloomEnabled`, `ssaoEnabled`, `tiltShiftEnabled`).
+   * Sur GPU dédié PC : Ultra active tous les effets sans perte graphique ;
+   * sur SwiftShader (headless) : reste protégé pour garantir la réactivité.
+   */
+  public applyGraphicsOptions(options: GameOptions): void {
+    const preset = options.graphicsQuality ?? 'ultra';
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+
+    if (!this.isSoftwareRenderer) {
+      const targetPixelRatio =
+        preset === 'ultra'
+          ? Math.min(dpr, MAX_HARDWARE_PIXEL_RATIO)
+          : preset === 'high'
+            ? Math.min(dpr, 1.5)
+            : preset === 'medium'
+              ? Math.min(dpr, 1.25)
+              : 1.0;
+      this.renderer.setPixelRatio(targetPixelRatio);
+      this.renderer.shadowMap.enabled = preset !== 'performance';
+      this.dirLight.castShadow = preset !== 'performance';
+
+      const wantBloom = options.bloomEnabled !== false && preset !== 'performance';
+      const wantSsao =
+        options.ssaoEnabled !== false && (preset === 'ultra' || preset === 'high');
+      const wantTiltShift =
+        options.tiltShiftEnabled !== false && preset !== 'performance';
+
+      if (this.bloomPass) {
+        this.bloomPass.enabled = wantBloom;
+        this.bloomPass.strength =
+          preset === 'ultra' ? 0.34 : preset === 'high' ? 0.28 : 0.22;
+      }
+      if (this.ssaoPass) {
+        this.ssaoPass.enabled = wantSsao;
+        this.ssaoPass.setAoStrength(preset === 'ultra' ? 0.44 : 0.34);
+      }
+      if (this.tiltShiftPass) {
+        this.tiltShiftPass.enabled = wantTiltShift;
+      }
+      this.resize();
+    } else {
+      // Sur rasterizer logiciel, on conserve les passes coûteuses désactivées
+      if (this.bloomPass) this.bloomPass.enabled = false;
+      if (this.ssaoPass) this.ssaoPass.enabled = false;
+      if (this.tiltShiftPass) this.tiltShiftPass.enabled = false;
+    }
+  }
+
+  /**
+   * Contrôle la passe de distorsion thermique CC0 (`heat_distortion_normal.png`)
+   * utilisée durant l'intro, la Phase 2 et les ondes de Drak-Miaou.
+   */
+  public setHeatDistortion(intensity: number, normalMap?: THREE.Texture): void {
+    if (normalMap) {
+      this.heatDistortionNormalMap = normalMap;
+    }
+    if (!this.heatDistortionPass) return;
+
+    if (this.heatDistortionNormalMap && this.heatDistortionPass.uniforms.uNormalMap) {
+      this.heatDistortionPass.uniforms.uNormalMap.value = this.heatDistortionNormalMap;
+    }
+    const clamped = THREE.MathUtils.clamp(intensity, 0, 1);
+    if (this.heatDistortionPass.uniforms.uIntensity) {
+      this.heatDistortionPass.uniforms.uIntensity.value = clamped;
+    }
+    this.heatDistortionPass.enabled =
+      clamped > 0.005 && Boolean(this.heatDistortionPass.uniforms.uNormalMap?.value);
   }
 
   private ensureTorchPool(): void {
@@ -851,6 +950,78 @@ export class SceneManager {
       this.torchHotColor.setHex(0xffd578);
       this.torchEmberColor.setHex(0xff7729);
       this.torchBaseIntensity = 10.0;
+    } else if (dungeon.theme === 'corsair_cove') {
+      this.scene.fog = new THREE.Fog(pal.bgHex, 50, 130);
+      this.ambientLight.color.setHex(dungeon.ambientLightColor);
+      this.ambientLight.intensity = 0.42;
+
+      this.hemiLight.color.setHex(0x6fd8e8);
+      this.hemiLight.groundColor.setHex(0x1f3644);
+      this.hemiLight.intensity = 0.34;
+
+      this.dirLight.color.setHex(0xc8f4ff);
+      this.dirLight.intensity = 1.04;
+      this.dirLightOffset.set(15, 34, 18);
+      this.sunDirection.copy(this.dirLightOffset).normalize();
+
+      this.torchWarmColor.setHex(0xffb84d);
+      this.torchHotColor.setHex(0xffe184);
+      this.torchEmberColor.setHex(0xff7f2e);
+      this.torchBaseIntensity = 10.5;
+    } else if (dungeon.theme === 'sunken_sanctum') {
+      this.scene.fog = new THREE.Fog(pal.bgHex, 46, 120);
+      this.ambientLight.color.setHex(dungeon.ambientLightColor);
+      this.ambientLight.intensity = 0.38;
+
+      this.hemiLight.color.setHex(0x7be0b4);
+      this.hemiLight.groundColor.setHex(0x1a2e28);
+      this.hemiLight.intensity = 0.30;
+
+      this.dirLight.color.setHex(0xb8ffdf);
+      this.dirLight.intensity = 0.96;
+      this.dirLightOffset.set(14, 34, 18);
+      this.sunDirection.copy(this.dirLightOffset).normalize();
+
+      this.torchWarmColor.setHex(0x5ef2a8);
+      this.torchHotColor.setHex(0xa8ffd4);
+      this.torchEmberColor.setHex(0x28b878);
+      this.torchBaseIntensity = 10.2;
+    } else if (dungeon.theme === 'sphinx_tomb') {
+      this.scene.fog = new THREE.Fog(pal.bgHex, 52, 135);
+      this.ambientLight.color.setHex(dungeon.ambientLightColor);
+      this.ambientLight.intensity = 0.44;
+
+      this.hemiLight.color.setHex(0xffd78a);
+      this.hemiLight.groundColor.setHex(0x4a331c);
+      this.hemiLight.intensity = 0.34;
+
+      this.dirLight.color.setHex(0xffe6ad);
+      this.dirLight.intensity = 1.12;
+      this.dirLightOffset.set(16, 36, 20);
+      this.sunDirection.copy(this.dirLightOffset).normalize();
+
+      this.torchWarmColor.setHex(0xffb63d);
+      this.torchHotColor.setHex(0xffe68a);
+      this.torchEmberColor.setHex(0xe87c1c);
+      this.torchBaseIntensity = 11.2;
+    } else if (dungeon.theme === 'frost_forge') {
+      this.scene.fog = new THREE.Fog(pal.bgHex, 48, 128);
+      this.ambientLight.color.setHex(dungeon.ambientLightColor);
+      this.ambientLight.intensity = 0.40;
+
+      this.hemiLight.color.setHex(0xa8e0ff);
+      this.hemiLight.groundColor.setHex(0x1b2b3d);
+      this.hemiLight.intensity = 0.32;
+
+      this.dirLight.color.setHex(0xd6f0ff);
+      this.dirLight.intensity = 1.05;
+      this.dirLightOffset.set(14, 35, 19);
+      this.sunDirection.copy(this.dirLightOffset).normalize();
+
+      this.torchWarmColor.setHex(0x64d8ff);
+      this.torchHotColor.setHex(0xffb454);
+      this.torchEmberColor.setHex(0x3a9ee8);
+      this.torchBaseIntensity = 10.8;
     } else {
       this.scene.fog = new THREE.Fog(pal.bgHex, 52, 135);
       this.ambientLight.color.setHex(dungeon.ambientLightColor);
@@ -907,6 +1078,18 @@ export class SceneManager {
   }
 
   private getTargetZoom(state: GameState): number {
+    if (state.cinematic) {
+      return state.cinematic.targetZoom;
+    }
+    if (state.portalTransition) {
+      const pt = state.portalTransition;
+      if (pt.phase === 'entering') {
+        const zoomT = THREE.MathUtils.clamp((pt.elapsed - 0.3) / 0.85, 0, 1);
+        return 1.0 - 0.22 * zoomT;
+      }
+      const exitT = THREE.MathUtils.clamp(pt.elapsed / Math.max(0.05, pt.duration), 0, 1);
+      return 0.86 + 0.14 * exitT;
+    }
     if (state.zoneId === 'overworld') {
       const mode = state.ship.mode;
       if (mode === 'sailing') {
@@ -941,6 +1124,13 @@ export class SceneManager {
 
     if (this.tiltShiftPass && this.tiltShiftPass.uniforms.uTime) {
       this.tiltShiftPass.uniforms.uTime.value = this.effectTime;
+    }
+    if (
+      this.heatDistortionPass &&
+      this.heatDistortionPass.enabled &&
+      this.heatDistortionPass.uniforms.uTime
+    ) {
+      this.heatDistortionPass.uniforms.uTime.value = this.effectTime;
     }
 
     this.updateDynamicTorches(this.effectTime);
@@ -993,13 +1183,26 @@ export class SceneManager {
     const zoomAlpha = 1 - Math.exp(-zoomRate * safeDt);
     this.currentZoom += (targetZoom - this.currentZoom) * zoomAlpha;
 
-    // Cible horizontale lissée : anticipation douce de vitesse en navigation & cadrage rivage à l'accostage
+    // Cible horizontale lissée : cinématique de boss, anticipation maritime ou joueur
     let focusX = state.player.x;
     let focusZ = state.player.z;
     let desiredLeadX = 0;
     let desiredLeadZ = 0;
 
-    if (state.zoneId === 'overworld') {
+    if (state.cinematic) {
+      focusX = state.cinematic.focusX;
+      focusZ = state.cinematic.focusZ;
+    } else if (state.portalTransition) {
+      const pt = state.portalTransition;
+      if (pt.phase === 'entering') {
+        const focusT = THREE.MathUtils.clamp((pt.elapsed - 0.15) / 0.9, 0, 1);
+        focusX = state.player.x + (pt.portalX - state.player.x) * focusT;
+        focusZ = state.player.z + (pt.portalZ - state.player.z) * focusT;
+      } else {
+        focusX = state.player.x;
+        focusZ = state.player.z;
+      }
+    } else if (state.zoneId === 'overworld') {
       if (state.ship.mode === 'sailing') {
         focusX = state.ship.position.x;
         focusZ = state.ship.position.z;
@@ -1058,9 +1261,10 @@ export class SceneManager {
 
     this.lastScreen = state.screen;
 
-    // Décroissance & application du screen shake
+    // Décroissance & application du screen shake (modulé par l'option Screen-Shake 0 % - 100 %)
     this.internalShake = Math.max(0, this.internalShake - safeDt * 2.8);
-    const shakeStrength = Math.max(this.internalShake, state.screenShake);
+    const shakeOptionMult = Math.max(0, Math.min(1, state.options?.screenShakeIntensity ?? 1));
+    const shakeStrength = Math.max(this.internalShake, state.screenShake) * shakeOptionMult;
     this.shakeClock += safeDt * 58;
 
     let shakeX = 0;
@@ -1187,6 +1391,7 @@ export class SceneManager {
     this.scene.remove(this.torchGroup);
 
     this.disposePostProcessing();
+    this.heatDistortionNormalMap = null;
     if (this.envRenderTarget) {
       this.scene.environment = null;
       this.envRenderTarget.dispose();

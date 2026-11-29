@@ -3,20 +3,27 @@
 // Zéro import Three.js, 100 % testable sans DOM sous Vitest (environment: node).
 // ============================================================================
 
+import { BESTIARY_ORDER } from '../data/bestiaryData';
 import { ENEMIES } from '../data/enemiesData';
 import { EQUIPMENT } from '../data/equipmentData';
 import { SPELL_ORDER } from '../data/spellsData';
 import {
   ALL_EQUIP_SLOTS,
   AUDIO_PREFS_STORAGE_KEY,
+  GAME_OPTIONS_STORAGE_KEY,
+  MAX_FORGE_UPGRADE_LEVEL,
   MAX_PLAYER_LEVEL,
   MAX_SPELL_LEVEL,
   OPTIONAL_EQUIP_SLOTS,
   SAVE_STORAGE_KEY,
   STARTING_EQUIPMENT,
   type AudioPrefs,
+  type BestiaryEntryProgress,
+  type BestiaryState,
   type EnemyTypeId,
   type EquipSlot,
+  type ForgeUpgradeLevel,
+  type GameOptions,
   type GameState,
   type IslandId,
   type OwnedEquipment,
@@ -31,19 +38,198 @@ import {
   type SpellId,
   type StorageAdapter,
   type Vec2,
+  type WildlifeDensity,
 } from './types';
+
+export const DEFAULT_GAME_OPTIONS: GameOptions = {
+  wildlifeDensity: 'normal',
+  screenShakeIntensity: 1,
+  showDamageNumbers: true,
+  graphicsQuality: 'ultra',
+  bloomEnabled: true,
+  ssaoEnabled: true,
+  tiltShiftEnabled: true,
+  particleDensity: 1,
+};
+
+const VALID_WILDLIFE_DENSITIES: readonly WildlifeDensity[] = ['low', 'normal', 'high'];
+const VALID_GRAPHICS_QUALITIES = ['ultra', 'high', 'medium', 'performance'] as const;
+
+export function createInitialBestiaryState(): BestiaryState {
+  const bestiary = {} as BestiaryState;
+  for (const typeId of BESTIARY_ORDER) {
+    bestiary[typeId] = { defeatedCount: 0, unlocked: false };
+  }
+  return bestiary;
+}
+
+export function normalizeBestiaryState(
+  raw?: Partial<Record<EnemyTypeId, Partial<BestiaryEntryProgress>>> | null,
+  defeatedBossIds: readonly EnemyTypeId[] = [],
+): BestiaryState {
+  const state = createInitialBestiaryState();
+  if (raw && typeof raw === 'object') {
+    for (const typeId of BESTIARY_ORDER) {
+      const entry = raw[typeId];
+      if (!entry || typeof entry !== 'object') continue;
+      const count =
+        typeof entry.defeatedCount === 'number' && Number.isFinite(entry.defeatedCount)
+          ? Math.max(0, Math.floor(entry.defeatedCount))
+          : 0;
+      const unlocked = Boolean(entry.unlocked) || count > 0;
+      state[typeId] = {
+        defeatedCount: unlocked ? Math.max(1, count) : 0,
+        unlocked,
+      };
+    }
+  }
+  // Rétrocompatibilité des anciennes sauvegardes : débloque automatiquement les boss déjà vaincus
+  for (const bossId of defeatedBossIds) {
+    if (state[bossId]) {
+      state[bossId].unlocked = true;
+      state[bossId].defeatedCount = Math.max(1, state[bossId].defeatedCount);
+    }
+  }
+  return state;
+}
+
+export function normalizeGameOptions(raw?: unknown): GameOptions {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_GAME_OPTIONS };
+  }
+  const obj = raw as Record<string, unknown>;
+  const wildlifeDensity =
+    typeof obj.wildlifeDensity === 'string' &&
+    VALID_WILDLIFE_DENSITIES.includes(obj.wildlifeDensity as WildlifeDensity)
+      ? (obj.wildlifeDensity as WildlifeDensity)
+      : DEFAULT_GAME_OPTIONS.wildlifeDensity;
+  const screenShakeIntensity =
+    typeof obj.screenShakeIntensity === 'number' && Number.isFinite(obj.screenShakeIntensity)
+      ? Math.max(0, Math.min(1, Math.round(obj.screenShakeIntensity * 100) / 100))
+      : DEFAULT_GAME_OPTIONS.screenShakeIntensity;
+  const showDamageNumbers =
+    typeof obj.showDamageNumbers === 'boolean'
+      ? obj.showDamageNumbers
+      : DEFAULT_GAME_OPTIONS.showDamageNumbers;
+  const graphicsQuality =
+    typeof obj.graphicsQuality === 'string' &&
+    (VALID_GRAPHICS_QUALITIES as readonly string[]).includes(obj.graphicsQuality)
+      ? (obj.graphicsQuality as NonNullable<GameOptions['graphicsQuality']>)
+      : DEFAULT_GAME_OPTIONS.graphicsQuality;
+  const bloomEnabled =
+    typeof obj.bloomEnabled === 'boolean'
+      ? obj.bloomEnabled
+      : DEFAULT_GAME_OPTIONS.bloomEnabled;
+  const ssaoEnabled =
+    typeof obj.ssaoEnabled === 'boolean'
+      ? obj.ssaoEnabled
+      : DEFAULT_GAME_OPTIONS.ssaoEnabled;
+  const tiltShiftEnabled =
+    typeof obj.tiltShiftEnabled === 'boolean'
+      ? obj.tiltShiftEnabled
+      : DEFAULT_GAME_OPTIONS.tiltShiftEnabled;
+  const particleDensity =
+    typeof obj.particleDensity === 'number' && Number.isFinite(obj.particleDensity)
+      ? Math.max(0.25, Math.min(1.5, Math.round(obj.particleDensity * 100) / 100))
+      : DEFAULT_GAME_OPTIONS.particleDensity;
+
+  return {
+    wildlifeDensity,
+    screenShakeIntensity,
+    showDamageNumbers,
+    graphicsQuality,
+    bloomEnabled,
+    ssaoEnabled,
+    tiltShiftEnabled,
+    particleDensity,
+  };
+}
+
+const LEGACY_REMOVED_SLOTS = new Set(['boots', 'gloves', 'trinket', 'secondary_weapon']);
+const LEGACY_REMOVED_ITEM_IDS = new Set([
+  'dagger_fang',
+  'trinket_yarn',
+  'boots_leather',
+  'boots_iron',
+  'boots_arcane',
+  'boots_dragon',
+  'gloves_leather',
+  'gloves_iron',
+  'gloves_arcane',
+  'gloves_dragon',
+]);
+
+function isLegacyRemovedEquipment(key: string, item?: Record<string, unknown>): boolean {
+  if (LEGACY_REMOVED_ITEM_IDS.has(key)) return true;
+  if (item && typeof item.id === 'string' && LEGACY_REMOVED_ITEM_IDS.has(item.id)) return true;
+  if (item && typeof item.slot === 'string' && LEGACY_REMOVED_SLOTS.has(item.slot)) return true;
+  return key.startsWith('boots_') || key.startsWith('gloves_') || key.startsWith('trinket_');
+}
 
 export type StorageLike = StorageAdapter;
 
 export const DEFAULT_AUDIO_PREFS: AudioPrefs = {
   muted: false,
-  volume: 0.7,
+  volume: 0.85,
+  master: 0.85,
+  music: 1,
+  sfx: 1,
+  ambience: 1,
 };
+
+function clampAudioUnit(value: unknown, fallback: number): number {
+  if (!isFiniteNumber(value)) return fallback;
+  return Math.max(0, Math.min(1, value));
+}
+
+/**
+ * Normalise et migre de façon rétrocompatible les préférences audio
+ * (ancien format `{ muted, volume }` -> 4 bus `{ muted, volume, master, music, sfx, ambience }`).
+ */
+export function normalizeAudioPrefs(raw: unknown): AudioPrefs {
+  if (!isPlainObject(raw)) return { ...DEFAULT_AUDIO_PREFS };
+  const hasMuted = typeof raw.muted === 'boolean';
+  const hasMaster = isFiniteNumber(raw.master);
+  const hasVolume = isFiniteNumber(raw.volume);
+  if (!hasMuted && !hasMaster && !hasVolume) {
+    return { ...DEFAULT_AUDIO_PREFS };
+  }
+  const master = hasMaster
+    ? clampAudioUnit(raw.master, DEFAULT_AUDIO_PREFS.master)
+    : hasVolume
+      ? clampAudioUnit(raw.volume, DEFAULT_AUDIO_PREFS.master)
+      : DEFAULT_AUDIO_PREFS.master;
+
+  return {
+    muted: hasMuted ? (raw.muted as boolean) : DEFAULT_AUDIO_PREFS.muted,
+    volume: master,
+    master,
+    music: clampAudioUnit(raw.music, DEFAULT_AUDIO_PREFS.music),
+    sfx: clampAudioUnit(raw.sfx, DEFAULT_AUDIO_PREFS.sfx),
+    ambience: clampAudioUnit(raw.ambience, DEFAULT_AUDIO_PREFS.ambience),
+  };
+}
+
+const LEGACY_REQUIRED_QUEST_IDS: readonly QuestId[] = [
+  'main_dragon_blood',
+  'side_yarn_hunt',
+  'side_lost_blade',
+];
 
 const VALID_QUEST_IDS: readonly QuestId[] = [
   'main_dragon_blood',
   'side_yarn_hunt',
   'side_lost_blade',
+  'side_corsair_bounty',
+  'side_lighthouse_chest',
+  'side_swamp_toads',
+  'side_sunken_relic',
+  'side_dune_vipers',
+  'side_oasis_treasure',
+  'side_mountain_golems',
+  'side_frost_forges',
+  'side_obsidian_spiders',
+  'side_volcanic_vanguard',
 ];
 
 const VALID_QUEST_STATUSES: readonly QuestStatus[] = [
@@ -59,6 +245,8 @@ const VALID_ISLAND_IDS: readonly IslandId[] = [
   'mystic',
   'wild',
   'archipelago',
+  'desert',
+  'volcanic',
 ];
 
 const VALID_SHIP_MODES: readonly SavedShipMode[] = ['parked', 'sailing'];
@@ -240,8 +428,8 @@ function validateSavedShipData(rawShip: unknown): SavedShipData | null {
  */
 export function validateSaveData(raw: unknown): SaveData | null {
   if (!isPlainObject(raw)) return null;
-  if (raw.version !== 1 && raw.version !== 2) return null;
-  const version: 1 | 2 = raw.version;
+  if (raw.version !== 1 && raw.version !== 2 && raw.version !== 3) return null;
+  const version: 1 | 2 | 3 = raw.version;
   if (!isFiniteNumber(raw.timestamp) || raw.timestamp < 0) return null;
 
   // --- Player ---
@@ -292,13 +480,17 @@ export function validateSaveData(raw: unknown): SaveData | null {
     ship = validatedShip;
   }
 
-  // Equipped (rétrocompatible avec anciennes sauvegardes v1/v2 sans boots/gloves/cape ou slots optionnels)
+  // Equipped (migration silencieuse v1/v2 : les anciens emplacements boots/gloves/trinket/secondary_weapon sont ignorés)
   if (!isPlainObject(rawPlayer.equipped)) return null;
   const equipped: Record<EquipSlot, string> = { ...STARTING_EQUIPMENT };
   for (const slot of ALL_EQUIP_SLOTS) {
     const rawId = rawPlayer.equipped[slot];
     if (rawId === undefined && OPTIONAL_EQUIP_SLOTS.includes(slot)) {
       equipped[slot] = '';
+      continue;
+    }
+    if (typeof rawId === 'string' && rawId !== '' && isLegacyRemovedEquipment(rawId)) {
+      equipped[slot] = STARTING_EQUIPMENT[slot];
       continue;
     }
     if (
@@ -315,9 +507,8 @@ export function validateSaveData(raw: unknown): SaveData | null {
   const inventory: Record<string, OwnedEquipment> = {};
   for (const [key, item] of Object.entries(rawPlayer.inventory)) {
     if (!isPlainObject(item)) return null;
-    // Migration douce : l'ancienne arme secondaire est abandonnée, le reste de
-    // l'inventaire et les autres emplacements sont conservés tels quels.
-    if (key === 'dagger_fang' || item.slot === 'secondary_weapon') continue;
+    // Migration silencieuse v1/v2 : retire proprement boots, gloves, trinket et secondary_weapon
+    if (isLegacyRemovedEquipment(key, item)) continue;
     if (
       typeof item.id !== 'string' ||
       item.id !== key ||
@@ -327,16 +518,29 @@ export function validateSaveData(raw: unknown): SaveData | null {
     ) {
       return null;
     }
+    let upgradeLevel: ForgeUpgradeLevel = 0;
+    if (item.upgradeLevel !== undefined) {
+      if (
+        !isFiniteNumber(item.upgradeLevel) ||
+        !Number.isInteger(item.upgradeLevel) ||
+        item.upgradeLevel < 0 ||
+        item.upgradeLevel > MAX_FORGE_UPGRADE_LEVEL
+      ) {
+        return null;
+      }
+      upgradeLevel = item.upgradeLevel as ForgeUpgradeLevel;
+    }
     inventory[item.id] = {
       id: item.id,
       level: Math.max(1, Math.floor(item.level)),
+      upgradeLevel,
     };
   }
   // Garantit que chaque objet équipé existe dans l'inventaire
   for (const slot of ALL_EQUIP_SLOTS) {
     const id = equipped[slot];
     if (id && !inventory[id]) {
-      inventory[id] = { id, level: 1 };
+      inventory[id] = { id, level: 1, upgradeLevel: 0 };
     }
   }
 
@@ -361,11 +565,20 @@ export function validateSaveData(raw: unknown): SaveData | null {
     spellLevels[spellId] = Math.max(1, Math.min(MAX_SPELL_LEVEL, Math.floor(lv)));
   }
 
-  // --- Quests ---
+  // --- Quests (migration v1/v2 -> v3 : les 10 nouvelles quêtes de biomes démarrent 'available') ---
   if (!isPlainObject(raw.quests)) return null;
   const quests = {} as Record<QuestId, QuestProgress>;
   for (const qid of VALID_QUEST_IDS) {
     const rq = raw.quests[qid];
+    if (rq === undefined && !LEGACY_REQUIRED_QUEST_IDS.includes(qid)) {
+      quests[qid] = {
+        id: qid,
+        status: 'available',
+        stepIndex: 0,
+        counter: 0,
+      };
+      continue;
+    }
     if (!isPlainObject(rq)) return null;
     if (
       rq.id !== qid ||
@@ -429,6 +642,85 @@ export function validateSaveData(raw: unknown): SaveData | null {
     return null;
   }
 
+  // Bestiaire (optionnel pour rétrocompatibilité v1/v2)
+  let bestiary: Partial<Record<EnemyTypeId, BestiaryEntryProgress>> | undefined;
+  if (raw.bestiary !== undefined) {
+    if (!isPlainObject(raw.bestiary)) return null;
+    const cleanedBestiary: Partial<Record<EnemyTypeId, BestiaryEntryProgress>> = {};
+    for (const [key, val] of Object.entries(raw.bestiary)) {
+      if (!(key in ENEMIES)) continue;
+      if (!isPlainObject(val)) return null;
+      if (!isFiniteNumber(val.defeatedCount) || val.defeatedCount < 0) return null;
+      if (val.unlocked !== undefined && typeof val.unlocked !== 'boolean') return null;
+      const count = Math.floor(val.defeatedCount);
+      const unlocked = Boolean(val.unlocked) || count > 0;
+      cleanedBestiary[key as EnemyTypeId] = {
+        defeatedCount: unlocked ? Math.max(1, count) : 0,
+        unlocked,
+      };
+    }
+    bestiary = cleanedBestiary;
+  }
+
+  // Options (optionnel pour rétrocompatibilité v1/v2)
+  let options: Partial<GameOptions> | undefined;
+  if (raw.options !== undefined) {
+    if (!isPlainObject(raw.options)) return null;
+    options = {};
+    if (raw.options.wildlifeDensity !== undefined) {
+      if (
+        typeof raw.options.wildlifeDensity !== 'string' ||
+        !VALID_WILDLIFE_DENSITIES.includes(raw.options.wildlifeDensity as WildlifeDensity)
+      ) {
+        return null;
+      }
+      options.wildlifeDensity = raw.options.wildlifeDensity as WildlifeDensity;
+    }
+    if (raw.options.screenShakeIntensity !== undefined) {
+      if (!isFiniteNumber(raw.options.screenShakeIntensity)) {
+        return null;
+      }
+      options.screenShakeIntensity = Math.max(
+        0,
+        Math.min(1, Math.round(raw.options.screenShakeIntensity * 100) / 100),
+      );
+    }
+    if (raw.options.showDamageNumbers !== undefined) {
+      if (typeof raw.options.showDamageNumbers !== 'boolean') {
+        return null;
+      }
+      options.showDamageNumbers = raw.options.showDamageNumbers;
+    }
+    if (raw.options.graphicsQuality !== undefined) {
+      if (
+        typeof raw.options.graphicsQuality !== 'string' ||
+        !(VALID_GRAPHICS_QUALITIES as readonly string[]).includes(raw.options.graphicsQuality)
+      ) {
+        return null;
+      }
+      options.graphicsQuality = raw.options.graphicsQuality as NonNullable<GameOptions['graphicsQuality']>;
+    }
+    if (raw.options.bloomEnabled !== undefined) {
+      if (typeof raw.options.bloomEnabled !== 'boolean') return null;
+      options.bloomEnabled = raw.options.bloomEnabled;
+    }
+    if (raw.options.ssaoEnabled !== undefined) {
+      if (typeof raw.options.ssaoEnabled !== 'boolean') return null;
+      options.ssaoEnabled = raw.options.ssaoEnabled;
+    }
+    if (raw.options.tiltShiftEnabled !== undefined) {
+      if (typeof raw.options.tiltShiftEnabled !== 'boolean') return null;
+      options.tiltShiftEnabled = raw.options.tiltShiftEnabled;
+    }
+    if (raw.options.particleDensity !== undefined) {
+      if (!isFiniteNumber(raw.options.particleDensity)) return null;
+      options.particleDensity = Math.max(
+        0.25,
+        Math.min(1.5, Math.round(raw.options.particleDensity * 100) / 100),
+      );
+    }
+  }
+
   return {
     version,
     timestamp: raw.timestamp,
@@ -446,6 +738,8 @@ export function validateSaveData(raw: unknown): SaveData | null {
     },
     islandId,
     ...(ship ? { ship } : {}),
+    ...(bestiary ? { bestiary } : {}),
+    ...(options ? { options } : {}),
     quests,
     trackedQuestId,
     openedChestIds,
@@ -466,7 +760,11 @@ export function validateSaveData(raw: unknown): SaveData | null {
 export function serializeGameState(state: GameState): SaveData {
   const inventoryCopy: Record<string, OwnedEquipment> = {};
   for (const [id, item] of Object.entries(state.player.inventory)) {
-    inventoryCopy[id] = { id: item.id, level: item.level };
+    inventoryCopy[id] = {
+      id: item.id,
+      level: item.level,
+      upgradeLevel: item.upgradeLevel ?? 0,
+    };
   }
 
   const questsCopy = {} as Record<QuestId, QuestProgress>;
@@ -555,6 +853,9 @@ export function serializeGameState(state: GameState): SaveData {
     unlockedSlots: unlockedSlotsCopy,
   };
 
+  const normalizedBestiary = normalizeBestiaryState(state.bestiary, state.defeatedBossIds);
+  const normalizedOptions = normalizeGameOptions(state.options);
+
   return {
     version: 2,
     timestamp: Date.now(),
@@ -576,7 +877,9 @@ export function serializeGameState(state: GameState): SaveData {
     trackedQuestId: state.trackedQuestId,
     openedChestIds: [...state.openedChestIds],
     defeatedBossIds: [...state.defeatedBossIds],
+    bestiary: normalizedBestiary,
     runStats: { ...state.runStats },
+    options: normalizedOptions,
   };
 }
 
@@ -638,21 +941,16 @@ export function deleteSaveData(storage?: StorageLike | null): boolean {
 }
 
 /**
- * Sauvegarde les préférences audio sous `felingard_audio_prefs_v1`.
+ * Sauvegarde les préférences audio 4-bus sous `felingard_audio_prefs_v1`.
  */
 export function saveAudioPrefs(
-  prefs: AudioPrefs,
+  prefs: Partial<AudioPrefs> & { muted: boolean },
   storage?: StorageLike | null,
 ): boolean {
   const store = resolveStorage(storage);
   if (!store) return false;
   try {
-    const sanitized: AudioPrefs = {
-      muted: Boolean(prefs.muted),
-      volume: isFiniteNumber(prefs.volume)
-        ? Math.max(0, Math.min(1, prefs.volume))
-        : DEFAULT_AUDIO_PREFS.volume,
-    };
+    const sanitized = normalizeAudioPrefs(prefs);
     store.setItem(AUDIO_PREFS_STORAGE_KEY, JSON.stringify(sanitized));
     return true;
   } catch {
@@ -661,7 +959,7 @@ export function saveAudioPrefs(
 }
 
 /**
- * Charge les préférences audio avec fallback propre si absent ou corrompu.
+ * Charge les préférences audio avec migration transparente v1 et fallback propre.
  */
 export function loadAudioPrefs(storage?: StorageLike | null): AudioPrefs {
   const store = resolveStorage(storage);
@@ -671,14 +969,45 @@ export function loadAudioPrefs(storage?: StorageLike | null): AudioPrefs {
     if (!rawStr) return { ...DEFAULT_AUDIO_PREFS };
     const parsed: unknown = JSON.parse(rawStr);
     if (!isPlainObject(parsed)) return { ...DEFAULT_AUDIO_PREFS };
-    if (typeof parsed.muted !== 'boolean' || !isFiniteNumber(parsed.volume)) {
+    if (typeof parsed.muted !== 'boolean') {
       return { ...DEFAULT_AUDIO_PREFS };
     }
-    return {
-      muted: parsed.muted,
-      volume: Math.max(0, Math.min(1, parsed.volume)),
-    };
+    return normalizeAudioPrefs(parsed);
   } catch {
     return { ...DEFAULT_AUDIO_PREFS };
+  }
+}
+
+/**
+ * Persiste les options de confort globales (faune, screen-shake, chiffres de dégâts).
+ */
+export function saveGameOptions(
+  options: Partial<GameOptions>,
+  storage?: StorageLike | null,
+): boolean {
+  const store = resolveStorage(storage);
+  if (!store) return false;
+  try {
+    const sanitized = normalizeGameOptions(options);
+    store.setItem(GAME_OPTIONS_STORAGE_KEY, JSON.stringify(sanitized));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Charge les options de confort globales avec fallback propre.
+ */
+export function loadGameOptions(storage?: StorageLike | null): GameOptions {
+  const store = resolveStorage(storage);
+  if (!store) return { ...DEFAULT_GAME_OPTIONS };
+  try {
+    const rawStr = store.getItem(GAME_OPTIONS_STORAGE_KEY);
+    if (!rawStr) return { ...DEFAULT_GAME_OPTIONS };
+    const parsed: unknown = JSON.parse(rawStr);
+    return normalizeGameOptions(parsed);
+  } catch {
+    return { ...DEFAULT_GAME_OPTIONS };
   }
 }

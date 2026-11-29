@@ -1,8 +1,16 @@
+import {
+  BESTIARY_ENTRIES,
+  BESTIARY_ORDER,
+  STATUS_DISPLAY_LABELS,
+} from '../data/bestiaryData';
 import { DUNGEONS } from '../data/dungeonsData';
+import { ENEMIES } from '../data/enemiesData';
 import {
   EQUIPMENT,
   MYSTERY_CHEST_WEIGHTS,
+  WEAPON_FAMILY_LABELS,
   getEquipmentDefinition,
+  getShopEquipmentList,
 } from '../data/equipmentData';
 import { QUEST_LIST } from '../data/questsData';
 import {
@@ -17,20 +25,38 @@ import {
   NEW_ISLANDS,
 } from '../data/worldIslands';
 import {
+  ALL_HERO_DIRECTIONS_8,
+  type HeroDirection8,
+} from '../game/heroDirection';
+import {
+  computeEquipmentComparison,
+  getEquipmentUpgradeCost,
+  getForgeUpgradePreview,
+  isMaxUpgrade,
+  scaleEquipmentFraction,
+  scaleEquipmentStat,
+} from '../game/progression';
+import {
+  FORGE_UPGRADE_MULTIPLIERS,
+  MAX_FORGE_UPGRADE_LEVEL,
   MAX_SPELL_LEVEL,
   MYSTERY_CHEST_COST,
   type ActiveModal,
   type EquipSlot,
   type EquipmentDefinition,
   type EquipmentStatBonuses,
+  type ForgeUpgradeLevel,
   type GameState,
   type MysteryChestResult,
+  type OwnedEquipment,
   type QuestId,
   type Rarity,
   type SpellId,
+  type StatusEffectId,
 } from '../game/types';
 
-export type ForgeTab = 'chest' | 'spells';
+export type ForgeTab = 'chest' | 'upgrade' | 'shop' | 'spells';
+export type JournalTab = 'quests' | 'bestiary';
 type InventoryFilter = 'all' | EquipSlot;
 type MapLabelPlacement = 'below' | 'above' | 'below-offset' | 'above-offset';
 
@@ -116,6 +142,28 @@ export interface ModalsCallbacks {
   onTrackQuest: (questId: QuestId) => void;
   onBuyMysteryChest: () => MysteryChestResult | null;
   onUpgradeSpell: (spellId: SpellId) => boolean;
+  onUpgradeEquipment?: (itemId: string) => boolean;
+  onBuyEquipment?: (itemId: string) => boolean;
+  onOpenBestiaryTab?: () => void;
+  onSelectHeroPreviewDir?: (dir8: HeroDirection8) => void;
+}
+
+const HERO_DIR8_LABELS: Readonly<Record<HeroDirection8, string>> = {
+  S: 'Face (S)',
+  SE: 'Avant-D (SE)',
+  E: 'Profil D (E)',
+  NE: 'Dos-D (NE)',
+  N: 'Dos (N)',
+  NW: 'Dos-G (NW)',
+  W: 'Profil G (W)',
+  SW: 'Avant-G (SW)',
+};
+
+function getAllOverworldDungeonPortals() {
+  return [
+    ...OVERWORLD_DATA.dungeonPortals,
+    ...ALL_NEW_ISLANDS.flatMap((id) => NEW_ISLANDS[id].dungeonPortals ?? []),
+  ];
 }
 
 const SLOT_ORDER: Record<EquipSlot, number> = {
@@ -123,10 +171,7 @@ const SLOT_ORDER: Record<EquipSlot, number> = {
   shield: 1,
   helmet: 2,
   armor: 3,
-  boots: 4,
-  gloves: 5,
-  cape: 6,
-  trinket: 7,
+  cape: 4,
 };
 
 const SLOT_LABELS: Record<EquipSlot, string> = {
@@ -134,10 +179,17 @@ const SLOT_LABELS: Record<EquipSlot, string> = {
   shield: 'Bouclier',
   helmet: 'Casque',
   armor: 'Armure',
-  boots: 'Bottes',
-  gloves: 'Gants',
   cape: 'Cape',
-  trinket: 'Babiole',
+};
+
+const STATUS_PROC_LABELS: Readonly<Record<StatusEffectId, string>> = {
+  burn: 'Brûlure',
+  chill: 'Givre',
+  poison: 'Poison',
+  bleed: 'Saignement',
+  stun: 'Étourdissement',
+  shock: 'Choc',
+  curse: 'Malédiction',
 };
 
 const RARITY_ORDER: Record<Rarity, number> = {
@@ -179,27 +231,79 @@ interface ScaledItemStats {
 function computeScaledStats(
   base: EquipmentStatBonuses,
   level: number,
+  upgradeLevel: ForgeUpgradeLevel = 0,
 ): ScaledItemStats {
-  const mult = 1 + 0.25 * Math.max(0, level - 1);
   return {
-    atk: base.atk ? Math.round(base.atk * mult) : 0,
-    mag: base.mag ? Math.round(base.mag * mult) : 0,
-    def: base.def ? Math.round(base.def * mult) : 0,
-    hp: base.hp ? Math.round(base.hp * mult) : 0,
-    mp: base.mp ? Math.round(base.mp * mult) : 0,
-    critPct: base.critChance ? Math.round(base.critChance * 100 * mult) : 0,
+    atk: base.atk ? scaleEquipmentStat(base.atk, level, upgradeLevel) : 0,
+    mag: base.mag ? scaleEquipmentStat(base.mag, level, upgradeLevel) : 0,
+    def: base.def ? scaleEquipmentStat(base.def, level, upgradeLevel) : 0,
+    hp: base.hp ? scaleEquipmentStat(base.hp, level, upgradeLevel) : 0,
+    mp: base.mp ? scaleEquipmentStat(base.mp, level, upgradeLevel) : 0,
+    critPct: base.critChance
+      ? Math.round(scaleEquipmentFraction(base.critChance, level, upgradeLevel) * 100)
+      : 0,
   };
 }
 
 export function getEquipmentSvgMarkup(def: EquipmentDefinition): string {
-  const { primaryColor, secondaryColor, accentColor } = def.visualStyle;
+  const { primaryColor, secondaryColor, accentColor, shape } = def.visualStyle;
   switch (def.slot) {
-    case 'weapon':
-      if (def.visualStyle.shape === 'arcane_staff') {
+    case 'weapon': {
+      const family = def.weaponFamily ?? 'sword';
+      if (family === 'staff' || shape === 'arcane_staff' || shape === 'ember_staff') {
         return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
-          <line x1="12" y1="38" x2="31" y2="19" stroke="${primaryColor}" stroke-width="6" stroke-linecap="round"/>
-          <line x1="12" y1="38" x2="31" y2="19" stroke="#2b1e16" stroke-width="2" stroke-linecap="round"/>
+          <line x1="11" y1="39" x2="31" y2="19" stroke="${primaryColor}" stroke-width="6" stroke-linecap="round"/>
+          <line x1="11" y1="39" x2="31" y2="19" stroke="#2b1e16" stroke-width="2" stroke-linecap="round"/>
           <polygon points="34,6 37,13 44,15 37,18 34,25 31,18 24,15 31,13" fill="${accentColor}" stroke="#2b1e16" stroke-width="2"/>
+        </svg>`;
+      }
+      if (family === 'axe_hammer') {
+        if (shape === 'frost_hammer') {
+          return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
+            <line x1="10" y1="38" x2="31" y2="17" stroke="${secondaryColor}" stroke-width="5.5" stroke-linecap="round"/>
+            <rect x="24" y="7" width="16" height="12" rx="3" transform="rotate(45 32 13)" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.4"/>
+            <circle cx="32" cy="13" r="3" fill="${accentColor}"/>
+          </svg>`;
+        }
+        return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
+          <line x1="10" y1="38" x2="33" y2="15" stroke="${secondaryColor}" stroke-width="5" stroke-linecap="round"/>
+          <path d="M25 10 Q38 6 41 18 Q36 27 26 21 Z" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M36 9 Q41 14 38 22" fill="none" stroke="${accentColor}" stroke-width="2.2"/>
+        </svg>`;
+      }
+      if (family === 'dagger_claws') {
+        if (shape === 'lynx_claws') {
+          return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
+            <rect x="9" y="29" width="11" height="10" rx="3" transform="rotate(-45 14 34)" fill="${secondaryColor}" stroke="#2b1e16" stroke-width="2.2"/>
+            <path d="M16 26 L34 8 L22 28 Z M21 31 L40 14 L26 33 Z M25 36 L42 22 L29 37 Z" fill="${primaryColor}" stroke="#2b1e16" stroke-width="1.8" stroke-linejoin="round"/>
+          </svg>`;
+        }
+        return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
+          <path d="M16 32 Q27 16 40 9 Q33 23 19 35 Z" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.2" stroke-linejoin="round"/>
+          <line x1="12" y1="27" x2="21" y2="36" stroke="${accentColor}" stroke-width="4" stroke-linecap="round"/>
+          <line x1="10" y1="38" x2="16" y2="32" stroke="${secondaryColor}" stroke-width="4.5" stroke-linecap="round"/>
+        </svg>`;
+      }
+      if (family === 'spear') {
+        return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
+          <line x1="8" y1="40" x2="32" y2="16" stroke="${secondaryColor}" stroke-width="4.5" stroke-linecap="round"/>
+          <polygon points="29,13 42,6 35,19" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.3" stroke-linejoin="round"/>
+          ${shape === 'royal_halberd' ? `<path d="M26 16 Q34 25 38 19 L31 15 Z" fill="${accentColor}" stroke="#2b1e16" stroke-width="1.8"/>` : `<circle cx="30" cy="18" r="3" fill="${accentColor}" stroke="#2b1e16" stroke-width="1.8"/>`}
+        </svg>`;
+      }
+      if (family === 'bow_crossbow') {
+        if (shape === 'storm_crossbow') {
+          return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
+            <line x1="11" y1="37" x2="35" y2="13" stroke="${secondaryColor}" stroke-width="5" stroke-linecap="round"/>
+            <path d="M17 11 Q34 14 37 31" fill="none" stroke="${primaryColor}" stroke-width="4.5" stroke-linecap="round"/>
+            <line x1="17" y1="11" x2="37" y2="31" stroke="${accentColor}" stroke-width="1.8"/>
+            <line x1="18" y1="30" x2="40" y2="8" stroke="${accentColor}" stroke-width="2.6" stroke-linecap="round"/>
+          </svg>`;
+        }
+        return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
+          <path d="M14 10 Q38 14 38 34" fill="none" stroke="${primaryColor}" stroke-width="4.5" stroke-linecap="round"/>
+          <line x1="14" y1="10" x2="38" y2="34" stroke="#f5ecd4" stroke-width="1.8"/>
+          <line x1="14" y1="34" x2="38" y2="10" stroke="${accentColor}" stroke-width="2.8" stroke-linecap="round"/>
         </svg>`;
       }
       return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
@@ -207,15 +311,11 @@ export function getEquipmentSvgMarkup(def: EquipmentDefinition): string {
         <line x1="10" y1="28" x2="20" y2="38" stroke="${secondaryColor}" stroke-width="4.5" stroke-linecap="round"/>
         <circle cx="11" cy="37" r="3.5" fill="${accentColor}" stroke="#2b1e16" stroke-width="2"/>
       </svg>`;
+    }
     case 'shield':
       return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
         <path d="M24 6 L38 12 L36 31 Q33 39 24 43 Q15 39 12 31 L10 12 Z" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.6"/>
         <circle cx="24" cy="24" r="7" fill="${accentColor}" stroke="#2b1e16" stroke-width="2"/>
-      </svg>`;
-    case 'trinket':
-      return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
-        <circle cx="24" cy="24" r="13" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.5"/>
-        <path d="M24 11 Q31 16 24 24 Q17 32 24 37" fill="none" stroke="${accentColor}" stroke-width="3"/>
       </svg>`;
     case 'helmet':
       return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
@@ -228,16 +328,6 @@ export function getEquipmentSvgMarkup(def: EquipmentDefinition): string {
         <rect x="14" y="26" width="20" height="4.5" rx="2" fill="${accentColor}" stroke="#2b1e16" stroke-width="1.6"/>
         <path d="M20 14 L24 21 L28 14" fill="${secondaryColor}" stroke="#2b1e16" stroke-width="1.8"/>
       </svg>`;
-    case 'boots':
-      return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
-        <path d="M12 8 H26 V26 L38 31 Q42 34 39 40 H9 Q6 38 9 33 L14 27 Z" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.8" stroke-linejoin="round"/>
-        <path d="M12 33 H39" stroke="${accentColor}" stroke-width="3"/>
-      </svg>`;
-    case 'gloves':
-      return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
-        <path d="M13 25 V13 Q13 9 17 9 Q20 9 20 13 V21 V10 Q20 6 24 6 Q28 6 28 10 V21 V12 Q28 8 32 8 Q36 8 36 12 V23 L39 20 Q43 18 44 22 L40 35 Q38 41 31 42 H21 Q14 41 12 35 Z" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.6" stroke-linejoin="round"/>
-        <path d="M15 31 H39" stroke="${accentColor}" stroke-width="3"/>
-      </svg>`;
     case 'cape':
       return `<svg width="28" height="28" viewBox="0 0 48 48" aria-hidden="true">
         <path d="M17 9 Q24 13 31 9 L38 17 L34 22 L37 40 Q24 36 11 40 L14 22 L10 17 Z" fill="${primaryColor}" stroke="#2b1e16" stroke-width="2.6" stroke-linejoin="round"/>
@@ -246,6 +336,27 @@ export function getEquipmentSvgMarkup(def: EquipmentDefinition): string {
   }
 }
 
+const EQUIP_ICON_PNG_IDS: ReadonlySet<string> = new Set([
+  'armor_tunic',
+  'armor_mail',
+  'armor_robe',
+  'armor_dragon',
+  'helm_bandana',
+  'helm_knight',
+  'helm_mage',
+  'helm_dragon',
+  'cape_traveler',
+  'cape_knight',
+  'cape_starlight',
+  'cape_dragon',
+  'shield_wood',
+  'shield_knight',
+  'sword_wood',
+  'sword_steel',
+  'staff_arcane',
+  'blade_dragon',
+]);
+
 const SPELL_PNG_IDS: ReadonlySet<SpellId> = new Set([
   'flamepurr',
   'lightnyan',
@@ -253,13 +364,16 @@ const SPELL_PNG_IDS: ReadonlySet<SpellId> = new Set([
   'healing_paw',
 ]);
 
-function getEquipmentIconMarkup(def: EquipmentDefinition): string {
-  return `<img class="inv-slot-icon-img" src="/assets/icons/equip/${def.id}.png" alt="" loading="lazy" />`;
+export function getEquipmentIconMarkup(def: EquipmentDefinition): string {
+  if (EQUIP_ICON_PNG_IDS.has(def.id)) {
+    return `<img class="inv-slot-icon-img" src="./assets/icons/equip/${def.id}.png" alt="" loading="lazy" />`;
+  }
+  return getEquipmentSvgMarkup(def);
 }
 
 function getSpellIconMarkup(spellId: SpellId): string {
   if (SPELL_PNG_IDS.has(spellId)) {
-    return `<img class="forge-spell-icon-img" src="/assets/icons/spells/${spellId}.png" alt="" loading="lazy" />`;
+    return `<img class="forge-spell-icon-img" src="./assets/icons/spells/${spellId}.png" alt="" loading="lazy" />`;
   }
   return getSpellIconSvg(spellId);
 }
@@ -325,7 +439,7 @@ function getOverworldPlayerPos(state: GameState): { x: number; z: number } {
   if (state.zoneId === 'overworld') {
     return { x: state.player.x, z: state.player.z };
   }
-  const portal = OVERWORLD_DATA.dungeonPortals.find(
+  const portal = getAllOverworldDungeonPortals().find(
     (p) => p.targetZoneId === state.zoneId,
   );
   return portal ? { x: portal.x, z: portal.z } : { x: 0, z: 24 };
@@ -337,7 +451,7 @@ function getOverworldQuestPos(state: GameState): { x: number; z: number; label: 
   if (target.zoneId === 'overworld') {
     return { x: target.x, z: target.z, label: target.label };
   }
-  const portal = OVERWORLD_DATA.dungeonPortals.find(
+  const portal = getAllOverworldDungeonPortals().find(
     (p) => p.targetZoneId === target.zoneId,
   );
   if (portal) {
@@ -366,12 +480,14 @@ export class ModalsController {
 
   private heroPortraitUrl = DEFAULT_HERO_PREVIEW_SVG;
   private heroPortraitVersion = 0;
+  private heroPreviewDir8: HeroDirection8 = 'S';
   private mapImageUrl = '';
   private mapImageVersion = 0;
 
   private activeModal: ActiveModal = 'none';
   private inventoryFilter: InventoryFilter = 'all';
   private forgeTab: ForgeTab = 'chest';
+  private journalTab: JournalTab = 'quests';
   private lastChestResult: MysteryChestResult | null = null;
   private chestResultNonce = 0;
   private justEquippedItemId: string | null = null;
@@ -449,6 +565,19 @@ export class ModalsController {
     }
   }
 
+  public getHeroPreviewDir(): HeroDirection8 {
+    return this.heroPreviewDir8;
+  }
+
+  public setHeroPreviewDir(dir8: HeroDirection8): void {
+    if (dir8 === this.heroPreviewDir8) return;
+    this.heroPreviewDir8 = dir8;
+    this.callbacks.onSelectHeroPreviewDir?.(dir8);
+    if (this.activeModal === 'inventory' && this.latestState) {
+      this.forceRerender();
+    }
+  }
+
   public setMapImage(dataUrl: string): void {
     if (!dataUrl || dataUrl === this.mapImageUrl) return;
     this.mapImageUrl = dataUrl;
@@ -462,6 +591,17 @@ export class ModalsController {
     if (tab === this.forgeTab) return;
     this.forgeTab = tab;
     if (this.activeModal === 'forge' && this.latestState) {
+      this.forceRerender();
+    }
+  }
+
+  public setJournalTab(tab: JournalTab): void {
+    if (tab === this.journalTab) return;
+    this.journalTab = tab;
+    if (tab === 'bestiary') {
+      this.callbacks.onOpenBestiaryTab?.();
+    }
+    if (this.activeModal === 'quests' && this.latestState) {
       this.forceRerender();
     }
   }
@@ -529,13 +669,14 @@ export class ModalsController {
     switch (modal) {
       case 'inventory': {
         const invKey = Object.values(p.inventory)
-          .map((item) => `${item.id}:${item.level}`)
+          .map((item) => `${item.id}:${item.level}:${item.upgradeLevel ?? 0}`)
           .sort()
           .join(',');
         return [
           'inv',
           this.inventoryFilter,
           this.heroPortraitVersion,
+          this.heroPreviewDir8,
           p.level,
           p.gold,
           p.maxHp,
@@ -549,10 +690,7 @@ export class ModalsController {
           p.equipped.shield,
           p.equipped.helmet,
           p.equipped.armor,
-          p.equipped.boots,
-          p.equipped.gloves,
           p.equipped.cape,
-          p.equipped.trinket,
           invKey,
         ].join('|');
       }
@@ -573,19 +711,33 @@ export class ModalsController {
           const prog = state.quests[q.id];
           return `${q.id}:${prog.status}:${prog.stepIndex}:${prog.counter}`;
         }).join(',');
-        return ['quests', state.trackedQuestId ?? 'none', qKey].join('|');
+        const bKey = BESTIARY_ORDER.map((id) => {
+          const entry = state.bestiary?.[id];
+          return `${id}:${entry?.unlocked ? 1 : 0}:${entry?.defeatedCount ?? 0}`;
+        }).join(',');
+        return ['quests', this.journalTab, state.trackedQuestId ?? 'none', qKey, bKey].join('|');
       }
       case 'forge': {
         const spKey = SPELL_LIST.map((s) => `${s.id}:${p.spellLevels[s.id]}`).join(',');
+        const invKey = Object.values(p.inventory)
+          .map((item) => `${item.id}:${item.level}:${item.upgradeLevel ?? 0}`)
+          .sort()
+          .join(',');
         return [
           'forge',
           this.forgeTab,
+          p.level,
           p.gold,
+          p.stats.atk,
           p.stats.mag,
+          p.stats.def,
           p.maxHp,
           p.equipped.weapon,
+          p.equipped.shield,
           p.equipped.helmet,
           p.equipped.armor,
+          p.equipped.cape,
+          invKey,
           spKey,
           this.chestResultNonce,
         ].join('|');
@@ -625,16 +777,21 @@ export class ModalsController {
       }
       case 'quests':
         this.windowEl.classList.add('modal-window--quests');
-        this.titleEl.textContent = 'Panneau de Quêtes';
+        this.titleEl.textContent =
+          this.journalTab === 'bestiary'
+            ? 'Journal — Bestiaire de Félingard'
+            : 'Journal — Quêtes & Bestiaire';
         this.subtitleEl.textContent =
-          'Suivez la flèche dorée pour accomplir votre légende à Félingard';
+          this.journalTab === 'bestiary'
+            ? 'Consultez les créatures vaincues, leurs attaques, matériaux et vulnérabilités'
+            : 'Suivez la flèche dorée pour accomplir votre légende à Félingard';
         this.renderQuests(state);
         break;
       case 'forge':
         this.windowEl.classList.add('modal-window--forge');
         this.titleEl.textContent = 'Forge de Kit-Chat';
         this.subtitleEl.textContent =
-          'Coffres Mystère avec amélioration par doublons & Autel des Sorts';
+          'Forge +1 → +3, Armurerie, Coffre Mystère & Autel des Sorts';
         this.renderForge(state);
         break;
       default:
@@ -656,7 +813,7 @@ export class ModalsController {
     const layout = document.createElement('div');
     layout.className = 'inv-layout';
 
-    // Colonne gauche : Aperçu chat équipé + stats + 3 slots équipés
+    // Colonne gauche : Aperçu chat équipé + stats + 5 slots équipés
     const leftCol = document.createElement('div');
     leftCol.className = 'inv-hero-card';
 
@@ -665,8 +822,45 @@ export class ModalsController {
     const previewImg = document.createElement('img');
     previewImg.className = 'inv-preview-img';
     previewImg.src = this.heroPortraitUrl;
-    previewImg.alt = 'Aperçu du Chat-valier équipé';
-    stage.appendChild(previewImg);
+    previewImg.alt = `Aperçu du Chat-valier équipé (${HERO_DIR8_LABELS[this.heroPreviewDir8]})`;
+
+    const turntableBar = document.createElement('div');
+    turntableBar.className = 'inv-turntable-bar';
+
+    const prevDirBtn = document.createElement('button');
+    prevDirBtn.type = 'button';
+    prevDirBtn.className = 'inv-turntable-btn';
+    prevDirBtn.dataset.turntable = 'prev';
+    prevDirBtn.title = 'Tourner à gauche (8 angles)';
+    prevDirBtn.textContent = '◀';
+    prevDirBtn.addEventListener('click', () => {
+      const idx = ALL_HERO_DIRECTIONS_8.indexOf(this.heroPreviewDir8);
+      const next =
+        ALL_HERO_DIRECTIONS_8[
+          (idx - 1 + ALL_HERO_DIRECTIONS_8.length) % ALL_HERO_DIRECTIONS_8.length
+        ];
+      this.setHeroPreviewDir(next);
+    });
+
+    const dirLabel = document.createElement('span');
+    dirLabel.className = 'inv-turntable-label';
+    dirLabel.dataset.heroDir = this.heroPreviewDir8;
+    dirLabel.textContent = HERO_DIR8_LABELS[this.heroPreviewDir8];
+
+    const nextDirBtn = document.createElement('button');
+    nextDirBtn.type = 'button';
+    nextDirBtn.className = 'inv-turntable-btn';
+    nextDirBtn.dataset.turntable = 'next';
+    nextDirBtn.title = 'Tourner à droite (8 angles)';
+    nextDirBtn.textContent = '▶';
+    nextDirBtn.addEventListener('click', () => {
+      const idx = ALL_HERO_DIRECTIONS_8.indexOf(this.heroPreviewDir8);
+      const next = ALL_HERO_DIRECTIONS_8[(idx + 1) % ALL_HERO_DIRECTIONS_8.length];
+      this.setHeroPreviewDir(next);
+    });
+
+    turntableBar.append(prevDirBtn, dirLabel, nextDirBtn);
+    stage.append(previewImg, turntableBar);
 
     const statsGrid = document.createElement('div');
     statsGrid.className = 'inv-stats-grid';
@@ -695,22 +889,20 @@ export class ModalsController {
       'shield',
       'helmet',
       'armor',
-      'boots',
-      'gloves',
       'cape',
-      'trinket',
     ] as EquipSlot[]).forEach((slot) => {
       const itemId = p.equipped[slot];
       const def = getEquipmentDefinition(itemId);
       const owned = p.inventory[itemId];
       if (!def || !owned) return;
 
+      const upLv = (owned.upgradeLevel ?? 0) as ForgeUpgradeLevel;
       const slotBox = document.createElement('div');
-      slotBox.className = `inv-equipped-slot inv-equipped-slot--${def.rarity}`;
+      slotBox.className = `inv-equipped-slot inv-equipped-slot--${def.rarity}${upLv >= MAX_FORGE_UPGRADE_LEVEL ? ' is-max-upgrade' : ''}`;
       slotBox.innerHTML = `
         <div class="inv-slot-icon">${getEquipmentIconMarkup(def)}</div>
         <div class="inv-slot-info">
-          <div class="inv-slot-type">${SLOT_LABELS[slot]} • Niv. ${owned.level}</div>
+          <div class="inv-slot-type">${SLOT_LABELS[slot]} • Niv. ${owned.level}${upLv > 0 ? ` <span class="upgrade-badge upgrade-badge--${upLv}">+${upLv}</span>` : ''}</div>
           <div class="inv-slot-name">${def.name}</div>
         </div>
       `;
@@ -719,8 +911,9 @@ export class ModalsController {
 
     leftCol.append(stage, statsGrid, equippedList);
 
-    // Colonne droite : Filtres + Grille d'inventaire triée avec comparaison
+    // Colonne droite : Filtres + Comparateur en direct + Grille d'inventaire
     const rightCol = document.createElement('div');
+    rightCol.className = 'inv-right-col';
 
     const filterRow = document.createElement('div');
     filterRow.className = 'inv-filter-row';
@@ -730,10 +923,7 @@ export class ModalsController {
       { id: 'shield', label: 'Boucliers' },
       { id: 'helmet', label: 'Casques' },
       { id: 'armor', label: 'Armures' },
-      { id: 'boots', label: 'Bottes' },
-      { id: 'gloves', label: 'Gants' },
       { id: 'cape', label: 'Capes' },
-      { id: 'trinket', label: 'Babioles' },
     ];
     for (const f of filters) {
       const btn = document.createElement('button');
@@ -747,6 +937,14 @@ export class ModalsController {
       filterRow.appendChild(btn);
     }
 
+    const comparatorEl = document.createElement('div');
+    comparatorEl.className = 'inv-comparator';
+    comparatorEl.setAttribute('aria-live', 'polite');
+
+    const updateComparator = (candidateId: string): void => {
+      comparatorEl.innerHTML = this.buildComparatorMarkup(state, candidateId);
+    };
+
     const grid = document.createElement('div');
     grid.className = 'inv-grid';
 
@@ -756,7 +954,7 @@ export class ModalsController {
         return def ? { owned, def } : null;
       })
       .filter(
-        (entry): entry is { owned: { id: string; level: number }; def: EquipmentDefinition } =>
+        (entry): entry is { owned: OwnedEquipment; def: EquipmentDefinition } =>
           entry !== null &&
           (this.inventoryFilter === 'all' || entry.def.slot === this.inventoryFilter),
       )
@@ -770,9 +968,20 @@ export class ModalsController {
         return b.owned.level - a.owned.level;
       });
 
+    const defaultCompareEntry =
+      ownedEntries.find((e) => p.equipped[e.def.slot] !== e.def.id) ??
+      ownedEntries[0];
+    if (defaultCompareEntry) {
+      updateComparator(defaultCompareEntry.def.id);
+    } else {
+      comparatorEl.innerHTML =
+        '<div class="inv-comparator-empty">Survolez un équipement pour comparer ses caractéristiques.</div>';
+    }
+
     for (const { owned, def } of ownedEntries) {
       const isEquipped = p.equipped[def.slot] === def.id;
-      const itemStats = computeScaledStats(def.baseStats, owned.level);
+      const itemUpgrade = (owned.upgradeLevel ?? 0) as ForgeUpgradeLevel;
+      const itemStats = computeScaledStats(def.baseStats, owned.level, itemUpgrade);
 
       // Stats de l'objet actuellement équipé dans ce slot pour calcul du delta +/-
       const equippedId = p.equipped[def.slot];
@@ -780,7 +989,11 @@ export class ModalsController {
       const equippedOwned = p.inventory[equippedId];
       const equippedStats =
         equippedDef && equippedOwned
-          ? computeScaledStats(equippedDef.baseStats, equippedOwned.level)
+          ? computeScaledStats(
+              equippedDef.baseStats,
+              equippedOwned.level,
+              (equippedOwned.upgradeLevel ?? 0) as ForgeUpgradeLevel,
+            )
           : { atk: 0, mag: 0, def: 0, hp: 0, mp: 0, critPct: 0 };
 
       const isUpgradeCandidate =
@@ -789,8 +1002,12 @@ export class ModalsController {
 
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = `inv-item-card inv-item-card--${def.rarity}${isEquipped ? ' is-equipped' : ''}${isUpgradeCandidate ? ' has-upgrade' : ''}${isJustEquipped ? ' is-just-equipped' : ''}`;
+      card.dataset.itemId = def.id;
+      card.className = `inv-item-card inv-item-card--${def.rarity}${isEquipped ? ' is-equipped' : ''}${isUpgradeCandidate ? ' has-upgrade' : ''}${isJustEquipped ? ' is-just-equipped' : ''}${itemUpgrade >= MAX_FORGE_UPGRADE_LEVEL ? ' is-max-upgrade' : ''}`;
+      card.addEventListener('mouseenter', () => updateComparator(def.id));
+      card.addEventListener('focus', () => updateComparator(def.id));
       card.addEventListener('click', () => {
+        updateComparator(def.id);
         if (!isEquipped) {
           this.justEquippedItemId = def.id;
           this.callbacks.onEquipItem(def.id);
@@ -802,6 +1019,13 @@ export class ModalsController {
         equippedStats,
         isEquipped,
       );
+      const familyBadge =
+        def.slot === 'weapon' && def.weaponFamily
+          ? `<span class="family-badge">${SLOT_LABELS[def.slot]} • ${WEAPON_FAMILY_LABELS[def.weaponFamily]}</span>`
+          : '';
+      const statusHint = def.statusProc
+        ? ` • Effet : ${STATUS_PROC_LABELS[def.statusProc.statusId]} (${Math.round(def.statusProc.chance * 100)} %)`
+        : '';
 
       card.innerHTML = `
         <div class="inv-item-top">
@@ -811,22 +1035,133 @@ export class ModalsController {
             <div class="inv-badges-row">
               <span class="rarity-badge rarity-badge--${def.rarity}">${RARITY_LABELS[def.rarity]}</span>
               <span class="lvl-badge">Niv. ${owned.level}</span>
+              ${itemUpgrade > 0 ? `<span class="upgrade-badge upgrade-badge--${itemUpgrade}">${itemUpgrade >= MAX_FORGE_UPGRADE_LEVEL ? '+3 MAX ★' : `+${itemUpgrade}`}</span>` : ''}
+              ${familyBadge}
               ${isEquipped ? '<span class="equipped-badge">Équipé</span>' : ''}
               ${isUpgradeCandidate ? '<span class="inv-upgrade-dot" title="Meilleures statistiques">▲ Amélioration</span>' : ''}
             </div>
           </div>
         </div>
         <div class="inv-item-stats">${statsHtml}</div>
-        <div class="inv-item-desc">${def.description}</div>
+        <div class="inv-item-desc">${def.description}${statusHint}</div>
       `;
 
       grid.appendChild(card);
     }
     this.justEquippedItemId = null;
 
-    rightCol.append(filterRow, grid);
+    rightCol.append(filterRow, comparatorEl, grid);
     layout.append(leftCol, rightCol);
     this.bodyEl.appendChild(layout);
+  }
+
+  private formatSignedDelta(value: number, suffix = '', decimals = 0): string {
+    if (Math.abs(value) < 1e-6) return '<span class="cmp-delta cmp-delta--zero">=</span>';
+    const cls = value > 0 ? 'cmp-delta--pos' : 'cmp-delta--neg';
+    const sign = value > 0 ? '+' : '';
+    const formatted = decimals > 0 ? value.toFixed(decimals) : String(Math.round(value));
+    return `<span class="cmp-delta ${cls}">${sign}${formatted}${suffix}</span>`;
+  }
+
+  private buildComparatorMarkup(
+    state: GameState,
+    candidateItemId: string,
+    overrideLevel?: number,
+    overrideUpgrade?: ForgeUpgradeLevel,
+  ): string {
+    const cmp = computeEquipmentComparison(
+      state.player,
+      candidateItemId,
+      overrideLevel,
+      overrideUpgrade,
+    );
+    if (!cmp) {
+      return '<div class="inv-comparator-empty">Sélectionnez un objet pour voir la comparaison.</div>';
+    }
+
+    const familyText = cmp.weaponFamily
+      ? `${SLOT_LABELS[cmp.slot]} • ${WEAPON_FAMILY_LABELS[cmp.weaponFamily]}`
+      : SLOT_LABELS[cmp.slot];
+    const upgradeTag = cmp.isMaxUpgrade
+      ? '<span class="upgrade-badge upgrade-badge--3">+3 MAX ★</span>'
+      : `<span class="upgrade-badge upgrade-badge--${cmp.upgradeLevel}">+${cmp.upgradeLevel} / +3</span>`;
+    const comparedTarget = cmp.isEquipped
+      ? 'Actuellement équipé sur ce slot'
+      : cmp.equippedItemName
+        ? `Comparé à : <strong>${cmp.equippedItemName}</strong>${cmp.equippedUpgradeLevel > 0 ? ` (+${cmp.equippedUpgradeLevel})` : ''}`
+        : `Emplacement ${SLOT_LABELS[cmp.slot]} vide`;
+
+    const statCells: string[] = [];
+    const addStatCell = (
+      label: string,
+      valStr: string,
+      deltaVal: number | null,
+      suffix = '',
+      decimals = 0,
+    ): void => {
+      const deltaHtml =
+        cmp.isEquipped || deltaVal === null
+          ? ''
+          : this.formatSignedDelta(deltaVal, suffix, decimals);
+      statCells.push(
+        `<div class="cmp-stat-cell"><span>${label}</span><strong>${valStr}</strong>${deltaHtml}</div>`,
+      );
+    };
+
+    if (cmp.candidateStats.atk > 0 || cmp.deltas.atk !== 0) {
+      addStatCell('ATK', `${cmp.candidateStats.atk}`, cmp.deltas.atk);
+    }
+    if (cmp.candidateStats.mag > 0 || cmp.deltas.mag !== 0) {
+      addStatCell('MAG', `${cmp.candidateStats.mag}`, cmp.deltas.mag);
+    }
+    if (cmp.candidateStats.def > 0 || cmp.deltas.def !== 0) {
+      addStatCell('DEF', `${cmp.candidateStats.def}`, cmp.deltas.def);
+    }
+    if (cmp.candidateStats.hp > 0 || cmp.deltas.hp !== 0) {
+      addStatCell('PV', `${cmp.candidateStats.hp}`, cmp.deltas.hp);
+    }
+    if (cmp.candidateStats.mp > 0 || cmp.deltas.mp !== 0) {
+      addStatCell('PM', `${cmp.candidateStats.mp}`, cmp.deltas.mp);
+    }
+    if (cmp.candidateStats.totalCritPct > 0 || cmp.deltas.critPct !== 0) {
+      addStatCell('Critique', `${cmp.candidateStats.totalCritPct} %`, cmp.deltas.critPct, ' %');
+    }
+    if (cmp.candidateStats.attacksPerSec !== null) {
+      addStatCell(
+        'Vitesse',
+        `${cmp.candidateStats.attacksPerSec.toFixed(2)}/s`,
+        cmp.deltas.attacksPerSec,
+        '/s',
+        2,
+      );
+    }
+    if (cmp.candidateStats.range !== null) {
+      addStatCell(
+        'Portée',
+        `${cmp.candidateStats.range.toFixed(1)} m`,
+        cmp.deltas.range,
+        ' m',
+        1,
+      );
+    }
+
+    const statusBadge = cmp.statusProc
+      ? `<span class="cmp-status-chip">✨ Statut : <strong>${STATUS_PROC_LABELS[cmp.statusProc.statusId]}</strong> (${Math.round(cmp.statusProc.chance * 100)} %)</span>`
+      : '';
+
+    return `
+      <div class="inv-comparator-head">
+        <div class="inv-comparator-title-row">
+          <strong class="inv-comparator-name">${cmp.itemName}</strong>
+          <span class="rarity-badge rarity-badge--${cmp.rarity}">${RARITY_LABELS[cmp.rarity]}</span>
+          <span class="family-badge">${familyText}</span>
+          ${upgradeTag}
+        </div>
+        <div class="inv-comparator-vs">${comparedTarget}</div>
+      </div>
+      <div class="inv-comparator-grid">${statCells.join('')}</div>
+      ${statusBadge ? `<div class="inv-comparator-foot">${statusBadge}</div>` : ''}
+    `;
   }
 
   private buildItemComparisonHtml(
@@ -954,9 +1289,10 @@ export class ModalsController {
       });
     }
 
-    // Marqueurs Donjons de Félingard (+ niveaux recommandés & cadenas si Clé Runique manquante)
-    let dungeonMapIndex = 7;
-    for (const portal of OVERWORLD_DATA.dungeonPortals) {
+    // Marqueurs des 6 Donjons de l'Archipel (+ niveaux recommandés & cadenas si Clé Runique manquante)
+    const allPortals = getAllOverworldDungeonPortals();
+    let dungeonMapIndex = islandMapIndex;
+    for (const portal of allPortals) {
       const pos = worldToMapPercent(portal.x, portal.z);
       const isDragon = portal.targetZoneId === 'dungeon_dragon_lair';
       const isLocked = Boolean(portal.requiresRunicKey && !state.player.hasRunicKey);
@@ -1048,24 +1384,27 @@ export class ModalsController {
       <span class="map-legend-item"><span class="map-legend-swatch" style="background:#e5b75a;"></span>Votre voilier</span>
       <span class="map-legend-item"><span class="map-legend-swatch" style="background:#f5c95d;"></span>Miaou-bourg</span>
       <span class="map-legend-item"><span class="map-legend-swatch" style="background:#ffd54a;border-radius:3px;"></span>Coffres</span>
-      <span class="map-legend-item"><span class="map-legend-swatch" style="background:#8a56d6;"></span>Grotte (Niv. 2)</span>
-      <span class="map-legend-item"><span class="map-legend-swatch" style="background:#c92a3e;"></span>Antre du Dragon (Niv. 5)</span>
+      <span class="map-legend-item"><span class="map-legend-swatch" style="background:#8a56d6;"></span>Donjons (6)</span>
+      <span class="map-legend-item"><span class="map-legend-swatch" style="background:#c92a3e;"></span>Antre du Dragon-Griffe (Boss)</span>
       <span class="map-legend-item"><span class="map-legend-swatch" style="background:#f5b316;"></span>Objectif de quête</span>
-      <span class="map-legend-item"><span class="map-legend-swatch" style="background:#70c8d8;"></span>Îles de l'archipel</span>
+      <span class="map-legend-item"><span class="map-legend-swatch" style="background:#70c8d8;"></span>Îles de l'archipel (8)</span>
     `;
 
     const mobileKey = document.createElement('div');
     mobileKey.className = 'map-mobile-key';
-    mobileKey.innerHTML = `
-      <span><b>1</b> Miaou-bourg</span>
-      <span><b>2</b> Plage des Ronrons Dorés</span>
-      <span><b>3</b> Griffe-de-Roc</span>
-      <span><b>4</b> Sanctuaire des Ronrons Oubliés</span>
-      <span><b>5</b> Terres des Griffes Sauvages</span>
-      <span><b>6</b> Archipel des Moustaches</span>
-      <span><b>7</b> Grotte des Souris-Fantômes</span>
-      <span><b>8</b> Antre du Dragon-Griffe</span>
-    `;
+    const keyEntries: string[] = ['<span><b>1</b> Miaou-bourg</span>'];
+    let keyIdx = 2;
+    for (const islandId of ALL_NEW_ISLANDS) {
+      keyEntries.push(`<span><b>${keyIdx++}</b> ${NEW_ISLANDS[islandId].name}</span>`);
+    }
+    for (const portal of allPortals) {
+      const dName =
+        portal.targetZoneId !== 'overworld'
+          ? DUNGEONS[portal.targetZoneId].name
+          : portal.label;
+      keyEntries.push(`<span><b>${keyIdx++}</b> ${dName}</span>`);
+    }
+    mobileKey.innerHTML = keyEntries.join('');
 
     container.append(frame, legend, mobileKey);
     this.bodyEl.appendChild(container);
@@ -1479,10 +1818,40 @@ export class ModalsController {
   }
 
   // ==========================================================================
-  // 3. PANNEAU DE QUÊTES
+  // 3. JOURNAL : QUÊTES & BESTIAIRE
   // ==========================================================================
 
   private renderQuests(state: GameState): void {
+    const unlockedCount = BESTIARY_ORDER.reduce(
+      (acc, id) => acc + (state.bestiary?.[id]?.unlocked ? 1 : 0),
+      0,
+    );
+
+    const tabs = document.createElement('div');
+    tabs.className = 'forge-tabs journal-tabs';
+
+    const questsTabBtn = document.createElement('button');
+    questsTabBtn.type = 'button';
+    questsTabBtn.className = `tab-btn${this.journalTab === 'quests' ? ' is-active' : ''}`;
+    questsTabBtn.textContent = '📜 Quêtes';
+    questsTabBtn.dataset.journalTab = 'quests';
+    questsTabBtn.addEventListener('click', () => this.setJournalTab('quests'));
+
+    const bestiaryTabBtn = document.createElement('button');
+    bestiaryTabBtn.type = 'button';
+    bestiaryTabBtn.className = `tab-btn${this.journalTab === 'bestiary' ? ' is-active' : ''}`;
+    bestiaryTabBtn.textContent = `📖 Bestiaire (${unlockedCount} / ${BESTIARY_ORDER.length})`;
+    bestiaryTabBtn.dataset.journalTab = 'bestiary';
+    bestiaryTabBtn.addEventListener('click', () => this.setJournalTab('bestiary'));
+
+    tabs.append(questsTabBtn, bestiaryTabBtn);
+    this.bodyEl.appendChild(tabs);
+
+    if (this.journalTab === 'bestiary') {
+      this.renderBestiary(state);
+      return;
+    }
+
     const list = document.createElement('div');
     list.className = 'quest-list';
 
@@ -1598,6 +1967,135 @@ export class ModalsController {
     this.bodyEl.appendChild(list);
   }
 
+  private renderBestiary(state: GameState): void {
+    const grid = document.createElement('div');
+    grid.className = 'bestiary-grid';
+
+    for (const typeId of BESTIARY_ORDER) {
+      const def = ENEMIES[typeId];
+      const meta = BESTIARY_ENTRIES[typeId];
+      const prog = state.bestiary?.[typeId] ?? { defeatedCount: 0, unlocked: false };
+
+      const card = document.createElement('article');
+      card.dataset.bestiaryId = typeId;
+      card.className = `bestiary-card${def.isBoss ? ' bestiary-card--boss' : ''}${prog.unlocked ? ' is-unlocked' : ' bestiary-card--locked'}`;
+
+      if (!prog.unlocked) {
+        card.innerHTML = `
+          <div class="bestiary-head">
+            <div class="bestiary-portrait-box bestiary-portrait-box--locked">
+              <img class="bestiary-portrait-img is-silhouette" src="${meta.portraitPath}" alt="Créature inconnue" />
+            </div>
+            <div class="bestiary-head-meta">
+              <div class="bestiary-title-row">
+                <h3 class="bestiary-name">???</h3>
+                <span class="lvl-badge">${def.isBoss ? 'Boss Inconnu' : 'Créature Inconnue'}</span>
+              </div>
+              <div class="bestiary-zone-hint">📍 ${meta.lockedZoneHint}</div>
+              <div class="bestiary-locked-note">
+                Terrassez cette créature au moins une fois pour révéler sa fiche complète.
+              </div>
+            </div>
+          </div>
+        `;
+        grid.appendChild(card);
+        continue;
+      }
+
+      const inflictedHtml =
+        meta.statusInflicted.length > 0
+          ? meta.statusInflicted
+              .map(
+                (st) =>
+                  `<span class="bestiary-tag bestiary-tag--inflict">${STATUS_DISPLAY_LABELS[st]}</span>`,
+              )
+              .join('')
+          : '<span class="bestiary-tag bestiary-tag--muted">Aucun</span>';
+
+      const vulnHtml =
+        meta.statusVulnerabilities.length > 0
+          ? meta.statusVulnerabilities
+              .map(
+                (st) =>
+                  `<span class="bestiary-tag bestiary-tag--vuln">${STATUS_DISPLAY_LABELS[st]}</span>`,
+              )
+              .join('')
+          : '<span class="bestiary-tag bestiary-tag--muted">Standard</span>';
+
+      const immHtml =
+        meta.statusImmunities.length > 0
+          ? meta.statusImmunities
+              .map(
+                (st) =>
+                  `<span class="bestiary-tag bestiary-tag--immune">${STATUS_DISPLAY_LABELS[st]}</span>`,
+              )
+              .join('')
+          : '<span class="bestiary-tag bestiary-tag--muted">Aucune</span>';
+
+      const skillsHtml = meta.skills
+        .map(
+          (sk) => `
+          <li class="bestiary-skill-item">
+            <div class="bestiary-skill-top">
+              <strong>${sk.name}</strong>
+              <span class="bestiary-skill-elem">${sk.elementLabel}</span>
+            </div>
+            <p>${sk.summary}</p>
+          </li>
+        `,
+        )
+        .join('');
+
+      card.innerHTML = `
+        <div class="bestiary-head">
+          <div class="bestiary-portrait-box">
+            <img class="bestiary-portrait-img" src="${meta.portraitPath}" alt="${def.name}" />
+          </div>
+          <div class="bestiary-head-meta">
+            <div class="bestiary-title-row">
+              <h3 class="bestiary-name">${def.name}</h3>
+              <span class="lvl-badge">${def.isBoss ? '👑 Boss' : 'Créature'} • Niv. ${def.level}</span>
+            </div>
+            <div class="bestiary-subrow">
+              <span>📍 ${meta.zoneLabel}</span>
+              <span class="bestiary-kill-count">Vaincu : <strong>${prog.defeatedCount} fois</strong></span>
+            </div>
+            <p class="bestiary-lore">${meta.lore}</p>
+          </div>
+        </div>
+        <div class="bestiary-specs">
+          <div class="bestiary-spec-row">
+            <span class="bestiary-spec-label">Matériau / Nature :</span>
+            <strong>${meta.materialLabel}</strong>
+            <span class="bestiary-spec-sep">•</span>
+            <span>PV ${def.maxHp} • ATK ${def.atk}</span>
+          </div>
+          <div class="bestiary-spec-row">
+            <span class="bestiary-spec-label">Sensibilités :</span>
+            <span>${meta.sensitivities.join(', ')}</span>
+          </div>
+          <div class="bestiary-spec-row">
+            <span class="bestiary-spec-label">Résistances :</span>
+            <span>${meta.resistances.join(', ')}</span>
+          </div>
+          <div class="bestiary-tags-grid">
+            <div><span class="bestiary-spec-label">Statuts infligés :</span> ${inflictedHtml}</div>
+            <div><span class="bestiary-spec-label">Vulnérabilités :</span> ${vulnHtml}</div>
+            <div><span class="bestiary-spec-label">Immunités :</span> ${immHtml}</div>
+          </div>
+        </div>
+        <div class="bestiary-skills-section">
+          <div class="bestiary-skills-title">Compétences & Attaques (${meta.skills.length})</div>
+          <ul class="bestiary-skills-list">${skillsHtml}</ul>
+        </div>
+      `;
+
+      grid.appendChild(card);
+    }
+
+    this.bodyEl.appendChild(grid);
+  }
+
   // ==========================================================================
   // 4. FORGE DE KIT-CHAT (Coffre Mystère + Autel des Sorts)
   // ==========================================================================
@@ -1618,20 +2116,275 @@ export class ModalsController {
     chestTabBtn.textContent = `🎁 Coffre Mystère (${MYSTERY_CHEST_COST} Or)`;
     chestTabBtn.addEventListener('click', () => this.setForgeTab('chest'));
 
+    const upgradeTabBtn = document.createElement('button');
+    upgradeTabBtn.type = 'button';
+    upgradeTabBtn.className = `tab-btn${this.forgeTab === 'upgrade' ? ' is-active' : ''}`;
+    upgradeTabBtn.textContent = '🔨 Forge (+1 → +3)';
+    upgradeTabBtn.addEventListener('click', () => this.setForgeTab('upgrade'));
+
+    const shopTabBtn = document.createElement('button');
+    shopTabBtn.type = 'button';
+    shopTabBtn.className = `tab-btn${this.forgeTab === 'shop' ? ' is-active' : ''}`;
+    shopTabBtn.textContent = '⚔️ Armurerie';
+    shopTabBtn.addEventListener('click', () => this.setForgeTab('shop'));
+
     const spellsTabBtn = document.createElement('button');
     spellsTabBtn.type = 'button';
     spellsTabBtn.className = `tab-btn${this.forgeTab === 'spells' ? ' is-active' : ''}`;
     spellsTabBtn.textContent = '✨ Autel des Sorts (Niv. 1 → 5)';
     spellsTabBtn.addEventListener('click', () => this.setForgeTab('spells'));
 
-    tabs.append(chestTabBtn, spellsTabBtn);
+    tabs.append(chestTabBtn, upgradeTabBtn, shopTabBtn, spellsTabBtn);
     this.bodyEl.appendChild(tabs);
 
     if (this.forgeTab === 'chest') {
       this.renderForgeMysteryChest(state);
+    } else if (this.forgeTab === 'upgrade') {
+      this.renderForgeEquipmentUpgrade(state);
+    } else if (this.forgeTab === 'shop') {
+      this.renderForgeWeaponShop(state);
     } else {
       this.renderForgeSpellAltar(state);
     }
+  }
+
+  private renderForgeEquipmentUpgrade(state: GameState): void {
+    const p = state.player;
+    const comparatorEl = document.createElement('div');
+    comparatorEl.className = 'inv-comparator forge-comparator';
+    comparatorEl.setAttribute('aria-live', 'polite');
+
+    const grid = document.createElement('div');
+    grid.className = 'forge-equip-grid';
+
+    const entries = Object.values(p.inventory)
+      .map((owned) => {
+        const def = getEquipmentDefinition(owned.id);
+        return def ? { owned, def } : null;
+      })
+      .filter(
+        (entry): entry is { owned: OwnedEquipment; def: EquipmentDefinition } =>
+          entry !== null,
+      )
+      .sort((a, b) => {
+        const aEq = p.equipped[a.def.slot] === a.def.id ? 0 : 1;
+        const bEq = p.equipped[b.def.slot] === b.def.id ? 0 : 1;
+        if (aEq !== bEq) return aEq - bEq;
+        if (SLOT_ORDER[a.def.slot] !== SLOT_ORDER[b.def.slot]) {
+          return SLOT_ORDER[a.def.slot] - SLOT_ORDER[b.def.slot];
+        }
+        if (RARITY_ORDER[a.def.rarity] !== RARITY_ORDER[b.def.rarity]) {
+          return RARITY_ORDER[a.def.rarity] - RARITY_ORDER[b.def.rarity];
+        }
+        return (b.owned.upgradeLevel ?? 0) - (a.owned.upgradeLevel ?? 0);
+      });
+
+    const updateForgeComparator = (itemId: string): void => {
+      comparatorEl.innerHTML = this.buildComparatorMarkup(state, itemId);
+    };
+    if (entries[0]) {
+      updateForgeComparator(entries[0].def.id);
+    }
+
+    for (const { owned, def } of entries) {
+      const preview = getForgeUpgradePreview(p, def.id);
+      const upLv = preview ? preview.currentUpgrade : ((owned.upgradeLevel ?? 0) as ForgeUpgradeLevel);
+      const maxed = preview ? preview.isMax : isMaxUpgrade(upLv);
+      const nextLv = preview ? preview.nextUpgrade : ((maxed ? MAX_FORGE_UPGRADE_LEVEL : upLv + 1) as ForgeUpgradeLevel);
+      const cost = preview ? preview.cost : getEquipmentUpgradeCost(def.id, upLv);
+      const canAfford = preview ? preview.canAfford : !maxed && p.gold >= cost;
+      const isEquipped = p.equipped[def.slot] === def.id;
+
+      const curStats = computeScaledStats(def.baseStats, owned.level, upLv);
+      const nextStats = computeScaledStats(def.baseStats, owned.level, nextLv);
+      const nextPct = Math.round((FORGE_UPGRADE_MULTIPLIERS[nextLv] - 1) * 100);
+
+      const statKeys: Array<{ key: keyof ScaledItemStats; label: string; suffix?: string }> = [
+        { key: 'atk', label: 'ATK' },
+        { key: 'mag', label: 'MAG' },
+        { key: 'def', label: 'DEF' },
+        { key: 'hp', label: 'PV' },
+        { key: 'mp', label: 'PM' },
+        { key: 'critPct', label: 'Crit', suffix: '%' },
+      ];
+      const previewPills: string[] = [];
+      for (const { key, label, suffix = '' } of statKeys) {
+        const curVal = curStats[key];
+        const nextVal = nextStats[key];
+        if (curVal === 0 && nextVal === 0) continue;
+        if (maxed) {
+          previewPills.push(`<span class="stat-pill">+${curVal}${suffix} ${label}</span>`);
+        } else {
+          const delta = nextVal - curVal;
+          previewPills.push(
+            `<span class="stat-pill">+${curVal}${suffix} → <strong>+${nextVal}${suffix}</strong> ${label}${delta > 0 ? ` <span class="stat-diff-pos">(+${delta}${suffix})</span>` : ''}</span>`,
+          );
+        }
+      }
+
+      const familyChip =
+        def.slot === 'weapon' && def.weaponFamily
+          ? `<span class="family-badge">${SLOT_LABELS[def.slot]} • ${WEAPON_FAMILY_LABELS[def.weaponFamily]}</span>`
+          : `<span class="lvl-badge">${SLOT_LABELS[def.slot]} • Niv. ${owned.level}</span>`;
+
+      const card = document.createElement('div');
+      card.dataset.forgeItemId = def.id;
+      card.className = `forge-equip-card forge-equip-card--${def.rarity}${maxed ? ' is-max-upgrade' : ''}`;
+      card.addEventListener('mouseenter', () => updateForgeComparator(def.id));
+      card.innerHTML = `
+        <div class="forge-spell-head">
+          <div class="inv-slot-icon">${getEquipmentIconMarkup(def)}</div>
+          <div style="flex:1; min-width:0;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+              <strong style="font-family:var(--font-title); font-size:15px;">${def.name}</strong>
+              <span class="upgrade-badge upgrade-badge--${upLv}">${maxed ? '+3 MAX ★' : `+${upLv} / +3`}</span>
+            </div>
+            <div class="inv-badges-row" style="margin-top:3px;">
+              <span class="rarity-badge rarity-badge--${def.rarity}">${RARITY_LABELS[def.rarity]}</span>
+              ${familyChip}
+              ${def.slot === 'weapon' ? `<span class="lvl-badge">Niv. ${owned.level}</span>` : ''}
+              ${isEquipped ? '<span class="equipped-badge">Équipé</span>' : ''}
+            </div>
+          </div>
+        </div>
+        <div class="forge-tier-preview">${previewPills.join('')}</div>
+      `;
+
+      const footer = document.createElement('div');
+      footer.className = 'forge-spell-footer';
+
+      const hint = document.createElement('span');
+      hint.style.fontSize = '12px';
+      hint.style.fontWeight = '700';
+      hint.style.color = 'var(--ink-soft)';
+      hint.textContent = maxed
+        ? 'Rang prismatique (+55 %) ★'
+        : `Palier +${nextLv} (+${nextPct} % stats)`;
+
+      const upBtn = document.createElement('button');
+      upBtn.type = 'button';
+      upBtn.dataset.upgradeItemId = def.id;
+      upBtn.className = `wood-btn wood-btn--small${canAfford ? ' wood-btn--gold' : ''}`;
+      upBtn.disabled = maxed || !canAfford;
+      upBtn.textContent = maxed
+        ? 'RANG MAX (+3) ★'
+        : `Forger +${nextLv} — ${cost} Or`;
+      upBtn.addEventListener('focus', () => updateForgeComparator(def.id));
+      upBtn.addEventListener('click', () => {
+        if (this.callbacks.onUpgradeEquipment?.(def.id)) {
+          this.forceRerender();
+        }
+      });
+
+      footer.append(hint, upBtn);
+      card.appendChild(footer);
+      grid.appendChild(card);
+    }
+
+    this.bodyEl.append(comparatorEl, grid);
+  }
+
+  private renderForgeWeaponShop(state: GameState): void {
+    const p = state.player;
+    const comparatorEl = document.createElement('div');
+    comparatorEl.className = 'inv-comparator forge-comparator';
+    comparatorEl.setAttribute('aria-live', 'polite');
+
+    const grid = document.createElement('div');
+    grid.className = 'forge-equip-grid';
+
+    const shopWeapons = getShopEquipmentList();
+    const updateShopComparator = (itemId: string): void => {
+      const owned = p.inventory[itemId];
+      const nextLv = owned ? owned.level + 1 : 1;
+      comparatorEl.innerHTML = this.buildComparatorMarkup(
+        state,
+        itemId,
+        nextLv,
+        owned?.upgradeLevel ?? 0,
+      );
+    };
+    if (shopWeapons[0]) {
+      updateShopComparator(shopWeapons[0].id);
+    }
+
+    for (const def of shopWeapons) {
+      const price = def.shopPrice ?? 0;
+      const owned = p.inventory[def.id];
+      const canAfford = p.gold >= price;
+      const isEquipped = p.equipped[def.slot] === def.id;
+      const stats = computeScaledStats(def.baseStats, 1, 0);
+      const eqId = p.equipped[def.slot];
+      const eqDef = getEquipmentDefinition(eqId);
+      const eqOwned = p.inventory[eqId];
+      const eqStats =
+        eqDef && eqOwned
+          ? computeScaledStats(
+              eqDef.baseStats,
+              eqOwned.level,
+              (eqOwned.upgradeLevel ?? 0) as ForgeUpgradeLevel,
+            )
+          : { atk: 0, mag: 0, def: 0, hp: 0, mp: 0, critPct: 0 };
+      const statPills = this.buildItemComparisonHtml(stats, eqStats, isEquipped);
+      const familyLabel = def.weaponFamily
+        ? `${SLOT_LABELS[def.slot]} • ${WEAPON_FAMILY_LABELS[def.weaponFamily]}`
+        : SLOT_LABELS[def.slot];
+      const statusText = def.statusProc
+        ? `Effet : ${STATUS_PROC_LABELS[def.statusProc.statusId]} (${Math.round(def.statusProc.chance * 100)} %)`
+        : '';
+
+      const card = document.createElement('div');
+      card.dataset.shopItemId = def.id;
+      card.className = `forge-equip-card forge-equip-card--${def.rarity}${owned && isMaxUpgrade(owned.upgradeLevel) ? ' is-max-upgrade' : ''}`;
+      card.addEventListener('mouseenter', () => updateShopComparator(def.id));
+      card.innerHTML = `
+        <div class="forge-spell-head">
+          <div class="inv-slot-icon">${getEquipmentIconMarkup(def)}</div>
+          <div style="flex:1; min-width:0;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
+              <strong style="font-family:var(--font-title); font-size:15px;">${def.name}</strong>
+              ${owned ? `<span class="lvl-badge">Possédé Niv. ${owned.level}</span>` : ''}
+            </div>
+            <div class="inv-badges-row" style="margin-top:3px;">
+              <span class="rarity-badge rarity-badge--${def.rarity}">${RARITY_LABELS[def.rarity]}</span>
+              <span class="family-badge">${familyLabel}</span>
+              ${isEquipped ? '<span class="equipped-badge">Équipé</span>' : ''}
+            </div>
+          </div>
+        </div>
+        <div class="forge-spell-stats">${statPills}</div>
+        <div class="inv-item-desc">${def.description}${statusText ? ` <strong>${statusText}</strong>` : ''}</div>
+      `;
+
+      const footer = document.createElement('div');
+      footer.className = 'forge-spell-footer';
+
+      const hint = document.createElement('span');
+      hint.style.fontSize = '12px';
+      hint.style.fontWeight = '700';
+      hint.style.color = 'var(--ink-soft)';
+      hint.textContent = owned ? 'Doublon : +1 Niveau' : 'Nouvelle arme';
+
+      const buyBtn = document.createElement('button');
+      buyBtn.type = 'button';
+      buyBtn.className = `wood-btn wood-btn--small${canAfford ? ' wood-btn--gold' : ''}`;
+      buyBtn.disabled = !canAfford;
+      buyBtn.textContent = owned
+        ? `Renforcer (+1 Niv.) — ${price} Or`
+        : `Acheter — ${price} Or`;
+      buyBtn.addEventListener('focus', () => updateShopComparator(def.id));
+      buyBtn.addEventListener('click', () => {
+        if (this.callbacks.onBuyEquipment?.(def.id)) {
+          this.forceRerender();
+        }
+      });
+
+      footer.append(hint, buyBtn);
+      card.appendChild(footer);
+      grid.appendChild(card);
+    }
+
+    this.bodyEl.append(comparatorEl, grid);
   }
 
   private renderForgeMysteryChest(state: GameState): void {

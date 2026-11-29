@@ -37,10 +37,26 @@ export {
 export {
   TELEGRAPH_VERTEX_SHADER,
   TELEGRAPH_FRAGMENT_SHADER,
+  resolveTelegraphPalette,
   createTelegraphMaterial,
   updateTelegraphMaterial,
+  type TelegraphPalette,
   type TelegraphShaderOptions,
 } from './telegraphShader';
+
+export {
+  createSlashTrailShaderMaterial,
+  createProjectileTrailMaterial,
+  createFlipbookVfxMaterial,
+  type SlashTrailShaderOptions,
+  type ProjectileTrailOptions,
+} from './slashShader';
+
+export {
+  HeatDistortionPostShader,
+  createHeatDistortionMaterial,
+  createHeatDistortionPass,
+} from './heatDistortionShader';
 
 export {
   FLAME_RING_VERTEX_SHADER,

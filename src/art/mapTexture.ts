@@ -1,4 +1,4 @@
-import type { BiomeId, DungeonDefinition, MapLabelDef, Vec2 } from '../game/types';
+import type { BiomeId, DungeonDefinition, DungeonThemeId, MapLabelDef, Vec2 } from '../game/types';
 import {
   OVERWORLD_DATA,
   OVERWORLD_HALF_SIZE,
@@ -29,12 +29,12 @@ const OVERWORLD_CANVAS_SIZE = 2048;
 const BIOME_MASK_SIZE = 512;
 
 export const ARCHIPELAGO_MAP_BOUNDS = {
-  minX: -135,
-  maxX: 135,
-  minZ: -140,
-  maxZ: 80,
-  spanX: 270,
-  spanZ: 220,
+  minX: -145,
+  maxX: 150,
+  minZ: -145,
+  maxZ: 140,
+  spanX: 295,
+  spanZ: 285,
 } as const;
 
 export interface OverworldPbrCanvases {
@@ -948,6 +948,18 @@ const OUTER_ISLAND_PALETTE: Record<
     shadow: '#265930',
     accent: '#87c454',
   },
+  desert: {
+    fill: '#dfb15e',
+    highlight: '#f7d88b',
+    shadow: '#b47d34',
+    accent: '#3ab8c4',
+  },
+  volcanic: {
+    fill: '#3a2d33',
+    highlight: '#5c4246',
+    shadow: '#22181c',
+    accent: '#ff6e2a',
+  },
 };
 
 function traceArchipelagoMainIsland(
@@ -1223,6 +1235,21 @@ export function getArchipelagoMapCanvas(
       ctx.beginPath();
       ctx.ellipse(cx - 10, cy + 8, 16, 10, -0.3, 0, Math.PI * 2);
       ctx.fill();
+    } else if (def.biome === 'desert') {
+      // Oasis turquoise au cœur des dunes dorées
+      ctx.fillStyle = 'rgba(58, 198, 214, 0.65)';
+      ctx.beginPath();
+      ctx.ellipse(cx + 4, cy - 2, 13, 9, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (def.biome === 'volcanic') {
+      // Caldeira incandescente de Drak-Miaou
+      ctx.fillStyle = 'rgba(255, 104, 36, 0.72)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, rxPx * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 224, 118, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
     }
     ctx.restore();
 
@@ -1681,7 +1708,7 @@ export function generateDungeonFloorCanvas(
  * Génère les textures PBR (Albedo + Normal + Roughness) des murs 3D de donjon.
  */
 export function generateDungeonWallPbrCanvases(
-  theme: 'ghost_cave' | 'dragon_lair',
+  theme: DungeonThemeId,
   hdSurface?: HdSurfaceImages,
 ): WallPbrCanvases {
   const size = 512;

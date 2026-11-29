@@ -1,6 +1,6 @@
 import { DUNGEONS } from '../data/dungeonsData';
 import { OVERWORLD_DATA } from '../data/worldData';
-import { NEW_ISLANDS } from '../data/worldIslands';
+import { ALL_NEW_ISLANDS, NEW_ISLANDS } from '../data/worldIslands';
 import {
   ARCHIPELAGO_MAP_BOUNDS,
   getArchipelagoMapCanvas,
@@ -269,8 +269,12 @@ export class MinimapController {
       ctx.stroke();
     }
 
-    // 2. Portails de donjons
-    for (const portal of OVERWORLD_DATA.dungeonPortals) {
+    // 2. Portails de tous les donjons (6 donjons sur l'archipel)
+    const allPortals = [
+      ...OVERWORLD_DATA.dungeonPortals,
+      ...ALL_NEW_ISLANDS.flatMap((id) => NEW_ISLANDS[id].dungeonPortals ?? []),
+    ];
+    for (const portal of allPortals) {
       const px = toMiniX(portal.x);
       const py = toMiniY(portal.z);
       if (px < -8 || px > w + 8 || py < -8 || py > h + 8) continue;
@@ -338,7 +342,7 @@ export class MinimapController {
       let qx = state.questTarget.x;
       let qz = state.questTarget.z;
       if (state.questTarget.zoneId !== 'overworld') {
-        const portal = OVERWORLD_DATA.dungeonPortals.find(
+        const portal = allPortals.find(
           (p) => p.targetZoneId === state.questTarget?.zoneId,
         );
         if (portal) {

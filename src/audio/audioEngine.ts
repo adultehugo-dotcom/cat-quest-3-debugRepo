@@ -1,15 +1,44 @@
+import { getWeaponCombatProfile } from '../data/equipmentData';
+import { resolveAssetUrl } from '../art/hdAssets';
+import { loadAudioPrefs, saveAudioPrefs } from '../game/saveSystem';
 import {
-  AUDIO_PREFS_STORAGE_KEY,
+  type ActiveModal,
+  type AudioBusVolumes,
   type AudioPrefs,
+  type EnemyMaterialSound,
+  type EnemyTypeId,
   type GameEvent,
+  type MaterialSound,
   type MusicTrackId,
   type SfxId,
   type SpellId,
+  type StatusEffectId,
   type StorageAdapter,
+  type TelegraphShape,
+  type TerrainSurfaceId,
+  type WeaponFamily,
 } from '../game/types';
-import { resolveAssetUrl } from '../art/hdAssets';
+import {
+  AUDIO_SFX_GROUPS,
+  LEGACY_SFX_TO_GROUP,
+  type AudioBusId,
+  type AudioSfxCategory,
+  type AudioSfxGroupId,
+  getLegacySfxPath,
+} from './audioManifest';
+import {
+  AudioVoicePool,
+  VOICE_POOL_DEFAULT_CAPACITY,
+  VOICE_PRIORITY,
+  pickNonRepeatingVariantIndex,
+} from './audioVoicePool';
 import { LocalMusicPlayer } from './localMusic';
 import { playProceduralSfx } from './sfxSynth';
+import {
+  SpatialAmbienceController,
+  type SpatialAmbienceInput,
+  computeSpatialPanGain,
+} from './spatialAmbience';
 import {
   WeatherAudioController,
   type WeatherAudioState,
@@ -17,96 +46,109 @@ import {
 } from './weatherAudio';
 
 export type { WeatherAudioState, WeatherAudioStatus } from './weatherAudio';
+export { AudioVoicePool, pickNonRepeatingVariantIndex } from './audioVoicePool';
+export {
+  computeSpatialPanGain,
+  type SpatialAmbienceInput,
+  type SpatialPanGain,
+} from './spatialAmbience';
 
 const DEFAULT_VOLUME = 0.85;
 const DEFAULT_SFX_BUS_GAIN = 0.82;
-const DEFAULT_BGM_BUS_GAIN = 0.2;
-const DEFAULT_WEATHER_BUS_GAIN = 0.4;
+const DEFAULT_BGM_BUS_GAIN = 0.24;
+const DEFAULT_AMBIENCE_BUS_GAIN = 0.42;
 
-// Correspondance entre SfxId et fichiers audio locaux enregistrés (public/assets/audio/sfx/)
-export const LOCAL_SFX_FILES: Readonly<Record<SfxId, string>> = {
-  sword_swing: 'assets/audio/sfx/swing_wood.ogg',
-  swing_wood: 'assets/audio/sfx/swing_wood.ogg',
-  swing_steel: 'assets/audio/sfx/swing_steel.ogg',
-  swing_staff: 'assets/audio/sfx/swing_staff.ogg',
-  swing_dragon: 'assets/audio/sfx/swing_dragon.ogg',
-  sword_hit: 'assets/audio/sfx/hit_impact.ogg',
-  crit_hit: 'assets/audio/sfx/hit_crit.ogg',
-  enemy_hurt: 'assets/audio/sfx/enemy_hurt.ogg',
-  dodge_whoosh: 'assets/audio/sfx/dodge_whoosh.ogg',
-  spell_fire: 'assets/audio/sfx/spell_flamepurr.ogg',
-  spell_lightning: 'assets/audio/sfx/spell_lightnyan.ogg',
-  spell_ice: 'assets/audio/sfx/spell_freezepaw.ogg',
-  spell_heal: 'assets/audio/sfx/spell_healing_paw.ogg',
-  spell_flamepurr: 'assets/audio/sfx/spell_flamepurr.ogg',
-  spell_lightnyan: 'assets/audio/sfx/spell_lightnyan.ogg',
-  spell_freezepaw: 'assets/audio/sfx/spell_freezepaw.ogg',
-  spell_healing_paw: 'assets/audio/sfx/spell_healing_paw.ogg',
-  spell_aegis_purr: 'assets/audio/sfx/spell_aegis_purr.ogg',
-  spell_pounce_dash: 'assets/audio/sfx/spell_pounce_dash.ogg',
-  spell_meteor_paw: 'assets/audio/sfx/spell_meteor_paw.ogg',
-  spell_meteor_fall: 'assets/audio/sfx/spell_meteor_fall.ogg',
-  player_hurt: 'assets/audio/sfx/hero_hurt.ogg',
-  chest_creak: 'assets/audio/sfx/chest_creak.ogg',
-  chest_open: 'assets/audio/sfx/chest_open.ogg',
-  level_up: 'assets/audio/sfx/level_up.ogg',
-  coin_pickup: 'assets/audio/sfx/coin_pickup.ogg',
-  menu_open: 'assets/audio/sfx/menu_open.ogg',
-  menu_close: 'assets/audio/sfx/menu_close.ogg',
-  map_open: 'assets/audio/sfx/map_open.ogg',
-  npc_talk: 'assets/audio/sfx/npc_talk.ogg',
-  interact: 'assets/audio/sfx/interact.ogg',
-  special_interact: 'assets/audio/sfx/special_interact.ogg',
-  meow_ui: 'assets/audio/sfx/meow_ui.ogg',
-  boss_roar: 'assets/audio/sfx/boss_roar.ogg',
-  boss_dragon_flame: 'assets/audio/sfx/boss_dragon_flame.ogg',
-  boss_dragon_slam: 'assets/audio/sfx/boss_dragon_slam.ogg',
-  boss_rat_attack: 'assets/audio/sfx/boss_rat_attack.ogg',
-  hero_death: 'assets/audio/sfx/hero_death.ogg',
-};
+const PITCH_CHAIN_WINDOW_MS = 1400;
+const PITCH_CHAIN_MAX_STEPS = 8;
+const PITCH_CHAIN_STEP_INCREMENT = 0.045;
 
-const SFX_GAIN_SCALE: Partial<Record<SfxId, number>> = {
-  swing_wood: 0.72,
-  swing_steel: 0.78,
-  swing_staff: 0.74,
-  swing_dragon: 0.88,
-  sword_swing: 0.72,
-  sword_hit: 0.82,
-  crit_hit: 0.88,
-  enemy_hurt: 0.45,
-  player_hurt: 0.86,
-  dodge_whoosh: 0.68,
-  coin_pickup: 0.66,
-  menu_open: 0.65,
-  menu_close: 0.62,
-  map_open: 0.78,
-  npc_talk: 0.72,
-  interact: 0.58,
-  special_interact: 0.76,
-  meow_ui: 0.55,
-  chest_creak: 0.84,
-  chest_open: 0.88,
-  level_up: 0.9,
-  spell_meteor_fall: 0.66,
-  boss_roar: 0.92,
-  boss_dragon_flame: 0.84,
-  boss_dragon_slam: 0.9,
-  boss_rat_attack: 0.82,
-  hero_death: 0.92,
-};
+// Correspondance entre SfxId et fichiers audio locaux enregistrés (public/assets/audio/sfx/*/)
+export const LOCAL_SFX_FILES: Readonly<Record<SfxId, string>> = Object.fromEntries(
+  (Object.keys(LEGACY_SFX_TO_GROUP) as SfxId[]).map((id) => [id, getLegacySfxPath(id)]),
+) as Readonly<Record<SfxId, string>>;
 
-// Délai minimal (ms) par SFX pour éviter le stacking agressif sur coups multiples simultanés
-const SFX_MIN_INTERVAL_MS: Partial<Record<SfxId, number>> = {
-  sword_hit: 35,
-  crit_hit: 40,
-  enemy_hurt: 75,
-  coin_pickup: 45,
-  player_hurt: 120,
-  spell_meteor_fall: 90,
-  boss_dragon_flame: 160,
-  boss_dragon_slam: 160,
-  boss_rat_attack: 160,
-};
+const GROUP_TO_LEGACY_FALLBACK: Partial<Record<AudioSfxGroupId, SfxId>> = (() => {
+  const map: Partial<Record<AudioSfxGroupId, SfxId>> = {};
+  for (const [sfxId, groupId] of Object.entries(LEGACY_SFX_TO_GROUP) as [
+    SfxId,
+    AudioSfxGroupId,
+  ][]) {
+    if (!map[groupId]) {
+      map[groupId] = sfxId;
+    }
+  }
+  return map;
+})();
+
+export function resolveFallbackLegacySfx(groupId: AudioSfxGroupId): SfxId {
+  const direct = GROUP_TO_LEGACY_FALLBACK[groupId];
+  if (direct) return direct;
+
+  if (groupId.startsWith('ui_')) {
+    if (groupId.endsWith('_close')) return 'menu_close';
+    if (groupId === 'ui_forge_upgrade') return 'special_interact';
+    if (groupId === 'ui_portal_vortex') return 'spell_aegis_purr';
+    return 'menu_open';
+  }
+  if (groupId.startsWith('impact_')) {
+    return groupId === 'impact_blocked' ? 'spell_aegis_purr' : 'sword_hit';
+  }
+  if (groupId.startsWith('footstep_')) {
+    return 'interact';
+  }
+  if (groupId.startsWith('monster_')) {
+    return groupId.endsWith('_attack') ? 'sword_hit' : 'enemy_hurt';
+  }
+  if (groupId.startsWith('boss_')) {
+    if (groupId.includes('rat')) return 'boss_rat_attack';
+    if (groupId === 'boss_stagger_break') return 'crit_hit';
+    return 'boss_roar';
+  }
+  if (groupId.startsWith('loot_')) {
+    if (groupId === 'loot_victory_fanfare') return 'level_up';
+    if (groupId === 'loot_item_drop') return 'special_interact';
+    return 'coin_pickup';
+  }
+  if (groupId.startsWith('combat_')) {
+    if (groupId === 'combat_perfect_dodge') return 'crit_hit';
+    if (groupId === 'combat_low_hp_alert') return 'player_hurt';
+    return 'dodge_whoosh';
+  }
+  if (groupId.startsWith('weapon_')) {
+    if (groupId === 'weapon_staff_cast' || groupId === 'weapon_swing_frost') {
+      return 'swing_staff';
+    }
+    if (groupId === 'weapon_swing_flame') return 'spell_flamepurr';
+    if (groupId === 'weapon_swing_iron_heavy') return 'swing_dragon';
+    if (groupId === 'weapon_bow_release') return 'dodge_whoosh';
+    return 'swing_steel';
+  }
+  if (groupId.startsWith('status_')) {
+    if (groupId.includes('burn')) return 'spell_fire';
+    if (groupId.includes('chill')) return 'spell_ice';
+    if (groupId.includes('shock')) return 'spell_lightning';
+    if (groupId === 'status_purge') return 'spell_heal';
+    if (groupId === 'status_stun_apply') return 'crit_hit';
+    if (groupId === 'status_curse_apply') return 'boss_rat_attack';
+    return 'sword_hit';
+  }
+  if (groupId.startsWith('ambient_')) {
+    return groupId === 'ambient_crystal_hum' ? 'spell_heal' : 'interact';
+  }
+  return 'interact';
+}
+
+const PRELOAD_CATEGORY_ORDER: readonly AudioSfxCategory[] = [
+  'ui',
+  'weapons',
+  'impacts',
+  'footsteps',
+  'combat',
+  'loot',
+  'monsters',
+  'status',
+  'ambient',
+];
 
 function getBrowserStorage(): StorageAdapter | null {
   try {
@@ -119,8 +161,8 @@ function getBrowserStorage(): StorageAdapter | null {
   return null;
 }
 
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_VOLUME;
+function clamp01(value: number, fallback = DEFAULT_VOLUME): number {
+  if (!Number.isFinite(value)) return fallback;
   return Math.max(0, Math.min(1, value));
 }
 
@@ -153,6 +195,13 @@ export function mapSpellToSfx(spellId: SpellId | undefined): SfxId | null {
   }
 }
 
+export function mapSpellToSfxGroup(
+  spellId: SpellId | undefined,
+): AudioSfxGroupId | null {
+  const sfx = mapSpellToSfx(spellId);
+  return sfx ? LEGACY_SFX_TO_GROUP[sfx] : null;
+}
+
 export function mapWeaponToSwingSfx(weaponId: string | undefined): SfxId {
   switch (weaponId) {
     case 'sword_steel':
@@ -167,13 +216,281 @@ export function mapWeaponToSwingSfx(weaponId: string | undefined): SfxId {
   }
 }
 
+export function mapWeaponToSfxGroups(
+  weaponId: string | undefined,
+  weaponFamily?: WeaponFamily,
+  materialSound?: MaterialSound,
+): { primary: AudioSfxGroupId; layer?: AudioSfxGroupId } {
+  const profile = weaponId ? getWeaponCombatProfile(weaponId) : undefined;
+  const family = weaponFamily ?? profile?.weaponFamily ?? 'sword';
+  const material = materialSound ?? profile?.materialSound ?? 'wood';
+  const materialSwingGroup =
+    (`weapon_swing_${material}` as AudioSfxGroupId) in AUDIO_SFX_GROUPS
+      ? (`weapon_swing_${material}` as AudioSfxGroupId)
+      : 'weapon_swing_wood';
+
+  switch (family) {
+    case 'bow_crossbow':
+      return { primary: 'weapon_bow_release' };
+    case 'staff':
+      return {
+        primary: 'weapon_staff_cast',
+        layer: materialSwingGroup,
+      };
+    case 'dagger_claws':
+      return {
+        primary: 'weapon_swing_dagger',
+        layer: material === 'bone' ? 'weapon_swing_bone' : undefined,
+      };
+    case 'spear':
+      return {
+        primary: 'weapon_swing_spear',
+        layer:
+          material === 'bone' || material === 'iron_heavy'
+            ? materialSwingGroup
+            : undefined,
+      };
+    case 'axe_hammer':
+    case 'sword':
+    default:
+      return { primary: materialSwingGroup };
+  }
+}
+
+export function mapEnemyMaterialToImpactGroup(
+  material?: EnemyMaterialSound,
+): AudioSfxGroupId {
+  switch (material) {
+    case 'gelatinous':
+      return 'impact_gelatinous';
+    case 'flesh_fur':
+      return 'impact_flesh_fur';
+    case 'bone':
+      return 'impact_bone';
+    case 'stone_ice':
+      return 'impact_stone_ice';
+    case 'spectral':
+      return 'impact_spectral';
+    case 'dragon_scales':
+      return 'impact_dragon_scales';
+    default:
+      return 'impact_generic';
+  }
+}
+
+export function mapTerrainToFootstepGroup(
+  terrain?: TerrainSurfaceId,
+): AudioSfxGroupId {
+  switch (terrain) {
+    case 'sand':
+      return 'footstep_sand';
+    case 'rock':
+      return 'footstep_rock';
+    case 'snow_ice':
+      return 'footstep_snow_ice';
+    case 'wood_deck':
+      return 'footstep_ship_wood';
+    case 'dungeon_tiles':
+      return 'footstep_dungeon_stone';
+    case 'grass':
+    default:
+      return 'footstep_grass';
+  }
+}
+
+export function mapMonsterTelegraphGroup(
+  enemyTypeId?: EnemyTypeId,
+): AudioSfxGroupId | null {
+  switch (enemyTypeId) {
+    case 'slime_yarn':
+    case 'swamp_toad':
+      return 'monster_slime_telegraph';
+    case 'mouse_goblin':
+    case 'corsair_crab':
+    case 'obsidian_spider':
+      return 'monster_goblin_telegraph';
+    case 'thorn_wolf':
+    case 'dune_viper':
+    case 'mimic':
+      return 'monster_wolf_telegraph';
+    case 'fishbone_skeleton':
+    case 'lava_knight':
+      return 'monster_skeleton_telegraph';
+    case 'frost_golem':
+    case 'boss_frost_colossus':
+      return 'monster_golem_telegraph';
+    case 'boss_rat_king':
+    case 'boss_corsair_captain':
+    case 'boss_swamp_hydra':
+      return 'boss_rat_telegraph';
+    case 'boss_dragon_claw':
+    case 'boss_sand_sphinx':
+      return 'boss_dragon_telegraph';
+    default:
+      return null;
+  }
+}
+
+export function mapMonsterAttackGroup(
+  enemyTypeId?: EnemyTypeId,
+  shape?: TelegraphShape,
+  patternId?: string,
+): AudioSfxGroupId | null {
+  switch (enemyTypeId) {
+    case 'slime_yarn':
+    case 'swamp_toad':
+      return 'monster_slime_attack';
+    case 'mouse_goblin':
+    case 'corsair_crab':
+    case 'obsidian_spider':
+      return 'monster_goblin_attack';
+    case 'thorn_wolf':
+    case 'dune_viper':
+    case 'mimic':
+      return 'monster_wolf_attack';
+    case 'fishbone_skeleton':
+    case 'lava_knight':
+      return 'monster_skeleton_attack';
+    case 'frost_golem':
+    case 'boss_frost_colossus':
+      return 'monster_golem_attack';
+    case 'boss_rat_king':
+    case 'boss_corsair_captain':
+    case 'boss_swamp_hydra':
+      return 'boss_rat_attack';
+    case 'boss_dragon_claw':
+    case 'boss_sand_sphinx':
+      return shape === 'cone' ||
+        patternId?.includes('flame') ||
+        patternId?.includes('breath')
+        ? 'boss_dragon_flame'
+        : 'boss_dragon_slam';
+    default:
+      return null;
+  }
+}
+
+export function mapModalToUiSfxGroup(
+  modal: ActiveModal | 'inn' | 'bestiary',
+  action: 'open' | 'close',
+): AudioSfxGroupId | null {
+  switch (modal) {
+    case 'map':
+      return action === 'open' ? 'ui_map_open' : 'ui_map_close';
+    case 'inventory':
+      return action === 'open' ? 'ui_inventory_open' : 'ui_inventory_close';
+    case 'forge':
+      return action === 'open' ? 'ui_forge_open' : 'ui_forge_close';
+    case 'inn':
+      return action === 'open' ? 'ui_inn_open' : 'ui_inn_close';
+    case 'quests':
+      return action === 'open' ? 'ui_quests_open' : 'ui_quests_close';
+    case 'bestiary':
+      return action === 'open' ? 'ui_bestiary_open' : 'ui_bestiary_close';
+    case 'pause':
+      return action === 'open' ? 'ui_menu_open' : 'ui_menu_close';
+    default:
+      return null;
+  }
+}
+
+export function mapStatusToSfxGroup(
+  statusId: StatusEffectId,
+  kind: 'apply' | 'tick' | 'purge' = 'apply',
+): AudioSfxGroupId {
+  if (kind === 'purge') return 'status_purge';
+  if (kind === 'tick') {
+    if (statusId === 'burn') return 'status_burn_tick';
+    if (statusId === 'poison') return 'status_poison_tick';
+    if (statusId === 'bleed') return 'status_bleed_tick';
+  }
+  switch (statusId) {
+    case 'burn':
+      return 'status_burn_apply';
+    case 'chill':
+      return 'status_chill_apply';
+    case 'poison':
+      return 'status_poison_apply';
+    case 'bleed':
+      return 'status_bleed_apply';
+    case 'stun':
+      return 'status_stun_apply';
+    case 'shock':
+      return 'status_shock_apply';
+    case 'curse':
+    default:
+      return 'status_curse_apply';
+  }
+}
+
+export interface PlayVariantOptions {
+  gainScale?: number;
+  pitchMultiplier?: number;
+  pan?: number;
+  distanceAtten?: number;
+  x?: number;
+  z?: number;
+  maxRadius?: number;
+  chainId?: 'coin' | 'xp';
+  bypassInterval?: boolean;
+  priority?: number;
+  fadeOutTailSec?: number;
+  rng?: () => number;
+  nowMs?: number;
+}
+
+export interface ComputedVariantParams {
+  groupId: AudioSfxGroupId;
+  variantIndex: number;
+  variantPath: string;
+  durationSec: number;
+  bus: 'sfx' | 'ambience';
+  playbackRate: number;
+  gain: number;
+  pan: number | undefined;
+  chainStep: number;
+}
+
+function getDefaultPriorityForGroup(groupId: AudioSfxGroupId): number {
+  const cat = AUDIO_SFX_GROUPS[groupId].category;
+  if (groupId.startsWith('boss_')) return VOICE_PRIORITY.BOSS;
+  if (
+    groupId === 'combat_player_hurt' ||
+    groupId === 'combat_hero_death' ||
+    groupId === 'combat_low_hp_alert' ||
+    groupId === 'combat_perfect_dodge'
+  ) {
+    return VOICE_PRIORITY.PLAYER_CRITICAL;
+  }
+  switch (cat) {
+    case 'ui':
+      return VOICE_PRIORITY.UI;
+    case 'combat':
+      return VOICE_PRIORITY.SPELL;
+    case 'monsters':
+      return VOICE_PRIORITY.MONSTER;
+    case 'weapons':
+      return VOICE_PRIORITY.WEAPON;
+    case 'impacts':
+      return VOICE_PRIORITY.IMPACT;
+    case 'loot':
+      return VOICE_PRIORITY.LOOT;
+    case 'footsteps':
+      return VOICE_PRIORITY.FOOTSTEP;
+    case 'ambient':
+    default:
+      return VOICE_PRIORITY.AMBIENT;
+  }
+}
+
 /**
- * Moteur audio (Web Audio API) :
- * - Création / reprise automatique de l'AudioContext sur 1re interaction utilisateur
- * - Hiérarchie masterGain / sfxGain / bgmGain / weatherGain + compresseur anti-saturation
- * - Préchargement asynchrone des SFX enregistrés locaux (public/assets/audio/sfx/*.ogg) avec repli Web Audio
- * - 6 pistes musicales locales (menu, overworld, maritime, dungeon, combat, boss) avec crossfade doux
- * - Ambiances météo & maritimes locales (mer, vent, pluie, oiseaux de beau temps, tonnerre)
+ * Moteur audio de production (Web Audio API) :
+ * - Mixeur 4 bus (`master`, `music`, `sfx`, `ambience`) + `muted` persisté dans `felingard_audio_prefs_v1`
+ * - Pool polyphonique `AudioVoicePool` (28 voix concurrentes, éviction prioritaire propre)
+ * - `playVariant` anti-répétition + micro-variations pitch/gain + chaîne ascendante Or/XP
+ * - Matrice d'impacts par matière ennemie, swings d'armes par famille/matière, attaques monstres 2 temps
+ * - Musiques 8 pistes avec `boss_phase2`, `victory`, boost maritime et `duckMusic`
+ * - Paysage sonore spatialisé (torches, forge, rivages, mouettes, cristaux)
  */
 export class AudioEngine {
   private readonly storage: StorageAdapter | null;
@@ -181,18 +498,30 @@ export class AudioEngine {
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private bgmGain: GainNode | null = null;
+  private musicDuckGain: GainNode | null = null;
   private weatherGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private musicPlayer: LocalMusicPlayer | null = null;
   private weatherAudio: WeatherAudioController | null = null;
-  private readonly sfxBuffers = new Map<string, AudioBuffer>();
-  private sfxPreloadStarted = false;
+  private spatialAmbience: SpatialAmbienceController | null = null;
 
+  private readonly sfxBuffers = new Map<string, AudioBuffer>();
+  private readonly voicePool = new AudioVoicePool(VOICE_POOL_DEFAULT_CAPACITY);
+  private readonly lastVariantByGroup = new Map<AudioSfxGroupId, number>();
+  private readonly lastGroupTimestampMs = new Map<AudioSfxGroupId, number>();
+  private readonly pitchChainState = new Map<
+    'coin' | 'xp',
+    { count: number; lastMs: number }
+  >();
+
+  private sfxPreloadStarted = false;
   private prefs: AudioPrefs;
   private desiredTheme: MusicTrackId | null = null;
   private lastWeatherState: WeatherAudioState | null = null;
-  private lastSfxTimestamp: Partial<Record<SfxId, number>> = {};
+  private listenerX = 0;
+  private listenerZ = 0;
   private unlockListenersBound = false;
+  private innCloseTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   private readonly onFirstGesture = (): void => {
@@ -214,7 +543,20 @@ export class AudioEngine {
   }
 
   public getVolume(): number {
-    return this.prefs.volume;
+    return this.prefs.master;
+  }
+
+  public getBusVolume(bus: AudioBusId): number {
+    return this.prefs[bus];
+  }
+
+  public getBusVolumes(): AudioBusVolumes {
+    return {
+      master: this.prefs.master,
+      music: this.prefs.music,
+      sfx: this.prefs.sfx,
+      ambience: this.prefs.ambience,
+    };
   }
 
   public getPrefs(): AudioPrefs {
@@ -227,6 +569,22 @@ export class AudioEngine {
 
   public getLoadedSfxCount(): number {
     return this.sfxBuffers.size;
+  }
+
+  public getActiveVoiceCount(): number {
+    return this.voicePool.getActiveCount();
+  }
+
+  public getVoicePool(): AudioVoicePool {
+    return this.voicePool;
+  }
+
+  public getLastVariantIndex(groupId: AudioSfxGroupId): number | undefined {
+    return this.lastVariantByGroup.get(groupId);
+  }
+
+  public getPitchChainCount(chainId: 'coin' | 'xp'): number {
+    return this.pitchChainState.get(chainId)?.count ?? 0;
   }
 
   /**
@@ -244,6 +602,7 @@ export class AudioEngine {
         const masterGain = ctx.createGain();
         const sfxGain = ctx.createGain();
         const bgmGain = ctx.createGain();
+        const musicDuckGain = ctx.createGain();
         const weatherGain = ctx.createGain();
         const compressor = ctx.createDynamicsCompressor();
 
@@ -253,11 +612,22 @@ export class AudioEngine {
         compressor.attack.setValueAtTime(0.005, ctx.currentTime);
         compressor.release.setValueAtTime(0.15, ctx.currentTime);
 
-        sfxGain.gain.setValueAtTime(DEFAULT_SFX_BUS_GAIN, ctx.currentTime);
-        bgmGain.gain.setValueAtTime(DEFAULT_BGM_BUS_GAIN, ctx.currentTime);
-        weatherGain.gain.setValueAtTime(DEFAULT_WEATHER_BUS_GAIN, ctx.currentTime);
+        sfxGain.gain.setValueAtTime(
+          DEFAULT_SFX_BUS_GAIN * this.prefs.sfx,
+          ctx.currentTime,
+        );
+        bgmGain.gain.setValueAtTime(
+          DEFAULT_BGM_BUS_GAIN * this.prefs.music,
+          ctx.currentTime,
+        );
+        musicDuckGain.gain.setValueAtTime(1.0, ctx.currentTime);
+        weatherGain.gain.setValueAtTime(
+          DEFAULT_AMBIENCE_BUS_GAIN * this.prefs.ambience,
+          ctx.currentTime,
+        );
 
         sfxGain.connect(masterGain);
+        musicDuckGain.connect(bgmGain);
         bgmGain.connect(masterGain);
         weatherGain.connect(masterGain);
         masterGain.connect(compressor);
@@ -267,14 +637,20 @@ export class AudioEngine {
         this.masterGain = masterGain;
         this.sfxGain = sfxGain;
         this.bgmGain = bgmGain;
+        this.musicDuckGain = musicDuckGain;
         this.weatherGain = weatherGain;
         this.compressor = compressor;
-        this.musicPlayer = new LocalMusicPlayer(ctx, bgmGain);
+        this.musicPlayer = new LocalMusicPlayer(ctx, musicDuckGain);
         this.weatherAudio = new WeatherAudioController(ctx, weatherGain);
+        this.spatialAmbience = new SpatialAmbienceController(
+          ctx,
+          weatherGain,
+          (path) => this.sfxBuffers.get(path),
+        );
         this.weatherAudio.startLoading();
         this.preloadLocalSfx();
 
-        this.applyMasterGain(true);
+        this.applyAllBusGains(true);
       } catch {
         return;
       }
@@ -294,71 +670,333 @@ export class AudioEngine {
     }
   }
 
-  /**
-   * Bascule l'état muet et persiste dans localStorage. Retourne le nouvel état muted.
-   */
   public toggleMute(): boolean {
     this.unlock();
     this.prefs.muted = !this.prefs.muted;
-    this.applyMasterGain(false);
+    this.applyAllBusGains(false);
     this.savePrefs();
     return this.prefs.muted;
   }
 
   public setMuted(muted: boolean): void {
     this.prefs.muted = muted;
-    this.applyMasterGain(false);
+    this.applyAllBusGains(false);
     this.savePrefs();
   }
 
   /**
-   * Définit le volume global (0..1) et persiste dans localStorage.
+   * Définit le volume global master (0..1) et synchronise `volume` (rétrocompatibilité).
    */
   public setVolume(volume: number): void {
-    this.prefs.volume = clamp01(volume);
-    if (this.prefs.volume > 0 && this.prefs.muted) {
+    const clamped = clamp01(volume, DEFAULT_VOLUME);
+    this.prefs.master = clamped;
+    this.prefs.volume = clamped;
+    if (clamped > 0 && this.prefs.muted) {
       this.prefs.muted = false;
     }
-    this.applyMasterGain(false);
+    this.applyAllBusGains(false);
     this.savePrefs();
   }
 
   /**
-   * Joue un effet sonore (fichier audio local enregistré si décodé, sinon repli Web Audio).
+   * Définit le volume d'un bus du mixeur 4 bus (`master` | `music` | `sfx` | `ambience`).
    */
-  public playSfx(name: SfxId): void {
-    if (this.disposed || this.prefs.muted || this.prefs.volume <= 0.001) {
-      return;
-    }
-    if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') {
-      return;
-    }
-
-    const minInterval = SFX_MIN_INTERVAL_MS[name] ?? 0;
-    if (minInterval > 0) {
-      const nowMs = performance.now();
-      const prevMs = this.lastSfxTimestamp[name] ?? 0;
-      if (nowMs - prevMs < minInterval) {
-        return;
+  public setBusVolume(bus: AudioBusId, value: number): void {
+    const clamped = clamp01(value, bus === 'master' ? DEFAULT_VOLUME : 1);
+    this.prefs[bus] = clamped;
+    if (bus === 'master') {
+      this.prefs.volume = clamped;
+      if (clamped > 0 && this.prefs.muted) {
+        this.prefs.muted = false;
       }
-      this.lastSfxTimestamp[name] = nowMs;
     }
-
-    const assetPath = LOCAL_SFX_FILES[name];
-    const buffer = assetPath ? this.sfxBuffers.get(assetPath) : undefined;
-    if (buffer) {
-      this.playBufferedSfx(buffer, name);
-      return;
-    }
-
-    playProceduralSfx(this.ctx, this.sfxGain, name);
+    this.applyAllBusGains(false);
+    this.savePrefs();
   }
 
   /**
-   * Définit le thème musical actif ('menu' | 'overworld' | 'maritime' | 'dungeon' | 'combat' | 'boss' | null)
-   * avec crossfade doux.
+   * Calcule les paramètres de variante (anti-répétition, micro-variation pitch/gain,
+   * chaîne ascendante Or/XP, panoramique/atténuation) — 100 % testable sous Node.
    */
-  public setMusicTheme(theme: MusicTrackId | null, fadeSeconds = 1.0): void {
+  public prepareVariantParams(
+    groupId: AudioSfxGroupId,
+    options?: PlayVariantOptions,
+  ): ComputedVariantParams {
+    const group = AUDIO_SFX_GROUPS[groupId];
+    const rng = options?.rng ?? Math.random;
+    const nowMs = options?.nowMs ?? Date.now();
+
+    const lastIdx = this.lastVariantByGroup.get(groupId);
+    const variantIndex = pickNonRepeatingVariantIndex(
+      group.variants.length,
+      lastIdx,
+      rng,
+    );
+    this.lastVariantByGroup.set(groupId, variantIndex);
+
+    const variant = group.variants[variantIndex] ?? group.variants[0];
+
+    let chainStep = 0;
+    let chainPitchBoost = 1.0;
+    if (options?.chainId) {
+      const prev = this.pitchChainState.get(options.chainId);
+      if (prev && nowMs - prev.lastMs <= PITCH_CHAIN_WINDOW_MS) {
+        chainStep = Math.min(PITCH_CHAIN_MAX_STEPS, prev.count + 1);
+      } else {
+        chainStep = 0;
+      }
+      this.pitchChainState.set(options.chainId, {
+        count: chainStep,
+        lastMs: nowMs,
+      });
+      chainPitchBoost = 1 + chainStep * PITCH_CHAIN_STEP_INCREMENT;
+    }
+
+    const pitchDelta = (rng() * 2 - 1) * group.pitchJitter;
+    const gainDelta = (rng() * 2 - 1) * group.gainJitter;
+    const playbackRate =
+      (1 + pitchDelta) * (options?.pitchMultiplier ?? 1) * chainPitchBoost;
+
+    let pan = options?.pan;
+    let distanceAtten = options?.distanceAtten ?? 1;
+    if (options?.x !== undefined && options?.z !== undefined) {
+      const sp = computeSpatialPanGain(
+        this.listenerX,
+        this.listenerZ,
+        options.x,
+        options.z,
+        options.maxRadius ?? 28,
+      );
+      if (pan === undefined) pan = sp.pan;
+      if (options.distanceAtten === undefined) {
+        distanceAtten = Math.max(0.18, sp.distanceAtten);
+      }
+    }
+
+    const gain = Math.max(
+      0,
+      Math.min(
+        1.4,
+        group.defaultGain *
+          (1 + gainDelta) *
+          (options?.gainScale ?? 1) *
+          distanceAtten,
+      ),
+    );
+
+    return {
+      groupId,
+      variantIndex,
+      variantPath: variant.path,
+      durationSec: variant.durationSec,
+      bus: group.bus,
+      playbackRate,
+      gain,
+      pan: pan === undefined ? undefined : Math.max(-0.85, Math.min(0.85, pan)),
+      chainStep,
+    };
+  }
+
+  /**
+   * Joue une variante d'un groupe SFX/ambience avec anti-répétition,
+   * micro-variations, gestion polyphonique `AudioVoicePool` et fallback minimal.
+   */
+  public playVariant(
+    groupId: AudioSfxGroupId,
+    options?: PlayVariantOptions,
+  ): ComputedVariantParams | null {
+    if (this.disposed || this.prefs.muted || this.prefs.master <= 0.001) {
+      return null;
+    }
+    const group = AUDIO_SFX_GROUPS[groupId];
+    if (!group) return null;
+
+    const busVol =
+      group.bus === 'ambience' ? this.prefs.ambience : this.prefs.sfx;
+    if (busVol <= 0.001) return null;
+
+    const nowMs =
+      options?.nowMs ??
+      (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+    if (!options?.bypassInterval && group.minIntervalMs > 0) {
+      const prevMs = this.lastGroupTimestampMs.get(groupId) ?? -Infinity;
+      if (nowMs - prevMs < group.minIntervalMs) {
+        return null;
+      }
+      this.lastGroupTimestampMs.set(groupId, nowMs);
+    }
+
+    const params = this.prepareVariantParams(groupId, {
+      ...options,
+      nowMs,
+    });
+
+    if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') {
+      return params;
+    }
+
+    const destNode =
+      params.bus === 'ambience' && this.weatherGain
+        ? this.weatherGain
+        : this.sfxGain;
+    const priority = options?.priority ?? getDefaultPriorityForGroup(groupId);
+    const buffer = this.sfxBuffers.get(params.variantPath);
+
+    if (!buffer) {
+      // Filet de secours minimal Web Audio uniquement si le buffer n'est pas encore décodé
+      const fallbackSfx = resolveFallbackLegacySfx(groupId);
+      playProceduralSfx(this.ctx, destNode, fallbackSfx);
+      return params;
+    }
+
+    const ctx = this.ctx;
+    this.voicePool.acquireSlot(
+      groupId,
+      priority,
+      params.durationSec,
+      nowMs,
+      (_voiceId, onEnded) => {
+        try {
+          const now = ctx.currentTime;
+          const src = ctx.createBufferSource();
+          src.buffer = buffer;
+          src.playbackRate.setValueAtTime(params.playbackRate, now);
+
+          const gainNode = ctx.createGain();
+          gainNode.gain.setValueAtTime(params.gain, now);
+
+          if (options?.fadeOutTailSec && options.fadeOutTailSec > 0.02) {
+            const dur = Math.max(0.1, buffer.duration / params.playbackRate);
+            const fadeStart = Math.max(
+              now + 0.02,
+              now + dur - options.fadeOutTailSec,
+            );
+            gainNode.gain.setValueAtTime(params.gain, fadeStart);
+            gainNode.gain.linearRampToValueAtTime(0.0001, now + dur);
+          }
+
+          let panner: StereoPannerNode | null = null;
+          src.connect(gainNode);
+          if (
+            params.pan !== undefined &&
+            typeof ctx.createStereoPanner === 'function'
+          ) {
+            panner = ctx.createStereoPanner();
+            panner.pan.setValueAtTime(params.pan, now);
+            gainNode.connect(panner);
+            panner.connect(destNode);
+          } else {
+            gainNode.connect(destNode);
+          }
+
+          const cleanup = (): void => {
+            onEnded();
+            try {
+              src.disconnect();
+              gainNode.disconnect();
+              panner?.disconnect();
+            } catch {
+              // Ignore
+            }
+          };
+
+          src.onended = cleanup;
+          src.start(now);
+
+          return {
+            stop: (fadeSec = 0.015) => {
+              const t = ctx.currentTime;
+              try {
+                gainNode.gain.cancelScheduledValues(t);
+                gainNode.gain.setValueAtTime(
+                  Math.max(0.0001, gainNode.gain.value),
+                  t,
+                );
+                gainNode.gain.linearRampToValueAtTime(0.0001, t + fadeSec);
+                src.stop(t + fadeSec + 0.01);
+              } catch {
+                // Ignore
+              }
+            },
+          };
+        } catch {
+          return null;
+        }
+      },
+    );
+
+    return params;
+  }
+
+  /**
+   * Joue un SFX par ancien identifiant `SfxId` (délégué à `playVariant`).
+   */
+  public playSfx(name: SfxId, options?: PlayVariantOptions): void {
+    const groupId = LEGACY_SFX_TO_GROUP[name];
+    if (groupId) {
+      this.playVariant(groupId, options);
+      return;
+    }
+    if (
+      !this.disposed &&
+      !this.prefs.muted &&
+      this.prefs.master > 0.001 &&
+      this.ctx &&
+      this.sfxGain &&
+      this.ctx.state === 'running'
+    ) {
+      playProceduralSfx(this.ctx, this.sfxGain, name);
+    }
+  }
+
+  /**
+   * Joue les sons d'ouverture / fermeture douce d'interface.
+   */
+  public playUiScreenSfx(
+    screen: ActiveModal | 'inn' | 'bestiary',
+    action: 'open' | 'close',
+  ): void {
+    const groupId = mapModalToUiSfxGroup(screen, action);
+    if (!groupId) return;
+    this.playVariant(groupId, {
+      gainScale: action === 'close' ? 0.76 : 1.0,
+      pitchMultiplier: action === 'close' ? 0.96 : 1.0,
+      priority: VOICE_PRIORITY.UI,
+    });
+  }
+
+  /**
+   * Atténuation musicale douce (`duckMusic`) lors d'événements narratifs ou majeurs.
+   */
+  public duckMusic(
+    targetScale = 0.45,
+    holdSec = 0.5,
+    releaseSec = 0.65,
+  ): void {
+    if (this.disposed || !this.ctx || !this.musicDuckGain) return;
+    if (this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const clampedTarget = Math.max(0.15, Math.min(1, targetScale));
+    const attack = 0.05;
+    const hold = Math.max(0.05, holdSec);
+    const release = Math.max(0.1, releaseSec);
+    const param = this.musicDuckGain.gain;
+    try {
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(Math.max(0.15, param.value), now);
+      param.linearRampToValueAtTime(clampedTarget, now + attack);
+      param.setValueAtTime(clampedTarget, now + attack + hold);
+      param.linearRampToValueAtTime(1.0, now + attack + hold + release);
+    } catch {
+      // Ignore si contexte en fermeture
+    }
+  }
+
+  /**
+   * Définit le thème musical actif avec crossfade fluide.
+   */
+  public setMusicTheme(theme: MusicTrackId | null, fadeSeconds = 1.35): void {
     if (this.disposed) return;
     this.desiredTheme = theme;
     if (this.musicPlayer && this.ctx && this.ctx.state === 'running') {
@@ -367,7 +1005,7 @@ export class AudioEngine {
   }
 
   /**
-   * Met à jour les ambiances météo & maritimes (mer, vent, pluie, oiseaux) avec transitions lissées.
+   * Met à jour les ambiances météo & maritimes (mer, vent, pluie, oiseaux).
    */
   public updateWeatherAmbience(state: WeatherAudioState, dt: number): void {
     if (this.disposed) return;
@@ -378,10 +1016,26 @@ export class AudioEngine {
   }
 
   /**
-   * Déclenche un coup de tonnerre one-shot (respecte muted, volume, inOverworld et ctx running).
+   * Met à jour les coordonnées d'écoute et les boucles spatialisées (torches, forge, rivages, cristaux, mouettes).
    */
+  public updateSpatialAmbience(input: SpatialAmbienceInput): void {
+    if (this.disposed) return;
+    this.listenerX = input.listenerX;
+    this.listenerZ = input.listenerZ;
+    if (this.spatialAmbience && this.ctx && this.ctx.state === 'running') {
+      const nowMs =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.spatialAmbience.update(input, nowMs);
+    }
+  }
+
   public triggerThunder(intensity = 1.0): void {
-    if (this.disposed || this.prefs.muted || this.prefs.volume <= 0.001) {
+    if (
+      this.disposed ||
+      this.prefs.muted ||
+      this.prefs.master <= 0.001 ||
+      this.prefs.ambience <= 0.001
+    ) {
       return;
     }
     if (!this.ctx || !this.weatherAudio || this.ctx.state !== 'running') {
@@ -393,9 +1047,6 @@ export class AudioEngine {
     this.weatherAudio.triggerThunder(intensity);
   }
 
-  /**
-   * Retourne l'état courant des pistes météo chargées, en repli, gains actifs et compteur tonnerre.
-   */
   public getWeatherAudioStatus(): WeatherAudioStatus {
     if (!this.weatherAudio) {
       return {
@@ -409,126 +1060,441 @@ export class AudioEngine {
   }
 
   /**
-   * Traduit un lot d'événements de simulation en effets sonores adaptés.
+   * Traduit un lot d'événements de simulation en effets sonores, couches critiques/matière,
+   * chaînes Or/XP, télégraphes 2 temps, pas au sol et ducking musical.
    */
   public handleEvents(events: readonly GameEvent[]): void {
     if (this.disposed || events.length === 0) return;
 
     let playedChest = false;
     let playedLevelUp = false;
+    let playedVictory = false;
     let playedNpc = false;
     let playedSpecial = false;
 
     for (const ev of events) {
       switch (ev.type) {
-        case 'melee_swing':
-          this.playSfx(mapWeaponToSwingSfx(ev.weaponId));
+        case 'melee_swing': {
+          const swing = mapWeaponToSfxGroups(
+            ev.weaponId,
+            ev.weaponFamily,
+            ev.materialSound,
+          );
+          this.playVariant(swing.primary, {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.WEAPON,
+          });
+          if (swing.layer) {
+            this.playVariant(swing.layer, {
+              x: ev.x,
+              z: ev.z,
+              gainScale: 0.45,
+              priority: VOICE_PRIORITY.WEAPON - 1,
+            });
+          }
           break;
-        case 'hit_enemy':
-          this.playSfx(ev.isCrit ? 'crit_hit' : 'sword_hit');
-          this.playSfx('enemy_hurt');
+        }
+        case 'hit_enemy': {
+          const impactGroup = mapEnemyMaterialToImpactGroup(ev.enemyMaterial);
+          this.playVariant(impactGroup, {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.IMPACT,
+          });
+          if (ev.isCrit) {
+            this.playVariant('impact_crit', {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.IMPACT + 1,
+            });
+          }
+          if (ev.blocked || ev.absorbedByShield) {
+            this.playVariant('impact_blocked', {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.IMPACT + 1,
+            });
+          }
+          this.playVariant('monster_hurt', {
+            x: ev.x,
+            z: ev.z,
+            gainScale: 0.58,
+            priority: VOICE_PRIORITY.MONSTER - 1,
+          });
           break;
-        case 'hit_player':
-          this.playSfx('player_hurt');
+        }
+        case 'hit_player': {
+          const isShieldedOrBlocked = Boolean(
+            ev.blocked || ev.absorbedByShield || ev.spellId === 'aegis_purr',
+          );
+          if (isShieldedOrBlocked) {
+            this.playVariant('impact_blocked', {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.PLAYER_CRITICAL,
+            });
+            if (!ev.blocked && (ev.value ?? 0) > 0) {
+              this.playVariant('combat_player_hurt', {
+                x: ev.x,
+                z: ev.z,
+                priority: VOICE_PRIORITY.PLAYER_CRITICAL,
+              });
+            }
+          } else if (ev.value === undefined || ev.value > 0) {
+            this.playVariant('combat_player_hurt', {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.PLAYER_CRITICAL,
+            });
+          }
+          break;
+        }
+        case 'enemy_telegraph': {
+          const tgGroup = mapMonsterTelegraphGroup(ev.enemyTypeId);
+          if (tgGroup) {
+            this.playVariant(tgGroup, {
+              x: ev.x,
+              z: ev.z,
+              priority: ev.enemyTypeId?.startsWith('boss_')
+                ? VOICE_PRIORITY.BOSS
+                : VOICE_PRIORITY.MONSTER,
+            });
+          }
+          break;
+        }
+        case 'telegraph_impact': {
+          const atkGroup = mapMonsterAttackGroup(
+            ev.enemyTypeId,
+            ev.shape,
+            ev.patternId,
+          );
+          if (atkGroup) {
+            this.playVariant(atkGroup, {
+              x: ev.x,
+              z: ev.z,
+              priority: ev.enemyTypeId?.startsWith('boss_')
+                ? VOICE_PRIORITY.BOSS
+                : VOICE_PRIORITY.MONSTER,
+            });
+          }
+          break;
+        }
+        case 'footstep':
+          this.playVariant(mapTerrainToFootstepGroup(ev.terrain), {
+            priority: VOICE_PRIORITY.FOOTSTEP,
+          });
+          break;
+        case 'low_hp_alert':
+          this.playVariant('combat_low_hp_alert', {
+            priority: VOICE_PRIORITY.PLAYER_CRITICAL,
+          });
+          break;
+        case 'gold_pickup':
+          this.playVariant('loot_coin_pickup', {
+            chainId: 'coin',
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.LOOT,
+          });
+          break;
+        case 'xp_pickup':
+          this.playVariant('loot_xp_pickup', {
+            chainId: 'xp',
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.LOOT,
+          });
           break;
         case 'enemy_died':
-          this.playSfx('coin_pickup');
+          if (ev.enemyTypeId === 'boss_rat_king') {
+            this.playVariant('boss_rat_death', {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.BOSS,
+            });
+            this.duckMusic(0.35, 0.85, 0.9);
+          } else if (ev.enemyTypeId === 'boss_dragon_claw') {
+            this.playVariant('boss_dragon_death', {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.BOSS,
+            });
+            this.duckMusic(0.32, 1.0, 1.0);
+          } else {
+            this.playVariant('monster_death', {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.MONSTER,
+            });
+          }
+          break;
+        case 'enemy_projectile_spawned': {
+          const atkGroup = mapMonsterAttackGroup(
+            ev.enemyTypeId,
+            ev.shape,
+            ev.patternId,
+          );
+          if (atkGroup) {
+            this.playVariant(atkGroup, {
+              x: ev.x,
+              z: ev.z,
+              priority: ev.enemyTypeId?.startsWith('boss_')
+                ? VOICE_PRIORITY.BOSS
+                : VOICE_PRIORITY.MONSTER,
+            });
+          }
+          break;
+        }
+        case 'boss_cinematic_start':
+          if (ev.cinematicKind === 'boss_intro') {
+            if (ev.enemyTypeId === 'boss_dragon_claw') {
+              this.playVariant('boss_dragon_roar', {
+                x: ev.x,
+                z: ev.z,
+                priority: VOICE_PRIORITY.BOSS,
+              });
+            } else {
+              this.playVariant('boss_rat_telegraph', {
+                x: ev.x,
+                z: ev.z,
+                priority: VOICE_PRIORITY.BOSS,
+              });
+            }
+            this.duckMusic(0.45, 0.7, 0.9);
+          }
+          break;
+        case 'boss_cinematic_stage':
+          if (ev.enemyTypeId === 'boss_dragon_claw') {
+            if (ev.cinematicStage === 'inferno_roar') {
+              this.playVariant('boss_dragon_roar', { x: ev.x, z: ev.z, priority: VOICE_PRIORITY.BOSS });
+            } else if (ev.cinematicStage === 'double_shockwave') {
+              this.playVariant('boss_dragon_slam', { x: ev.x, z: ev.z, priority: VOICE_PRIORITY.BOSS });
+            } else if (ev.cinematicStage === 'lair_brighten') {
+              this.playVariant('loot_victory_fanfare', { priority: VOICE_PRIORITY.BOSS });
+            }
+          }
           break;
         case 'spell_cast': {
-          const sfx = mapSpellToSfx(ev.spellId);
-          if (sfx) this.playSfx(sfx);
+          const group = mapSpellToSfxGroup(ev.spellId);
+          if (group) {
+            this.playVariant(group, {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.SPELL,
+            });
+          }
           break;
         }
         case 'starfall_impact':
-          this.playSfx('spell_meteor_fall');
+          this.playVariant('combat_spell_meteor_fall', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.SPELL,
+          });
           break;
         case 'dodge_roll':
-          this.playSfx('dodge_whoosh');
+          this.playVariant('combat_dodge_whoosh', {
+            priority: VOICE_PRIORITY.WEAPON,
+          });
           break;
         case 'level_up':
           if (!playedLevelUp) {
-            this.playSfx('level_up');
+            this.playVariant('loot_level_up', {
+              priority: VOICE_PRIORITY.PLAYER_CRITICAL,
+            });
+            this.duckMusic(0.38, 0.7, 0.8);
             playedLevelUp = true;
           }
           break;
         case 'chest_opening_start':
-          this.playSfx('chest_creak');
+          this.playVariant('loot_chest_creak', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.LOOT,
+          });
+          break;
+        case 'mimic_reveal':
+          this.playVariant('loot_chest_creak', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.LOOT,
+          });
+          this.playVariant('monster_wolf_attack', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.MONSTER,
+          });
           break;
         case 'chest_opened':
           if (!playedChest) {
-            this.playSfx('chest_open');
+            this.playVariant('loot_chest_open', {
+              x: ev.x,
+              z: ev.z,
+              fadeOutTailSec: 0.22,
+              priority: VOICE_PRIORITY.UI,
+            });
+            this.duckMusic(0.5, 0.45, 0.65);
             playedChest = true;
           }
           break;
+        case 'forge_upgraded':
         case 'item_upgraded':
           if (!playedSpecial) {
-            this.playSfx('special_interact');
+            this.playVariant('ui_forge_upgrade', {
+              priority: VOICE_PRIORITY.UI,
+            });
+            playedSpecial = true;
+          }
+          break;
+        case 'equipment_purchased':
+          if (!playedSpecial) {
+            this.playVariant('ui_interact', {
+              priority: VOICE_PRIORITY.UI,
+            });
             playedSpecial = true;
           }
           break;
         case 'quest_updated':
           if (!playedSpecial) {
-            this.playSfx('special_interact');
+            this.playVariant('ui_special_interact', {
+              priority: VOICE_PRIORITY.UI,
+            });
             playedSpecial = true;
           }
           break;
         case 'quest_completed':
           if (!playedLevelUp) {
-            this.playSfx('level_up');
+            this.playVariant('loot_level_up', {
+              priority: VOICE_PRIORITY.UI,
+            });
+            this.duckMusic(0.42, 0.6, 0.7);
             playedLevelUp = true;
           }
           break;
         case 'player_rested':
           if (!playedSpecial) {
-            this.playSfx('special_interact');
+            this.playUiScreenSfx('inn', 'open');
+            if (this.innCloseTimeoutId !== null) {
+              clearTimeout(this.innCloseTimeoutId);
+            }
+            this.innCloseTimeoutId = setTimeout(() => {
+              this.innCloseTimeoutId = null;
+              if (!this.disposed) {
+                this.playUiScreenSfx('inn', 'close');
+              }
+            }, 950);
             playedSpecial = true;
           }
           break;
         case 'dialogue_started':
           if (!playedNpc) {
-            this.playSfx('npc_talk');
+            this.playVariant('ui_npc_talk', {
+              priority: VOICE_PRIORITY.UI,
+            });
+            this.duckMusic(0.62, 0.35, 0.5);
             playedNpc = true;
           }
           break;
         case 'portal_enter':
           if (!playedSpecial) {
-            this.playSfx('special_interact');
+            this.playVariant('ui_special_interact', {
+              x: ev.x,
+              z: ev.z,
+              gainScale: 0.65,
+              priority: VOICE_PRIORITY.UI,
+            });
             playedSpecial = true;
           }
           break;
+        case 'portal_vortex':
+          this.playVariant('ui_portal_vortex', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.UI,
+          });
+          break;
+        case 'companion_chime':
+          this.playVariant('ui_special_interact', {
+            x: ev.x,
+            z: ev.z,
+            gainScale: 0.42,
+            pitchMultiplier: 1.14,
+            priority: VOICE_PRIORITY.UI,
+          });
+          break;
+        case 'decor_hit':
+          if (ev.decorMaterial === 'stone' || ev.decorMaterial === 'crystal') {
+            this.playVariant('impact_prop_stone', {
+              x: ev.x,
+              z: ev.z,
+              gainScale: ev.decorMaterial === 'crystal' ? 0.56 : 0.72,
+              priority: VOICE_PRIORITY.IMPACT,
+            });
+          } else {
+            this.playVariant('impact_prop_wood', {
+              x: ev.x,
+              z: ev.z,
+              gainScale: ev.decorMaterial === 'foliage' ? 0.48 : 0.74,
+              priority: VOICE_PRIORITY.IMPACT,
+            });
+          }
+          break;
+        case 'shore_splash':
+          this.playVariant('footstep_water_shore', {
+            x: ev.x,
+            z: ev.z,
+            gainScale: 0.58,
+            priority: VOICE_PRIORITY.FOOTSTEP,
+          });
+          break;
         case 'boss_phase_two':
-          this.playSfx('boss_roar');
+          this.playVariant('boss_dragon_roar', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.BOSS,
+          });
+          this.duckMusic(0.45, 0.7, 0.85);
           break;
         case 'boss_attack_sfx':
           if (ev.sfxId) {
-            this.playSfx(ev.sfxId);
-          }
-          break;
-        case 'telegraph_impact':
-          if (ev.enemyTypeId === 'boss_dragon_claw') {
-            this.playSfx(
-              ev.shape === 'cone' || ev.patternId?.includes('flame')
-                ? 'boss_dragon_flame'
-                : 'boss_dragon_slam',
-            );
-          } else if (ev.enemyTypeId === 'boss_rat_king') {
-            this.playSfx('boss_rat_attack');
+            this.playSfx(ev.sfxId, {
+              x: ev.x,
+              z: ev.z,
+              priority: VOICE_PRIORITY.BOSS,
+            });
           }
           break;
         case 'hero_death_start':
         case 'player_died':
-          this.playSfx('hero_death');
+          this.playVariant('combat_hero_death', {
+            priority: VOICE_PRIORITY.PLAYER_CRITICAL,
+          });
           break;
         case 'victory':
-          if (!playedLevelUp) {
-            this.playSfx('level_up');
-            playedLevelUp = true;
+          if (!playedVictory) {
+            this.playVariant('loot_victory_fanfare', {
+              priority: VOICE_PRIORITY.BOSS,
+            });
+            this.duckMusic(0.42, 0.8, 0.9);
+            playedVictory = true;
           }
           break;
         case 'ship_boarding':
         case 'ship_disembarked':
           if (!playedSpecial) {
-            this.playSfx('interact');
+            this.playVariant('combat_dodge_whoosh', {
+              priority: VOICE_PRIORITY.UI,
+            });
+            playedSpecial = true;
+          }
+          break;
+        case 'ship_boarded':
+        case 'ship_refused':
+          if (!playedSpecial) {
+            this.playVariant('ui_meow', {
+              priority: VOICE_PRIORITY.UI,
+            });
             playedSpecial = true;
           }
           break;
@@ -537,9 +1503,57 @@ export class AudioEngine {
         case 'heal_tick':
         case 'mp_gain':
         case 'toast':
-        case 'ship_boarded':
         case 'ship_docking':
-        case 'ship_refused':
+        case 'loot_spawned':
+          break;
+        case 'perfect_dodge':
+          this.playVariant('combat_perfect_dodge', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.PLAYER_CRITICAL,
+          });
+          break;
+        case 'status_applied':
+          if (ev.statusId) {
+            this.playVariant(mapStatusToSfxGroup(ev.statusId, 'apply'), {
+              x: ev.x,
+              z: ev.z,
+              gainScale: 0.85,
+              priority: VOICE_PRIORITY.SPELL,
+            });
+          }
+          break;
+        case 'status_tick':
+          if (ev.statusId) {
+            this.playVariant(mapStatusToSfxGroup(ev.statusId, 'tick'), {
+              x: ev.x,
+              z: ev.z,
+              gainScale: 0.72,
+              priority: VOICE_PRIORITY.IMPACT,
+            });
+          }
+          break;
+        case 'status_purged':
+          this.playVariant('status_purge', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.PLAYER_CRITICAL,
+          });
+          break;
+        case 'stagger_break':
+          this.playVariant('boss_stagger_break', {
+            x: ev.x,
+            z: ev.z,
+            priority: VOICE_PRIORITY.BOSS,
+          });
+          break;
+        case 'loot_bounce':
+          this.playVariant('loot_item_drop', {
+            x: ev.x,
+            z: ev.z,
+            gainScale: 0.55,
+            priority: VOICE_PRIORITY.LOOT,
+          });
           break;
       }
     }
@@ -548,6 +1562,11 @@ export class AudioEngine {
   public dispose(): void {
     this.disposed = true;
     this.unbindUnlockListeners();
+    if (this.innCloseTimeoutId !== null) {
+      clearTimeout(this.innCloseTimeoutId);
+      this.innCloseTimeoutId = null;
+    }
+    this.voicePool.clear();
     if (this.musicPlayer) {
       this.musicPlayer.dispose();
       this.musicPlayer = null;
@@ -556,10 +1575,18 @@ export class AudioEngine {
       this.weatherAudio.dispose();
       this.weatherAudio = null;
     }
+    if (this.spatialAmbience) {
+      this.spatialAmbience.dispose();
+      this.spatialAmbience = null;
+    }
     this.sfxBuffers.clear();
+    this.lastVariantByGroup.clear();
+    this.lastGroupTimestampMs.clear();
+    this.pitchChainState.clear();
     this.lastWeatherState = null;
     for (const node of [
       this.sfxGain,
+      this.musicDuckGain,
       this.bgmGain,
       this.weatherGain,
       this.masterGain,
@@ -576,6 +1603,7 @@ export class AudioEngine {
     this.masterGain = null;
     this.sfxGain = null;
     this.bgmGain = null;
+    this.musicDuckGain = null;
     this.weatherGain = null;
     this.compressor = null;
     if (this.ctx) {
@@ -587,18 +1615,36 @@ export class AudioEngine {
   }
 
   private preloadLocalSfx(): void {
-    if (this.disposed || this.sfxPreloadStarted || !this.ctx || typeof fetch !== 'function') {
+    if (
+      this.disposed ||
+      this.sfxPreloadStarted ||
+      !this.ctx ||
+      typeof fetch !== 'function'
+    ) {
       return;
     }
     this.sfxPreloadStarted = true;
-    const uniqueFiles = Array.from(new Set(Object.values(LOCAL_SFX_FILES)));
-    // Préchargement en petits lots asynchrones pour éviter tout micro-freeze au démarrage
+
+    const orderedPaths: string[] = [];
+    const seen = new Set<string>();
+    for (const cat of PRELOAD_CATEGORY_ORDER) {
+      for (const group of Object.values(AUDIO_SFX_GROUPS)) {
+        if (group.category !== cat) continue;
+        for (const variant of group.variants) {
+          if (!seen.has(variant.path)) {
+            seen.add(variant.path);
+            orderedPaths.push(variant.path);
+          }
+        }
+      }
+    }
+
     const ctx = this.ctx;
     void (async () => {
-      const BATCH_SIZE = 6;
-      for (let i = 0; i < uniqueFiles.length; i += BATCH_SIZE) {
+      const BATCH_SIZE = 8;
+      for (let i = 0; i < orderedPaths.length; i += BATCH_SIZE) {
         if (this.disposed) return;
-        const batch = uniqueFiles.slice(i, i + BATCH_SIZE);
+        const batch = orderedPaths.slice(i, i + BATCH_SIZE);
         await Promise.all(
           batch.map(async (relPath) => {
             try {
@@ -627,7 +1673,7 @@ export class AudioEngine {
                 this.sfxBuffers.set(relPath, decoded);
               }
             } catch {
-              // Fallback Web Audio conservé proprement
+              // Filet de secours sfxSynth conservé proprement
             }
           }),
         );
@@ -635,45 +1681,11 @@ export class AudioEngine {
     })();
   }
 
-  private playBufferedSfx(buffer: AudioBuffer, name: SfxId): void {
-    if (!this.ctx || !this.sfxGain) return;
-    try {
-      const src = this.ctx.createBufferSource();
-      src.buffer = buffer;
-      // Légère variation de pitch sur les coups / pas / impacts pour un rendu organique
-      const pitchJitter =
-        name.startsWith('swing_') ||
-        name === 'sword_hit' ||
-        name === 'enemy_hurt' ||
-        name === 'spell_meteor_fall'
-          ? 0.94 + Math.random() * 0.12
-          : 1.0;
-      src.playbackRate.setValueAtTime(pitchJitter, this.ctx.currentTime);
-
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(SFX_GAIN_SCALE[name] ?? 0.82, this.ctx.currentTime);
-
-      src.connect(gain);
-      gain.connect(this.sfxGain);
-      src.onended = () => {
-        try {
-          src.disconnect();
-          gain.disconnect();
-        } catch {
-          // Ignore
-        }
-      };
-      src.start(this.ctx.currentTime);
-    } catch {
-      playProceduralSfx(this.ctx, this.sfxGain, name);
-    }
-  }
-
   private onContextRunning(): void {
     this.unbindUnlockListeners();
-    this.applyMasterGain(false);
+    this.applyAllBusGains(false);
     if (this.musicPlayer && this.desiredTheme !== null) {
-      this.musicPlayer.setTheme(this.desiredTheme, 0.9);
+      this.musicPlayer.setTheme(this.desiredTheme, 1.1);
     }
     if (this.weatherAudio) {
       if (this.lastWeatherState) {
@@ -684,18 +1696,45 @@ export class AudioEngine {
     }
   }
 
-  private applyMasterGain(immediate: boolean): void {
-    if (!this.ctx || !this.masterGain) return;
+  private applyBusGainNode(
+    node: GainNode | null,
+    target: number,
+    immediate: boolean,
+  ): void {
+    if (!this.ctx || !node) return;
     const now = this.ctx.currentTime;
-    const target = this.prefs.muted ? 0 : this.prefs.volume;
-    const gainParam = this.masterGain.gain;
-    gainParam.cancelScheduledValues(now);
-    if (immediate) {
-      gainParam.setValueAtTime(target, now);
-    } else {
-      gainParam.setValueAtTime(gainParam.value, now);
-      gainParam.linearRampToValueAtTime(target, now + 0.04);
+    const gainParam = node.gain;
+    try {
+      gainParam.cancelScheduledValues(now);
+      if (immediate) {
+        gainParam.setValueAtTime(target, now);
+      } else {
+        gainParam.setValueAtTime(gainParam.value, now);
+        gainParam.linearRampToValueAtTime(target, now + 0.04);
+      }
+    } catch {
+      // Ignore si contexte fermé
     }
+  }
+
+  private applyAllBusGains(immediate: boolean): void {
+    const masterTarget = this.prefs.muted ? 0 : this.prefs.master;
+    this.applyBusGainNode(this.masterGain, masterTarget, immediate);
+    this.applyBusGainNode(
+      this.bgmGain,
+      DEFAULT_BGM_BUS_GAIN * this.prefs.music,
+      immediate,
+    );
+    this.applyBusGainNode(
+      this.sfxGain,
+      DEFAULT_SFX_BUS_GAIN * this.prefs.sfx,
+      immediate,
+    );
+    this.applyBusGainNode(
+      this.weatherGain,
+      DEFAULT_AMBIENCE_BUS_GAIN * this.prefs.ambience,
+      immediate,
+    );
   }
 
   private bindUnlockListeners(): void {
@@ -713,29 +1752,10 @@ export class AudioEngine {
   }
 
   private loadPrefs(): AudioPrefs {
-    const fallback: AudioPrefs = { muted: false, volume: DEFAULT_VOLUME };
-    if (!this.storage) return fallback;
-    try {
-      const raw = this.storage.getItem(AUDIO_PREFS_STORAGE_KEY);
-      if (!raw) return fallback;
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== 'object' || parsed === null) return fallback;
-      const obj = parsed as Partial<AudioPrefs>;
-      return {
-        muted: typeof obj.muted === 'boolean' ? obj.muted : false,
-        volume: typeof obj.volume === 'number' ? clamp01(obj.volume) : DEFAULT_VOLUME,
-      };
-    } catch {
-      return fallback;
-    }
+    return loadAudioPrefs(this.storage);
   }
 
   private savePrefs(): void {
-    if (!this.storage) return;
-    try {
-      this.storage.setItem(AUDIO_PREFS_STORAGE_KEY, JSON.stringify(this.prefs));
-    } catch {
-      // Stockage plein ou bloqué
-    }
+    saveAudioPrefs(this.prefs, this.storage);
   }
 }
