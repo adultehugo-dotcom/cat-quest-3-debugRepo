@@ -1177,15 +1177,8 @@ export class WeatherVfxRenderer {
       const halfSpanZ = 31;
       const maxH = 24;
 
-      for (let i = 0; i < RAIN_COUNT; i++) {
-        if (i >= activeCount) {
-          this.dummy.position.set(0, -50, 0);
-          this.dummy.scale.set(0, 0, 0);
-          this.dummy.updateMatrix();
-          this.rainMesh.setMatrixAt(i, this.dummy.matrix);
-          continue;
-        }
-
+      this.rainMesh.count = activeCount;
+      for (let i = 0; i < activeCount; i++) {
         const spd = this.rainSpeed[i] * (0.85 + 0.3 * rainPower);
         let x = this.rainX[i] + windX * safeDt;
         let y = this.rainY[i] - spd * safeDt;

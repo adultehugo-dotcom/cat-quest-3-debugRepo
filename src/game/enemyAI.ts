@@ -55,6 +55,7 @@ export const OVERWORLD_RESPAWN_MIN_PLAYER_DIST = 25;
 let nextTelegraphId = 1;
 let nextEnemyProjectileId = 1;
 let nextHazardZoneId = 1;
+const scratchEnemyById = new Map<string, EnemyInstance>();
 
 function inferTelegraphElement(pattern: EnemyAttackPattern): TelegraphElement {
   if (pattern.element) return pattern.element;
@@ -708,114 +709,115 @@ export function updateTelegraphs(
   }
 
   const rng = options?.rng ?? Math.random;
-  const enemyById = new Map<string, EnemyInstance>();
-  for (const enemy of enemies) {
-    enemyById.set(enemy.id, enemy);
+  scratchEnemyById.clear();
+  for (let i = 0; i < enemies.length; i++) {
+    scratchEnemyById.set(enemies[i].id, enemies[i]);
   }
 
-  const remaining: TelegraphZone[] = [];
+  let writeIdx = 0;
+  try {
+    for (let i = 0; i < telegraphs.length; i++) {
+      const tz = telegraphs[i];
+      if (tz.resolved) continue;
 
-  for (const tz of telegraphs) {
-    if (tz.resolved) continue;
+      // Annule un télégraphe si l'ennemi qui le préparait est mort, brisé (staggered) ou étourdi
+      const owner = scratchEnemyById.get(tz.ownerId);
+      if (
+        owner &&
+        (owner.state === 'dead' ||
+          owner.hp <= 0 ||
+          owner.state === 'staggered' ||
+          (owner.staggeredTimer ?? 0) > 0 ||
+          isEntityStunned(owner))
+      ) {
+        continue;
+      }
 
-    // Annule un télégraphe si l'ennemi qui le préparait est mort, brisé (staggered) ou étourdi
-    const owner = enemyById.get(tz.ownerId);
-    if (
-      owner &&
-      (owner.state === 'dead' ||
-        owner.hp <= 0 ||
-        owner.state === 'staggered' ||
-        (owner.staggeredTimer ?? 0) > 0 ||
-        isEntityStunned(owner))
-    ) {
-      continue;
-    }
+      // Délai séquentiel avant démarrage du remplissage (ex: pics de glace du Golem)
+      if ((tz.delaySec ?? 0) > 0) {
+        tz.delaySec = Math.max(0, (tz.delaySec ?? 0) - dt);
+        telegraphs[writeIdx++] = tz;
+        continue;
+      }
 
-    // Délai séquentiel avant démarrage du remplissage (ex: pics de glace du Golem)
-    if ((tz.delaySec ?? 0) > 0) {
-      tz.delaySec = Math.max(0, (tz.delaySec ?? 0) - dt);
-      remaining.push(tz);
-      continue;
-    }
+      tz.elapsed += dt;
+      if (tz.elapsed >= tz.duration) {
+        tz.resolved = true;
+        resolvedCount += 1;
 
-    tz.elapsed += dt;
-    if (tz.elapsed >= tz.duration) {
-      tz.resolved = true;
-      resolvedCount += 1;
+        const resolvedEnemyTypeId = tz.ownerTypeId ?? owner?.typeId;
+        const resolvedDef = resolvedEnemyTypeId ? getEnemyDefinition(resolvedEnemyTypeId) : undefined;
+        const pattern = resolvedDef?.patterns.find((p) => p.id === tz.patternId);
+        const behavior: EnemySkillBehavior = tz.skillBehavior ?? pattern?.skillBehavior ?? 'standard';
 
-      const resolvedEnemyTypeId = tz.ownerTypeId ?? owner?.typeId;
-      const resolvedDef = resolvedEnemyTypeId ? getEnemyDefinition(resolvedEnemyTypeId) : undefined;
-      const pattern = resolvedDef?.patterns.find((p) => p.id === tz.patternId);
-      const behavior: EnemySkillBehavior = tz.skillBehavior ?? pattern?.skillBehavior ?? 'standard';
+        events.push({
+          type: 'telegraph_impact',
+          x: tz.x,
+          z: tz.z,
+          angle: tz.angle,
+          radius: tz.radius,
+          shape: tz.shape,
+          color: tz.color,
+          element: tz.element,
+          enemyId: tz.ownerId,
+          enemyTypeId: resolvedEnemyTypeId,
+          enemyMaterial: resolvedDef?.materialSound,
+          patternId: tz.patternId,
+        });
 
-      events.push({
-        type: 'telegraph_impact',
-        x: tz.x,
-        z: tz.z,
-        angle: tz.angle,
-        radius: tz.radius,
-        shape: tz.shape,
-        color: tz.color,
-        element: tz.element,
-        enemyId: tz.ownerId,
-        enemyTypeId: resolvedEnemyTypeId,
-        enemyMaterial: resolvedDef?.materialSound,
-        patternId: tz.patternId,
-      });
+        const isBossAttack = owner?.isBoss ?? false;
+        maxShake = Math.max(maxShake, isBossAttack ? 0.55 : 0.14);
 
-      const isBossAttack = owner?.isBoss ?? false;
-      maxShake = Math.max(maxShake, isBossAttack ? 0.55 : 0.14);
+        if (PROJECTILE_SPAWN_BEHAVIORS.has(behavior) && options?.enemyProjectiles) {
+          spawnSkillProjectilesFromTelegraph(tz, owner, pattern, options.enemyProjectiles, events);
+        } else {
+          if (behavior === 'flame_jet_sweep' && owner && owner.state !== 'dead' && owner.hp > 0) {
+            const halfArc = (tz.arcAngle ?? Math.PI * 0.43) * 0.5;
+            owner.activeSweepStartAngle = tz.sweepStartAngle ?? (tz.angle - halfArc);
+            owner.activeSweepEndAngle = tz.sweepEndAngle ?? (tz.angle + halfArc);
+            owner.activeSweepElapsed = 0;
+            owner.activeSweepDuration = pattern?.sweepDurationSec ?? 0.85;
+            owner.activeSweepTickAccum = 0;
+            owner.activeSweepPatternId = tz.patternId;
+          }
 
-      if (PROJECTILE_SPAWN_BEHAVIORS.has(behavior) && options?.enemyProjectiles) {
-        spawnSkillProjectilesFromTelegraph(tz, owner, pattern, options.enemyProjectiles, events);
-      } else {
-        if (behavior === 'flame_jet_sweep' && owner && owner.state !== 'dead' && owner.hp > 0) {
-          const halfArc = (tz.arcAngle ?? Math.PI * 0.43) * 0.5;
-          owner.activeSweepStartAngle = tz.sweepStartAngle ?? (tz.angle - halfArc);
-          owner.activeSweepEndAngle = tz.sweepEndAngle ?? (tz.angle + halfArc);
-          owner.activeSweepElapsed = 0;
-          owner.activeSweepDuration = pattern?.sweepDurationSec ?? 0.85;
-          owner.activeSweepTickAccum = 0;
-          owner.activeSweepPatternId = tz.patternId;
-        }
+          if (options?.hazardZones) {
+            spawnHazardZoneFromTelegraph(tz, owner, pattern, options.hazardZones, events);
+          }
 
-        if (options?.hazardZones) {
-          spawnHazardZoneFromTelegraph(tz, owner, pattern, options.hazardZones, events);
-        }
-
-        if (isTargetInTelegraph(tz, player.x, player.z, 0)) {
-          const outgoingScale = owner ? getOutgoingDamageMultiplier(owner) : 1.0;
-          const hitResult = applyDamageToPlayer(
-            player,
-            Math.max(1, Math.round(tz.damage * outgoingScale)),
-            tz.x,
-            tz.z,
-            events,
-          );
-          if (hitResult.hit) {
-            playerHit = true;
-            maxShake = Math.max(maxShake, isBossAttack ? 0.6 : 0.35);
-            if (hitResult.damage > 0 && player.hp > 0 && tz.statusProc) {
-              applyStatusEffect(player, tz.statusProc, events, {
-                rng,
-                sourceId: tz.ownerId,
-              });
-            }
-            if (hitResult.died) {
-              playerDied = true;
+          if (isTargetInTelegraph(tz, player.x, player.z, 0)) {
+            const outgoingScale = owner ? getOutgoingDamageMultiplier(owner) : 1.0;
+            const hitResult = applyDamageToPlayer(
+              player,
+              Math.max(1, Math.round(tz.damage * outgoingScale)),
+              tz.x,
+              tz.z,
+              events,
+            );
+            if (hitResult.hit) {
+              playerHit = true;
+              maxShake = Math.max(maxShake, isBossAttack ? 0.6 : 0.35);
+              if (hitResult.damage > 0 && player.hp > 0 && tz.statusProc) {
+                applyStatusEffect(player, tz.statusProc, events, {
+                  rng,
+                  sourceId: tz.ownerId,
+                });
+              }
+              if (hitResult.died) {
+                playerDied = true;
+              }
             }
           }
         }
+      } else {
+        telegraphs[writeIdx++] = tz;
       }
-    } else {
-      remaining.push(tz);
     }
+  } finally {
+    scratchEnemyById.clear();
   }
 
-  telegraphs.length = 0;
-  for (const tz of remaining) {
-    telegraphs.push(tz);
-  }
+  telegraphs.length = writeIdx;
 
   return { playerHit, playerDied, maxShake, resolvedCount };
 }
@@ -848,109 +850,113 @@ export function updateEnemyProjectiles(
   }
 
   const rng = options?.rng ?? Math.random;
-  const enemyById = new Map<string, EnemyInstance>();
-  for (const enemy of enemies) {
-    enemyById.set(enemy.id, enemy);
+  scratchEnemyById.clear();
+  for (let i = 0; i < enemies.length; i++) {
+    scratchEnemyById.set(enemies[i].id, enemies[i]);
   }
 
-  for (let i = projectiles.length - 1; i >= 0; i--) {
-    const p = projectiles[i];
-    p.age += dt;
-    p.spinAngle = (p.spinAngle ?? 0) + dt * 14;
-    if (p.age >= p.maxAge) {
-      projectiles.splice(i, 1);
-      continue;
-    }
-
-    const owner = enemyById.get(p.ownerId);
-
-    // Guidage progressif (orbes spectraux du Roi Rat-Spectre)
-    if (p.homingTurnRate && p.homingTurnRate > 0 && !p.returning && player.hp > 0) {
-      const currentAngle = Math.atan2(p.vz, p.vx);
-      const desiredAngle = angleBetween(p.x, p.z, player.x, player.z);
-      const delta = angleDiff(currentAngle, desiredAngle);
-      const maxTurn = p.homingTurnRate * dt;
-      const nextAngle = currentAngle + clamp(delta, -maxTurn, maxTurn);
-      p.vx = Math.cos(nextAngle) * p.speed;
-      p.vz = Math.sin(nextAngle) * p.speed;
-    }
-
-    // Boomerang : demi-tour vers le lanceur après maxRange ou mur
-    if (p.isBoomerang && p.returning) {
-      const targetX = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.x : p.startX;
-      const targetZ = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.z : p.startZ;
-      const dir = normalize(targetX - p.x, targetZ - p.z);
-      const retSpeed = p.returnSpeed ?? p.speed * 1.08;
-      p.vx = dir.x * retSpeed;
-      p.vz = dir.z * retSpeed;
-    }
-
-    const stepDist = Math.hypot(p.vx, p.vz) * dt;
-    p.x += p.vx * dt;
-    p.z += p.vz * dt;
-    p.distanceTraveled += stepDist;
-
-    if (p.isBoomerang && p.returning) {
-      const targetX = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.x : p.startX;
-      const targetZ = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.z : p.startZ;
-      if (dist(p.x, p.z, targetX, targetZ) <= 0.95) {
+  try {
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+      const p = projectiles[i];
+      p.age += dt;
+      p.spinAngle = (p.spinAngle ?? 0) + dt * 14;
+      if (p.age >= p.maxAge) {
         projectiles.splice(i, 1);
         continue;
       }
-    }
 
-    const hitObstacle = options?.isObstacleHit?.(p.x, p.z, p.radius * 0.7) ?? false;
-    if (hitObstacle || (!p.returning && p.distanceTraveled >= p.maxRange)) {
-      if (p.isBoomerang && !p.returning) {
-        p.returning = true;
-        p.distanceTraveled = 0;
-        p.vx = -p.vx;
-        p.vz = -p.vz;
-      } else {
-        projectiles.splice(i, 1);
-        continue;
+      const owner = scratchEnemyById.get(p.ownerId);
+
+      // Guidage progressif (orbes spectraux du Roi Rat-Spectre)
+      if (p.homingTurnRate && p.homingTurnRate > 0 && !p.returning && player.hp > 0) {
+        const currentAngle = Math.atan2(p.vz, p.vx);
+        const desiredAngle = angleBetween(p.x, p.z, player.x, player.z);
+        const delta = angleDiff(currentAngle, desiredAngle);
+        const maxTurn = p.homingTurnRate * dt;
+        const nextAngle = currentAngle + clamp(delta, -maxTurn, maxTurn);
+        p.vx = Math.cos(nextAngle) * p.speed;
+        p.vz = Math.sin(nextAngle) * p.speed;
       }
-    }
 
-    // Collision projectile -> joueur
-    if (player.hp > 0 && dist(p.x, p.z, player.x, player.z) <= p.radius + PLAYER_RADIUS * 0.85) {
-      const canHit =
-        !p.isBoomerang || (p.returning ? !p.hitPlayerOnInbound : !p.hitPlayerOnOutbound);
-      if (canHit) {
-        const outgoingScale = owner ? getOutgoingDamageMultiplier(owner) : 1.0;
-        const hitResult = applyDamageToPlayer(
-          player,
-          Math.max(1, Math.round(p.damage * outgoingScale)),
-          p.x,
-          p.z,
-          events,
-        );
-        if (hitResult.hit) {
-          playerHit = true;
-          maxShake = Math.max(maxShake, owner?.isBoss ? 0.42 : 0.25);
-          if (p.isBoomerang) {
-            if (p.returning) {
-              p.hitPlayerOnInbound = true;
-            } else {
-              p.hitPlayerOnOutbound = true;
+      // Boomerang : demi-tour vers le lanceur après maxRange ou mur
+      if (p.isBoomerang && p.returning) {
+        const targetX = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.x : p.startX;
+        const targetZ = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.z : p.startZ;
+        const dir = normalize(targetX - p.x, targetZ - p.z);
+        const retSpeed = p.returnSpeed ?? p.speed * 1.08;
+        p.vx = dir.x * retSpeed;
+        p.vz = dir.z * retSpeed;
+      }
+
+      const stepDist = Math.hypot(p.vx, p.vz) * dt;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      p.distanceTraveled += stepDist;
+
+      if (p.isBoomerang && p.returning) {
+        const targetX = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.x : p.startX;
+        const targetZ = owner && owner.state !== 'dead' && owner.hp > 0 ? owner.z : p.startZ;
+        if (dist(p.x, p.z, targetX, targetZ) <= 0.95) {
+          projectiles.splice(i, 1);
+          continue;
+        }
+      }
+
+      const hitObstacle = options?.isObstacleHit?.(p.x, p.z, p.radius * 0.7) ?? false;
+      if (hitObstacle || (!p.returning && p.distanceTraveled >= p.maxRange)) {
+        if (p.isBoomerang && !p.returning) {
+          p.returning = true;
+          p.distanceTraveled = 0;
+          p.vx = -p.vx;
+          p.vz = -p.vz;
+        } else {
+          projectiles.splice(i, 1);
+          continue;
+        }
+      }
+
+      // Collision projectile -> joueur
+      if (player.hp > 0 && dist(p.x, p.z, player.x, player.z) <= p.radius + PLAYER_RADIUS * 0.85) {
+        const canHit =
+          !p.isBoomerang || (p.returning ? !p.hitPlayerOnInbound : !p.hitPlayerOnOutbound);
+        if (canHit) {
+          const outgoingScale = owner ? getOutgoingDamageMultiplier(owner) : 1.0;
+          const hitResult = applyDamageToPlayer(
+            player,
+            Math.max(1, Math.round(p.damage * outgoingScale)),
+            p.x,
+            p.z,
+            events,
+          );
+          if (hitResult.hit) {
+            playerHit = true;
+            maxShake = Math.max(maxShake, owner?.isBoss ? 0.42 : 0.25);
+            if (p.isBoomerang) {
+              if (p.returning) {
+                p.hitPlayerOnInbound = true;
+              } else {
+                p.hitPlayerOnOutbound = true;
+              }
             }
-          }
-          if (hitResult.damage > 0 && player.hp > 0 && p.statusProc) {
-            applyStatusEffect(player, p.statusProc, events, {
-              rng,
-              sourceId: p.ownerId,
-            });
-          }
-          if (hitResult.died) {
-            playerDied = true;
-          }
-          if (!p.piercing && !p.isBoomerang) {
-            projectiles.splice(i, 1);
-            continue;
+            if (hitResult.damage > 0 && player.hp > 0 && p.statusProc) {
+              applyStatusEffect(player, p.statusProc, events, {
+                rng,
+                sourceId: p.ownerId,
+              });
+            }
+            if (hitResult.died) {
+              playerDied = true;
+            }
+            if (!p.piercing && !p.isBoomerang) {
+              projectiles.splice(i, 1);
+              continue;
+            }
           }
         }
       }
     }
+  } finally {
+    scratchEnemyById.clear();
   }
 
   return { playerHit, playerDied, maxShake };

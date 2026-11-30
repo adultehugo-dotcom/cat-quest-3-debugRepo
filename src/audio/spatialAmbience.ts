@@ -49,12 +49,32 @@ export function computeSpatialPanGain(
   return { pan, distanceAtten, distance };
 }
 
+function computeSpatialPanGainInto(
+  listenerX: number,
+  listenerZ: number,
+  sourceX: number,
+  sourceZ: number,
+  maxRadius: number,
+  out: SpatialPanGain,
+): SpatialPanGain {
+  const dx = sourceX - listenerX;
+  const dz = sourceZ - listenerZ;
+  const distance = Math.hypot(dx, dz);
+  out.pan = clamp(dx / 14, -0.85, 0.85);
+  const linear = clamp(1 - distance / Math.max(0.001, maxRadius), 0, 1);
+  out.distanceAtten = Math.pow(linear, 1.6);
+  out.distance = distance;
+  return out;
+}
+
 interface SpatialLoopSlot {
   groupId: AudioSfxGroupId;
   source: AudioBufferSourceNode | null;
   gain: GainNode;
   panner: StereoPannerNode | null;
   activePath: string | null;
+  lastGain: number;
+  lastPan: number;
 }
 
 const GAIN_TAU_SPATIAL_SEC = 0.25;
@@ -75,6 +95,8 @@ export class SpatialAmbienceController {
   private nextSeagullAtMs = 0;
   private seagullVariantToggle = 0;
   private disposed = false;
+  private readonly scratchSpatialA: SpatialPanGain = { pan: 0, distanceAtten: 0, distance: 0 };
+  private readonly scratchSpatialB: SpatialPanGain = { pan: 0, distanceAtten: 0, distance: 0 };
 
   constructor(
     ctx: AudioContext,
@@ -98,33 +120,67 @@ export class SpatialAmbienceController {
     if (this.disposed || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
-    // 1. Torches de donjon (2 plus proches)
+    // 1. Torches de donjon (2 plus proches, sélection top-2 zéro allocation)
     if (input.zoneId !== 'overworld' && input.torches && input.torches.length > 0) {
-      const sorted = input.torches
-        .map((t) => ({
-          pos: t,
-          spatial: computeSpatialPanGain(
-            input.listenerX,
-            input.listenerZ,
-            t.x,
-            t.z,
-            14,
-          ),
-        }))
-        .sort((a, b) => a.spatial.distance - b.spatial.distance);
-
-      for (let i = 0; i < 2; i += 1) {
-        const entry = sorted[i];
-        if (entry && entry.spatial.distanceAtten > 0.01) {
-          this.updateSlot(
-            this.torchSlots[i],
-            entry.spatial.distanceAtten * AUDIO_SFX_GROUPS.ambient_torch_fire.defaultGain,
-            entry.spatial.pan,
-            now,
-          );
-        } else {
-          this.updateSlot(this.torchSlots[i], 0, 0, now);
+      let best0Idx = -1;
+      let best0DistSq = Number.POSITIVE_INFINITY;
+      let best1Idx = -1;
+      let best1DistSq = Number.POSITIVE_INFINITY;
+      const torches = input.torches;
+      for (let i = 0; i < torches.length; i += 1) {
+        const dx = torches[i].x - input.listenerX;
+        const dz = torches[i].z - input.listenerZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < best0DistSq) {
+          best1DistSq = best0DistSq;
+          best1Idx = best0Idx;
+          best0DistSq = dSq;
+          best0Idx = i;
+        } else if (dSq < best1DistSq) {
+          best1DistSq = dSq;
+          best1Idx = i;
         }
+      }
+
+      const torchGainScale = AUDIO_SFX_GROUPS.ambient_torch_fire.defaultGain;
+      if (best0Idx >= 0) {
+        const t0 = torches[best0Idx];
+        const sp0 = computeSpatialPanGainInto(
+          input.listenerX,
+          input.listenerZ,
+          t0.x,
+          t0.z,
+          14,
+          this.scratchSpatialA,
+        );
+        this.updateSlot(
+          this.torchSlots[0],
+          sp0.distanceAtten > 0.01 ? sp0.distanceAtten * torchGainScale : 0,
+          sp0.distanceAtten > 0.01 ? sp0.pan : 0,
+          now,
+        );
+      } else {
+        this.updateSlot(this.torchSlots[0], 0, 0, now);
+      }
+
+      if (best1Idx >= 0) {
+        const t1 = torches[best1Idx];
+        const sp1 = computeSpatialPanGainInto(
+          input.listenerX,
+          input.listenerZ,
+          t1.x,
+          t1.z,
+          14,
+          this.scratchSpatialB,
+        );
+        this.updateSlot(
+          this.torchSlots[1],
+          sp1.distanceAtten > 0.01 ? sp1.distanceAtten * torchGainScale : 0,
+          sp1.distanceAtten > 0.01 ? sp1.pan : 0,
+          now,
+        );
+      } else {
+        this.updateSlot(this.torchSlots[1], 0, 0, now);
       }
     } else {
       this.updateSlot(this.torchSlots[0], 0, 0, now);
@@ -137,20 +193,38 @@ export class SpatialAmbienceController {
       input.activeCrystals &&
       input.activeCrystals.length > 0
     ) {
-      let best: SpatialPanGain | null = null;
-      for (const c of input.activeCrystals) {
-        const sp = computeSpatialPanGain(input.listenerX, input.listenerZ, c.x, c.z, 11);
-        if (!best || sp.distance < best.distance) {
-          best = sp;
+      let bestIdx = -1;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      const crystals = input.activeCrystals;
+      for (let i = 0; i < crystals.length; i += 1) {
+        const dx = crystals[i].x - input.listenerX;
+        const dz = crystals[i].z - input.listenerZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = i;
         }
       }
-      if (best && best.distanceAtten > 0.01) {
-        this.updateSlot(
-          this.crystalSlot,
-          best.distanceAtten * AUDIO_SFX_GROUPS.ambient_crystal_hum.defaultGain,
-          best.pan,
-          now,
+      if (bestIdx >= 0) {
+        const c = crystals[bestIdx];
+        const best = computeSpatialPanGainInto(
+          input.listenerX,
+          input.listenerZ,
+          c.x,
+          c.z,
+          11,
+          this.scratchSpatialA,
         );
+        if (best.distanceAtten > 0.01) {
+          this.updateSlot(
+            this.crystalSlot,
+            best.distanceAtten * AUDIO_SFX_GROUPS.ambient_crystal_hum.defaultGain,
+            best.pan,
+            now,
+          );
+        } else {
+          this.updateSlot(this.crystalSlot, 0, 0, now);
+        }
       } else {
         this.updateSlot(this.crystalSlot, 0, 0, now);
       }
@@ -164,12 +238,13 @@ export class SpatialAmbienceController {
       input.islandId === 'felingard' &&
       input.forgeHearth
     ) {
-      const sp = computeSpatialPanGain(
+      const sp = computeSpatialPanGainInto(
         input.listenerX,
         input.listenerZ,
         input.forgeHearth.x,
         input.forgeHearth.z,
         16,
+        this.scratchSpatialA,
       );
       this.updateSlot(
         this.forgeSlot,
@@ -188,12 +263,13 @@ export class SpatialAmbienceController {
       input.shorePoint &&
       input.shorePoint.signedDistance >= -22
     ) {
-      const sp = computeSpatialPanGain(
+      const sp = computeSpatialPanGainInto(
         input.listenerX,
         input.listenerZ,
         input.shorePoint.x,
         input.shorePoint.z,
         24,
+        this.scratchSpatialA,
       );
       const calmScale = 1 - clamp(input.stormIntensity, 0, 1) * 0.35;
       this.updateSlot(
@@ -299,6 +375,8 @@ export class SpatialAmbienceController {
       gain,
       panner,
       activePath: null,
+      lastGain: -1,
+      lastPan: Number.NaN,
     };
   }
 
@@ -309,6 +387,8 @@ export class SpatialAmbienceController {
     now: number,
   ): void {
     const clampedGain = clamp(targetGain, 0, 1);
+    const clampedPan = clamp(pan, -0.85, 0.85);
+    let sourceJustStarted = false;
     if (clampedGain > 0.005 && !slot.source) {
       const path = AUDIO_SFX_GROUPS[slot.groupId].variants[0]?.path;
       const buf = path ? this.getBuffer(path) : undefined;
@@ -320,13 +400,24 @@ export class SpatialAmbienceController {
         src.start(now);
         slot.source = src;
         slot.activePath = path;
+        sourceJustStarted = true;
       }
     }
 
+    const gainChanged = sourceJustStarted || Math.abs(clampedGain - slot.lastGain) > 0.001;
+    const panChanged = sourceJustStarted || Number.isNaN(slot.lastPan) || Math.abs(clampedPan - slot.lastPan) > 0.005;
+    if (!gainChanged && !panChanged) {
+      return;
+    }
+
     try {
-      slot.gain.gain.setTargetAtTime(clampedGain, now, GAIN_TAU_SPATIAL_SEC);
-      if (slot.panner) {
-        slot.panner.pan.setTargetAtTime(clamp(pan, -0.85, 0.85), now, 0.12);
+      if (gainChanged) {
+        slot.gain.gain.setTargetAtTime(clampedGain, now, GAIN_TAU_SPATIAL_SEC);
+        slot.lastGain = clampedGain;
+      }
+      if (slot.panner && panChanged) {
+        slot.panner.pan.setTargetAtTime(clampedPan, now, 0.12);
+        slot.lastPan = clampedPan;
       }
     } catch {
       // Ignore si contexte en fermeture

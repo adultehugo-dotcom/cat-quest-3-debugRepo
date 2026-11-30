@@ -159,11 +159,13 @@ const HERO_DIR8_LABELS: Readonly<Record<HeroDirection8, string>> = {
   SW: 'Avant-G (SW)',
 };
 
+const ALL_OVERWORLD_DUNGEON_PORTALS = [
+  ...OVERWORLD_DATA.dungeonPortals,
+  ...ALL_NEW_ISLANDS.flatMap((id) => NEW_ISLANDS[id].dungeonPortals ?? []),
+] as const;
+
 function getAllOverworldDungeonPortals() {
-  return [
-    ...OVERWORLD_DATA.dungeonPortals,
-    ...ALL_NEW_ISLANDS.flatMap((id) => NEW_ISLANDS[id].dungeonPortals ?? []),
-  ];
+  return ALL_OVERWORLD_DUNGEON_PORTALS;
 }
 
 const SLOT_ORDER: Record<EquipSlot, number> = {

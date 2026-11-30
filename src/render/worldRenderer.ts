@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {
   BuildingDef,
   ChestInstance,
@@ -60,9 +61,87 @@ import { WorldWorkerBridge } from './workerBridge';
 const WATER_LEVEL_Y = -0.14;
 const CHUNK_SIZE = 44;
 const ACTIVE_CHUNK_RADIUS = 3;
+const IMMEDIATE_CHUNK_BUILD_RADIUS_SQ = (CHUNK_SIZE * 2.15) * (CHUNK_SIZE * 2.15);
+const PROGRESSIVE_CHUNK_BUDGET_MS = 4.5;
 const DRAGON_LAIR_CLEARED_EMISSIVE = new THREE.Color(0xffe6ba);
 const DRAGON_LAIR_CLEARED_COLOR = new THREE.Color(0xfff2d9);
 const DRAGON_LAIR_HEAT_EMISSIVE = new THREE.Color(0xff3d14);
+
+/**
+ * Fige les matrices locales des objets strictement statiques (`matrixAutoUpdate = false`)
+ * afin d'éliminer les recalculs de matrices CPU par frame sans aucune perte visuelle.
+ * Les sous-arbres présents dans `skipSubtrees` restent dynamiques.
+ */
+function freezeStaticTree(
+  root: THREE.Object3D,
+  skipSubtrees?: ReadonlySet<THREE.Object3D>,
+): number {
+  let count = 0;
+  const stack: THREE.Object3D[] = [root];
+  while (stack.length > 0) {
+    const obj = stack.pop()!;
+    if (skipSubtrees && skipSubtrees.has(obj)) continue;
+    obj.updateMatrix();
+    obj.matrixAutoUpdate = false;
+    count += 1;
+    const children = obj.children;
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push(children[i]);
+    }
+  }
+  root.updateMatrixWorld(true);
+  return count;
+}
+
+/**
+ * Extrait d'une boîte murale UV-mappée ses faces verticales (côtés) et horizontales (dessus/dessous)
+ * en 2 géométries indexées prêtes pour `mergeGeometries` (tous les murs = 2 draw calls).
+ */
+function extractWallSideAndTopGeometries(
+  w: number,
+  h: number,
+  d: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  tileSize: number,
+): { sideGeo: THREE.BufferGeometry; topGeo: THREE.BufferGeometry } {
+  const boxGeo = new THREE.BoxGeometry(w, h, d);
+  applyBoxWorldUVs(boxGeo, w, h, d, tileSize);
+  boxGeo.translate(cx, cy, cz);
+
+  const srcPos = boxGeo.getAttribute('position') as THREE.BufferAttribute;
+  const srcNorm = boxGeo.getAttribute('normal') as THREE.BufferAttribute;
+  const srcUv = boxGeo.getAttribute('uv') as THREE.BufferAttribute;
+  const srcIdx = boxGeo.getIndex();
+
+  const buildSubset = (ranges: readonly [number, number][]): THREE.BufferGeometry => {
+    const indices: number[] = [];
+    if (srcIdx) {
+      for (let r = 0; r < ranges.length; r++) {
+        const [start, count] = ranges[r];
+        for (let i = start; i < start + count; i++) {
+          indices.push(srcIdx.getX(i));
+        }
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', srcPos.clone());
+    g.setAttribute('normal', srcNorm.clone());
+    g.setAttribute('uv', srcUv.clone());
+    g.setIndex(indices);
+    return g;
+  };
+
+  // BoxGeometry : groupes 0 (+X: 0..5), 1 (-X: 6..11), 2 (+Y: 12..17), 3 (-Y: 18..23), 4 (+Z: 24..29), 5 (-Z: 30..35)
+  const sideGeo = buildSubset([
+    [0, 12],
+    [24, 12],
+  ]);
+  const topGeo = buildSubset([[12, 12]]);
+  boxGeo.dispose();
+  return { sideGeo, topGeo };
+}
 
 export interface TorchLightPosition {
   x: number;
@@ -231,6 +310,81 @@ interface ChunkVisualBucket {
   readonly centerZ: number;
   readonly mainGroup: THREE.Group;
   readonly detailGroup: THREE.Group;
+}
+
+interface StaticShadowSpec {
+  x: number;
+  y: number;
+  z: number;
+  rx: number;
+  rz: number;
+  rotationY?: number;
+}
+
+interface InstancedPropItem {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotY: number;
+  isDetail: boolean;
+}
+
+interface PendingChunkBonfire {
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotY: number;
+  sinkY: number;
+  height: number;
+  phase: number;
+}
+
+interface PendingChunkWoodProp {
+  id: string;
+  kind: 'signpost' | 'fence';
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  rotY: number;
+}
+
+interface PendingChunkBuildTask {
+  readonly cx: number;
+  readonly cz: number;
+  readonly chunkKey: string;
+  readonly centerX: number;
+  readonly centerZ: number;
+  readonly instancedBatches: Map<ModelKey, InstancedPropItem[]>;
+  readonly bonfires: PendingChunkBonfire[];
+  readonly woodProps: PendingChunkWoodProp[];
+}
+
+interface CachedOverworldState {
+  group: THREE.Group;
+  disposables: Array<{ dispose(): void }>;
+  chunkBuckets: Map<string, ChunkVisualBucket>;
+  overworldGroundMat: THREE.MeshStandardMaterial | null;
+  islandGroundMats: THREE.MeshStandardMaterial[];
+  waterShaderMat: THREE.ShaderMaterial | null;
+  lavaPoolMat: THREE.MeshStandardMaterial | null;
+  seaLabelMats: THREE.MeshBasicMaterial[];
+  portals: PortalVisual[];
+  lampposts: LamppostVisual[];
+  sharedLampBulbMat: THREE.MeshStandardMaterial | null;
+  buildings: BuildingVisual[];
+  bonfires: BonfireVisual[];
+  npcs: NpcVisual[];
+  chests: Map<string, ChestVisual>;
+  crystals: Map<string, CrystalVisual>;
+  interactiveProps: Map<string, InteractivePropVisual>;
+  windPetalMesh: THREE.InstancedMesh | null;
+  windPetals: WindPetalParticle[];
+  pendingChunkTasks: PendingChunkBuildTask[];
+  buildToken: number;
+  staticFrozenCount: number;
 }
 
 const PROP_BASE_SIZES: Record<
@@ -525,16 +679,30 @@ export class WorldRenderer {
   private zoneBuildToken = 0;
 
   // Chunk streaming & SpatialHashGrid pour le monde étendu (8 îles)
-  private readonly chunkBuckets = new Map<string, ChunkVisualBucket>();
+  private chunkBuckets = new Map<string, ChunkVisualBucket>();
   private readonly chunkSpatialIndex = new SpatialHashGrid<ChunkVisualBucket>(CHUNK_SIZE);
-  private lastFocusChunkKey = '';
+  private readonly visibleChunkKeys = new Set<number>();
+  private lastFocusChunkPacked = Number.NaN;
+  private pendingChunkTasks: PendingChunkBuildTask[] = [];
 
-  // Géométries partagées réutilisables (disposées uniquement dans dispose())
+  // Cache de l'overworld conservé en mémoire lors des visites en donjon (retour instantané 0 ms)
+  private overworldCache: CachedOverworldState | null = null;
+  private overworldCacheHits = 0;
+  private staticFrozenCount = 0;
+
+  // Géométries & matériaux partagés réutilisables (disposés uniquement dans dispose())
   private readonly glowGeo: THREE.PlaneGeometry;
   private readonly shadowGeo: THREE.PlaneGeometry;
   private readonly highlightRingGeo: THREE.RingGeometry;
   private readonly highlightRingMat: THREE.MeshBasicMaterial;
   private readonly highlightRing: THREE.Mesh;
+  private sharedSignpostGeo: THREE.BufferGeometry | null = null;
+  private sharedFenceGeo: THREE.BufferGeometry | null = null;
+  private sharedWoodMat: THREE.MeshStandardMaterial | null = null;
+  private sharedLamppostPlinthGeo: THREE.BufferGeometry | null = null;
+  private sharedLamppostFrameGeo: THREE.BufferGeometry | null = null;
+  private sharedLamppostBulbGeo: THREE.BufferGeometry | null = null;
+  private sharedLampBulbMat: THREE.MeshStandardMaterial | null = null;
 
   // Ressources temporaires de la zone courante à disposer au changement de zone
   private zoneDisposables: Array<{ dispose(): void }> = [];
@@ -584,6 +752,7 @@ export class WorldRenderer {
   private chests = new Map<string, ChestVisual>();
   private crystals = new Map<string, CrystalVisual>();
   private interactiveProps = new Map<string, InteractivePropVisual>();
+  private readonly shakingProps = new Set<InteractivePropVisual>();
   private readonly seenChestIds = new Set<string>();
   private readonly seenCrystalIds = new Set<string>();
   private grassTuftMesh: THREE.InstancedMesh | null = null;
@@ -666,6 +835,185 @@ export class WorldRenderer {
     mesh.receiveShadow = false;
     mesh.userData.skipSSAO = true;
     return mesh;
+  }
+
+  /**
+   * Regroupe toutes les ombres de contact statiques d'une zone en un unique `InstancedMesh`
+   * (1 seul draw call + 1 seul matériau au lieu de 40+).
+   */
+  private buildStaticShadowBatch(
+    specs: readonly StaticShadowSpec[],
+    parent: THREE.Group,
+    opacity = 0.42,
+  ): THREE.InstancedMesh | null {
+    if (specs.length === 0) return null;
+    const mat = this.trackDisposable(
+      new THREE.MeshBasicMaterial({
+        map: this.textures.getShadowTexture(),
+        transparent: true,
+        opacity,
+        depthWrite: false,
+      }),
+    );
+    const inst = new THREE.InstancedMesh(this.shadowGeo, mat, specs.length);
+    inst.name = 'ZoneStaticShadows';
+    inst.renderOrder = 1;
+    inst.castShadow = false;
+    inst.receiveShadow = false;
+    inst.frustumCulled = false;
+    inst.userData.skipSSAO = true;
+
+    const dummy = this.decorDummy;
+    for (let i = 0; i < specs.length; i++) {
+      const s = specs[i];
+      dummy.position.set(s.x, s.y + 0.026, s.z);
+      dummy.rotation.set(0, s.rotationY ?? 0, 0);
+      dummy.scale.set(s.rx, 1, s.rz);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    parent.add(inst);
+    this.staticFrozenCount += freezeStaticTree(inst);
+    return inst;
+  }
+
+  private ensureSharedWoodAssets(): void {
+    if (!this.sharedWoodMat) {
+      this.sharedWoodMat = new THREE.MeshStandardMaterial({
+        color: 0x805430,
+        roughness: 0.84,
+        metalness: 0.05,
+      });
+    }
+    if (!this.sharedSignpostGeo) {
+      const post = new THREE.CylinderGeometry(0.08, 0.11, 1.75, 7);
+      post.translate(0, 0.88, 0);
+      const plankA = new THREE.BoxGeometry(0.95, 0.24, 0.08);
+      plankA.rotateY(0.22);
+      plankA.translate(0.16, 1.48, 0);
+      const plankB = new THREE.BoxGeometry(0.84, 0.22, 0.08);
+      plankB.rotateY(-0.3);
+      plankB.translate(-0.14, 1.15, 0);
+      this.sharedSignpostGeo = mergeGeometries([post, plankA, plankB], false);
+      post.dispose();
+      plankA.dispose();
+      plankB.dispose();
+    }
+    if (!this.sharedFenceGeo) {
+      const p1 = new THREE.BoxGeometry(0.15, 1.05, 0.15);
+      p1.translate(-0.78, 0.52, 0);
+      const p2 = new THREE.BoxGeometry(0.15, 1.05, 0.15);
+      p2.translate(0.78, 0.52, 0);
+      const r1 = new THREE.BoxGeometry(1.78, 0.12, 0.08);
+      r1.translate(0, 0.78, 0);
+      const r2 = new THREE.BoxGeometry(1.78, 0.12, 0.08);
+      r2.translate(0, 0.36, 0);
+      this.sharedFenceGeo = mergeGeometries([p1, p2, r1, r2], false);
+      p1.dispose();
+      p2.dispose();
+      r1.dispose();
+      r2.dispose();
+    }
+  }
+
+  private ensureSharedLamppostGeometries(): void {
+    if (!this.sharedLamppostPlinthGeo) {
+      const plinth = new THREE.CylinderGeometry(0.2, 0.28, 0.35, 8);
+      plinth.translate(0, 0.175, 0);
+      this.sharedLamppostPlinthGeo = plinth;
+    }
+    if (!this.sharedLamppostFrameGeo) {
+      const pole = new THREE.CylinderGeometry(0.06, 0.095, 2.35, 8);
+      pole.translate(0, 1.45, 0);
+      const arm = new THREE.BoxGeometry(0.46, 0.07, 0.07);
+      arm.translate(0.2, 2.52, 0);
+      const cap = new THREE.ConeGeometry(0.22, 0.22, 6);
+      cap.translate(0.38, 2.46, 0);
+      this.sharedLamppostFrameGeo = mergeGeometries([pole, arm, cap], false);
+      pole.dispose();
+      arm.dispose();
+      cap.dispose();
+    }
+    if (!this.sharedLamppostBulbGeo) {
+      const bulb = new THREE.OctahedronGeometry(0.16, 1);
+      bulb.translate(0.38, 2.24, 0);
+      this.sharedLamppostBulbGeo = bulb;
+    }
+  }
+
+  /**
+   * Rend les 16 lampadaires 3D de l'archipel en seulement 3 `InstancedMesh`
+   * (socle pierre, structure fer forgé fusionnée, ampoule verre émissive) au lieu de 80 draw calls.
+   */
+  private buildInstancedLampposts(
+    group: THREE.Group,
+    shadowSpecs: StaticShadowSpec[],
+  ): void {
+    const count = OVERWORLD_LAMP_LIGHTS.length;
+    if (count === 0) return;
+
+    this.ensureSharedLamppostGeometries();
+    const stoneMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: 0x7e7d82, roughness: 0.88, metalness: 0.06 }),
+    );
+    const ironMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({ color: 0x343840, roughness: 0.42, metalness: 0.76 }),
+    );
+    const bulbMat = this.trackDisposable(
+      new THREE.MeshStandardMaterial({
+        color: 0xfff0c2,
+        emissive: new THREE.Color(0xffc055),
+        emissiveIntensity: 0.05,
+        roughness: 0.25,
+        metalness: 0.1,
+      }),
+    );
+    this.sharedLampBulbMat = bulbMat;
+
+    const plinths = new THREE.InstancedMesh(this.sharedLamppostPlinthGeo!, stoneMat, count);
+    plinths.name = 'OverworldLamppostPlinths';
+    plinths.castShadow = true;
+    plinths.receiveShadow = true;
+
+    const frames = new THREE.InstancedMesh(this.sharedLamppostFrameGeo!, ironMat, count);
+    frames.name = 'OverworldLamppostFrames';
+    frames.castShadow = true;
+    frames.receiveShadow = true;
+
+    const bulbs = new THREE.InstancedMesh(this.sharedLamppostBulbGeo!, bulbMat, count);
+    bulbs.name = 'OverworldLamppostBulbs';
+    bulbs.castShadow = false;
+    bulbs.receiveShadow = false;
+
+    const dummy = this.decorDummy;
+    for (let i = 0; i < count; i++) {
+      const lp = OVERWORLD_LAMP_LIGHTS[i];
+      const groundY = sampleOverworldGroundY(lp.x, lp.z);
+      const rotY = (i % 4) * (Math.PI * 0.5) + 0.3;
+
+      dummy.position.set(lp.x, groundY - 0.03, lp.z);
+      dummy.rotation.set(0, rotY, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      plinths.setMatrixAt(i, dummy.matrix);
+      frames.setMatrixAt(i, dummy.matrix);
+      bulbs.setMatrixAt(i, dummy.matrix);
+
+      shadowSpecs.push({ x: lp.x, y: groundY, z: lp.z, rx: 0.48, rz: 0.36 });
+    }
+
+    plinths.instanceMatrix.needsUpdate = true;
+    frames.instanceMatrix.needsUpdate = true;
+    bulbs.instanceMatrix.needsUpdate = true;
+    plinths.computeBoundingSphere();
+    frames.computeBoundingSphere();
+    bulbs.computeBoundingSphere();
+
+    group.add(plinths, frames, bulbs);
+    this.staticFrozenCount += freezeStaticTree(plinths);
+    this.staticFrozenCount += freezeStaticTree(frames);
+    this.staticFrozenCount += freezeStaticTree(bulbs);
   }
 
   /**
@@ -776,66 +1124,8 @@ export class WorldRenderer {
   }
 
   /**
-   * Construit un lampadaire 3D en fer forgé + lanterne en verre émissif (zéro sprite 2D).
-   */
-  private create3DLamppost(): { root: THREE.Group; bulbMat: THREE.MeshStandardMaterial } {
-    const root = new THREE.Group();
-    const stoneMat = this.trackDisposable(
-      new THREE.MeshStandardMaterial({ color: 0x7e7d82, roughness: 0.88, metalness: 0.06 }),
-    );
-    const ironMat = this.trackDisposable(
-      new THREE.MeshStandardMaterial({ color: 0x343840, roughness: 0.42, metalness: 0.76 }),
-    );
-    const bulbMat = this.trackDisposable(
-      new THREE.MeshStandardMaterial({
-        color: 0xfff0c2,
-        emissive: new THREE.Color(0xffc055),
-        emissiveIntensity: 0,
-        roughness: 0.25,
-        metalness: 0.1,
-      }),
-    );
-
-    const plinth = new THREE.Mesh(
-      this.trackDisposable(new THREE.CylinderGeometry(0.2, 0.28, 0.35, 8)),
-      stoneMat,
-    );
-    plinth.position.y = 0.175;
-    plinth.castShadow = true;
-    plinth.receiveShadow = true;
-
-    const pole = new THREE.Mesh(
-      this.trackDisposable(new THREE.CylinderGeometry(0.06, 0.095, 2.35, 8)),
-      ironMat,
-    );
-    pole.position.y = 1.45;
-    pole.castShadow = true;
-
-    const arm = new THREE.Mesh(
-      this.trackDisposable(new THREE.BoxGeometry(0.46, 0.07, 0.07)),
-      ironMat,
-    );
-    arm.position.set(0.2, 2.52, 0);
-    arm.castShadow = true;
-
-    const cap = new THREE.Mesh(
-      this.trackDisposable(new THREE.ConeGeometry(0.22, 0.22, 6)),
-      ironMat,
-    );
-    cap.position.set(0.38, 2.46, 0);
-
-    const bulb = new THREE.Mesh(
-      this.trackDisposable(new THREE.OctahedronGeometry(0.16, 1)),
-      bulbMat,
-    );
-    bulb.position.set(0.38, 2.24, 0);
-
-    root.add(plinth, pole, arm, cap, bulb);
-    return { root, bulbMat };
-  }
-
-  /**
-   * Construit un panneau directionnel ou une barrière en bois 3D sculpté.
+   * Construit un panneau directionnel ou une barrière en bois 3D sculpté
+   * en 1 seul mesh fusionné avec matériau partagé (zéro allocation de géométrie/matériau par prop).
    */
   private create3DWoodUtilityProp(kind: 'signpost' | 'fence' | 'mushroom'): THREE.Group {
     const root = new THREE.Group();
@@ -856,59 +1146,25 @@ export class WorldRenderer {
         stemMat,
       );
       stem.position.y = 0.32;
-      stem.castShadow = true;
+      stem.castShadow = false;
       const cap = new THREE.Mesh(
         this.trackDisposable(new THREE.SphereGeometry(0.48, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55)),
         capMat,
       );
       cap.position.y = 0.58;
-      cap.castShadow = true;
+      cap.castShadow = false;
       root.add(stem, cap);
       return root;
     }
 
-    const woodMat = this.trackDisposable(
-      new THREE.MeshStandardMaterial({ color: 0x805430, roughness: 0.84, metalness: 0.05 }),
-    );
-    if (kind === 'signpost') {
-      const post = new THREE.Mesh(
-        this.trackDisposable(new THREE.CylinderGeometry(0.08, 0.11, 1.75, 7)),
-        woodMat,
-      );
-      post.position.y = 0.88;
-      post.castShadow = true;
-      const plankA = new THREE.Mesh(
-        this.trackDisposable(new THREE.BoxGeometry(0.95, 0.24, 0.08)),
-        woodMat,
-      );
-      plankA.position.set(0.16, 1.48, 0);
-      plankA.rotation.y = 0.22;
-      plankA.castShadow = true;
-      const plankB = new THREE.Mesh(
-        this.trackDisposable(new THREE.BoxGeometry(0.84, 0.22, 0.08)),
-        woodMat,
-      );
-      plankB.position.set(-0.14, 1.15, 0);
-      plankB.rotation.y = -0.3;
-      plankB.castShadow = true;
-      root.add(post, plankA, plankB);
-    } else {
-      const postGeo = this.trackDisposable(new THREE.BoxGeometry(0.15, 1.05, 0.15));
-      const p1 = new THREE.Mesh(postGeo, woodMat);
-      p1.position.set(-0.78, 0.52, 0);
-      p1.castShadow = true;
-      const p2 = new THREE.Mesh(postGeo, woodMat);
-      p2.position.set(0.78, 0.52, 0);
-      p2.castShadow = true;
-      const railGeo = this.trackDisposable(new THREE.BoxGeometry(1.78, 0.12, 0.08));
-      const r1 = new THREE.Mesh(railGeo, woodMat);
-      r1.position.set(0, 0.78, 0);
-      r1.castShadow = true;
-      const r2 = new THREE.Mesh(railGeo, woodMat);
-      r2.position.set(0, 0.36, 0);
-      r2.castShadow = true;
-      root.add(p1, p2, r1, r2);
-    }
+    this.ensureSharedWoodAssets();
+    const geo = kind === 'signpost' ? this.sharedSignpostGeo! : this.sharedFenceGeo!;
+    const mesh = new THREE.Mesh(geo, this.sharedWoodMat!);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+    root.add(mesh);
     return root;
   }
 
@@ -946,19 +1202,23 @@ export class WorldRenderer {
   private updateChunkStreaming(focusX: number, focusZ: number): void {
     if (this.chunkBuckets.size === 0) return;
     const focus = worldToChunkCoord(focusX, focusZ, CHUNK_SIZE);
-    const focusKey = `${focus.cx},${focus.cz}`;
-    if (focusKey === this.lastFocusChunkKey) return;
-    this.lastFocusChunkKey = focusKey;
+    const focusPacked = (focus.cx + 1024) * 2048 + (focus.cz + 1024);
+    if (focusPacked === this.lastFocusChunkPacked) return;
+    this.lastFocusChunkPacked = focusPacked;
 
     const activeCoords = getActiveChunksAround(focusX, focusZ, CHUNK_SIZE, ACTIVE_CHUNK_RADIUS);
-    const activeSet = new Set<string>();
+    const activeSet = this.visibleChunkKeys;
+    activeSet.clear();
     for (let i = 0; i < activeCoords.length; i++) {
-      activeSet.add(`${activeCoords[i].cx},${activeCoords[i].cz}`);
+      activeSet.add((activeCoords[i].cx + 1024) * 2048 + (activeCoords[i].cz + 1024));
     }
 
+    const fallbackDistSq = (CHUNK_SIZE * 2.8) * (CHUNK_SIZE * 2.8);
     for (const bucket of this.chunkBuckets.values()) {
-      const dist = Math.hypot(bucket.centerX - focusX, bucket.centerZ - focusZ);
-      const visible = activeSet.has(bucket.key) || dist < CHUNK_SIZE * 2.8;
+      const packed = (bucket.cx + 1024) * 2048 + (bucket.cz + 1024);
+      const dx = bucket.centerX - focusX;
+      const dz = bucket.centerZ - focusZ;
+      const visible = activeSet.has(packed) || dx * dx + dz * dz < fallbackDistSq;
       bucket.mainGroup.visible = visible;
       if (visible) {
         const lod = resolveLodTier(bucket.centerX, bucket.centerZ, focusX, focusZ);
@@ -1095,20 +1355,32 @@ export class WorldRenderer {
     this.torchLightsHandler(lights);
   }
 
-  private clearZone(): void {
-    this.zoneBuildToken += 1;
-    if (this.zoneGroup) {
-      this.rootGroup.remove(this.zoneGroup);
-      this.zoneGroup = null;
-    }
-    for (const item of this.zoneDisposables) {
+  private disposeOverworldCache(): void {
+    const cache = this.overworldCache;
+    if (!cache) return;
+    this.overworldCache = null;
+    this.rootGroup.remove(cache.group);
+    for (const item of cache.disposables) {
       item.dispose();
     }
-    this.zoneDisposables = [];
+    cache.disposables.length = 0;
+    cache.chunkBuckets.clear();
+    cache.chests.clear();
+    cache.crystals.clear();
+    cache.interactiveProps.clear();
+    cache.pendingChunkTasks.length = 0;
+  }
 
-    this.chunkBuckets.clear();
+  private resetActiveZonePointers(): void {
+    this.zoneGroup = null;
+    this.zoneDisposables = [];
+    this.chunkBuckets = new Map<string, ChunkVisualBucket>();
     this.chunkSpatialIndex.clear();
-    this.lastFocusChunkKey = '';
+    this.visibleChunkKeys.clear();
+    this.shakingProps.clear();
+    this.lastFocusChunkPacked = Number.NaN;
+    this.pendingChunkTasks = [];
+    this.staticFrozenCount = 0;
 
     this.overworldGroundMat = null;
     this.activeDungeon = null;
@@ -1123,21 +1395,125 @@ export class WorldRenderer {
     this.exitPortalRing = null;
     this.torches = [];
     this.lampposts = [];
+    this.sharedLampBulbMat = null;
     this.islandGroundMats = [];
     this.buildings = [];
     this.bonfires = [];
     this.npcs = [];
-    this.chests.clear();
-    this.crystals.clear();
-    this.interactiveProps.clear();
+    this.chests = new Map<string, ChestVisual>();
+    this.crystals = new Map<string, CrystalVisual>();
+    this.interactiveProps = new Map<string, InteractivePropVisual>();
     this.grassTuftMesh = null;
     this.grassTufts = [];
     this.windPetalMesh = null;
     this.windPetals = [];
   }
 
-  public loadZone(zoneId: ZoneId, state?: GameState): void {
+  private stashOverworldToCache(): void {
+    if (!this.zoneGroup || this.currentZoneId !== 'overworld') return;
+    this.disposeOverworldCache();
+    this.zoneGroup.visible = false;
+    this.overworldCache = {
+      group: this.zoneGroup,
+      disposables: this.zoneDisposables,
+      chunkBuckets: this.chunkBuckets,
+      overworldGroundMat: this.overworldGroundMat,
+      islandGroundMats: this.islandGroundMats,
+      waterShaderMat: this.waterShaderMat,
+      lavaPoolMat: this.lavaPoolMat,
+      seaLabelMats: this.seaLabelMats,
+      portals: this.portals,
+      lampposts: this.lampposts,
+      sharedLampBulbMat: this.sharedLampBulbMat,
+      buildings: this.buildings,
+      bonfires: this.bonfires,
+      npcs: this.npcs,
+      chests: this.chests,
+      crystals: this.crystals,
+      interactiveProps: this.interactiveProps,
+      windPetalMesh: this.windPetalMesh,
+      windPetals: this.windPetals,
+      pendingChunkTasks: this.pendingChunkTasks,
+      buildToken: this.zoneBuildToken,
+      staticFrozenCount: this.staticFrozenCount,
+    };
+    this.resetActiveZonePointers();
+  }
+
+  private restoreOverworldFromCache(state?: GameState): boolean {
+    const cache = this.overworldCache;
+    if (!cache) return false;
+
     this.clearZone();
+    this.overworldCache = null;
+    this.currentZoneId = 'overworld';
+    this.zoneBuildToken = cache.buildToken;
+    this.zoneGroup = cache.group;
+    this.zoneGroup.visible = true;
+    this.zoneDisposables = cache.disposables;
+    this.chunkBuckets = cache.chunkBuckets;
+    this.chunkSpatialIndex.clear();
+    for (const bucket of this.chunkBuckets.values()) {
+      this.chunkSpatialIndex.insert(bucket);
+    }
+    this.overworldGroundMat = cache.overworldGroundMat;
+    this.islandGroundMats = cache.islandGroundMats;
+    this.waterShaderMat = cache.waterShaderMat;
+    this.lavaPoolMat = cache.lavaPoolMat;
+    this.seaLabelMats = cache.seaLabelMats;
+    this.portals = cache.portals;
+    this.lampposts = cache.lampposts;
+    this.sharedLampBulbMat = cache.sharedLampBulbMat;
+    this.buildings = cache.buildings;
+    this.bonfires = cache.bonfires;
+    this.npcs = cache.npcs;
+    this.chests = cache.chests;
+    this.crystals = cache.crystals;
+    this.interactiveProps = cache.interactiveProps;
+    this.windPetalMesh = cache.windPetalMesh;
+    this.windPetals = cache.windPetals;
+    this.pendingChunkTasks = cache.pendingChunkTasks;
+    this.staticFrozenCount = cache.staticFrozenCount;
+    this.lastFocusChunkPacked = Number.NaN;
+    this.overworldCacheHits += 1;
+
+    if (state) {
+      this.syncChests(state.chests, this.zoneGroup);
+      this.syncHealingCrystals(state);
+    }
+    const focusX = state?.player.x ?? 0;
+    const focusZ = state?.player.z ?? 24;
+    this.updateChunkStreaming(focusX, focusZ);
+    this.publishZoneLights();
+    return true;
+  }
+
+  private clearZone(): void {
+    this.zoneBuildToken += 1;
+    if (this.zoneGroup) {
+      this.rootGroup.remove(this.zoneGroup);
+      this.zoneGroup = null;
+    }
+    for (const item of this.zoneDisposables) {
+      item.dispose();
+    }
+    this.resetActiveZonePointers();
+  }
+
+  public loadZone(zoneId: ZoneId, state?: GameState): void {
+    // Retour instantané vers l'overworld mis en cache (zéro reconstruction)
+    if (zoneId === 'overworld' && this.overworldCache) {
+      this.restoreOverworldFromCache(state);
+      return;
+    }
+
+    // Entrée dans un donjon : conserve l'overworld en mémoire (`visible = false`) au lieu de le détruire
+    if (zoneId !== 'overworld' && this.currentZoneId === 'overworld' && this.zoneGroup) {
+      this.stashOverworldToCache();
+    } else {
+      this.clearZone();
+    }
+
     this.currentZoneId = zoneId;
 
     const group = new THREE.Group();
@@ -1162,16 +1538,54 @@ export class WorldRenderer {
 
   /**
    * Reconstruit la zone courante avec les vrais modèles 3D `.glb` dès que
-   * `sharedModelRegistry.preloadAll()` a terminé son chargement asynchrone.
+   * `sharedModelRegistry` a terminé son chargement asynchrone.
+   * En overworld, les chunks périphériques sont reconstruits progressivement (time-slicing).
    */
   public refresh3DModels(state?: GameState): void {
     if (!this.currentZoneId) return;
-    this.loadZone(this.currentZoneId, state);
+    // Invalide tout ancien cache overworld (construit avant fin du préchargement GLB)
+    this.disposeOverworldCache();
+    const targetZone = this.currentZoneId;
+    this.clearZone();
+    this.loadZone(targetZone, state);
+  }
+
+  /**
+   * Construit immédiatement tous les chunks périphériques encore en attente (utile pour les tests).
+   */
+  public flushPendingChunks(): number {
+    if (!this.zoneGroup || this.pendingChunkTasks.length === 0) return 0;
+    let built = 0;
+    while (this.pendingChunkTasks.length > 0) {
+      const task = this.pendingChunkTasks.shift()!;
+      this.executeChunkBuildTask(task, this.zoneGroup);
+      built += 1;
+    }
+    this.lastFocusChunkPacked = Number.NaN;
+    return built;
+  }
+
+  public getPerfDiagnostics(): {
+    overworldCached: boolean;
+    pendingChunks: number;
+    staticFrozenCount: number;
+    overworldCacheHits: number;
+  } {
+    return {
+      overworldCached: this.overworldCache !== null,
+      pendingChunks: this.pendingChunkTasks.length,
+      staticFrozenCount: this.staticFrozenCount,
+      overworldCacheHits: this.overworldCacheHits,
+    };
   }
 
   public refreshTextures(state?: GameState): void {
-    if (this.overworldGroundMat) {
-      const pbr = this.textures.getOverworldPbrTextures();
+    const pbr =
+      this.overworldGroundMat || this.overworldCache?.overworldGroundMat
+        ? this.textures.getOverworldPbrTextures()
+        : null;
+
+    if (pbr && this.overworldGroundMat) {
       this.overworldGroundMat.map = pbr.map;
       this.overworldGroundMat.normalMap = pbr.normalMap;
       this.overworldGroundMat.roughnessMap = pbr.roughnessMap;
@@ -1184,12 +1598,26 @@ export class WorldRenderer {
       }
     }
 
+    // Met aussi à jour l'overworld mis en cache si le joueur est actuellement dans un donjon
+    if (pbr && this.overworldCache?.overworldGroundMat) {
+      this.overworldCache.overworldGroundMat.map = pbr.map;
+      this.overworldCache.overworldGroundMat.normalMap = pbr.normalMap;
+      this.overworldCache.overworldGroundMat.roughnessMap = pbr.roughnessMap;
+      this.overworldCache.overworldGroundMat.needsUpdate = true;
+      for (const islandMat of this.overworldCache.islandGroundMats) {
+        islandMat.map = pbr.map;
+        islandMat.normalMap = pbr.normalMap;
+        islandMat.roughnessMap = pbr.roughnessMap;
+        islandMat.needsUpdate = true;
+      }
+    }
+
     if (this.activeDungeon && this.dungeonFloorMat) {
-      const pbr = this.textures.getDungeonFloorPbrTextures(this.activeDungeon);
-      this.dungeonFloorMat.map = pbr.map;
-      this.dungeonFloorMat.normalMap = pbr.normalMap;
-      this.dungeonFloorMat.roughnessMap = pbr.roughnessMap;
-      this.dungeonFloorMat.emissiveMap = pbr.emissiveMap;
+      const floorPbr = this.textures.getDungeonFloorPbrTextures(this.activeDungeon);
+      this.dungeonFloorMat.map = floorPbr.map;
+      this.dungeonFloorMat.normalMap = floorPbr.normalMap;
+      this.dungeonFloorMat.roughnessMap = floorPbr.roughnessMap;
+      this.dungeonFloorMat.emissiveMap = floorPbr.emissiveMap;
       this.dungeonFloorMat.needsUpdate = true;
     }
 
@@ -1207,8 +1635,163 @@ export class WorldRenderer {
     }
   }
 
+  private executeChunkBuildTask(
+    task: PendingChunkBuildTask,
+    group: THREE.Group,
+  ): void {
+    const bucket = this.getOrCreateChunkBucket(task.cx, task.cz, group);
+    const dummy = this.decorDummy;
+
+    // 1. Feux de camp 3D (avec flamme animée)
+    for (let i = 0; i < task.bonfires.length; i++) {
+      const bf = task.bonfires[i];
+      const inst = sharedModelRegistry.instantiate('nature_bonfire', {
+        targetHeight: bf.height,
+        castShadow: true,
+        receiveShadow: true,
+      });
+      inst.root.position.set(bf.x, bf.y - bf.sinkY, bf.z);
+      inst.root.rotation.y = bf.rotY;
+      bucket.mainGroup.add(inst.root);
+      this.staticFrozenCount += freezeStaticTree(inst.root);
+
+      const flameMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0xffc857,
+          emissive: new THREE.Color(0xff6b1a),
+          emissiveIntensity: 1.85,
+          roughness: 0.3,
+        }),
+      );
+      const flameMesh = new THREE.Mesh(
+        this.trackDisposable(new THREE.ConeGeometry(0.36 * bf.scale, 0.95 * bf.scale, 7)),
+        flameMat,
+      );
+      flameMesh.position.set(bf.x, bf.y + 0.58 * bf.scale, bf.z);
+      bucket.mainGroup.add(flameMesh);
+      this.bonfires.push({ flameMesh, flameMat, phase: bf.phase });
+    }
+
+    // 2. Panneaux & barrières 3D interactifs (1 seul mesh fusionné + matériau partagé par prop)
+    for (let i = 0; i < task.woodProps.length; i++) {
+      const wp = task.woodProps[i];
+      const meshGroup = this.create3DWoodUtilityProp(wp.kind);
+      meshGroup.position.set(wp.x, wp.y - 0.02, wp.z);
+      meshGroup.scale.setScalar(wp.scale);
+      meshGroup.rotation.y = wp.rotY;
+      bucket.mainGroup.add(meshGroup);
+      this.interactiveProps.set(wp.id, {
+        object: meshGroup,
+        baseX: wp.x,
+        baseY: wp.y - 0.02,
+        baseRotZ: 0,
+        shakeTimer: 0,
+        hitDirX: 1,
+        hitDirZ: 0,
+        amplitude: 0.14,
+      });
+    }
+
+    // 3. Nature & repères architecturaux statiques batchés en `THREE.InstancedMesh` multi-parties
+    for (const [modelKey, items] of task.instancedBatches.entries()) {
+      if (items.length === 0) continue;
+      const catalogSpec = MODEL_CATALOG[modelKey];
+      const parts = sharedModelRegistry.getInstancedPartBlueprints(modelKey, catalogSpec.defaultHeight);
+      const isDetailBatch = items[0].isDetail;
+
+      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+        const part = parts[pIdx];
+        if (isWindAnimatedVegetationKey(modelKey)) {
+          applyInstancedVegetationWindShader(part.material, {
+            strength: modelKey.startsWith('nature_mushroom_') ? 0.035 : 0.085,
+            frequency: modelKey.startsWith('nature_mushroom_') ? 1.5 : 2.3,
+            bendRadius: 2.2,
+            bendStrength: modelKey.startsWith('nature_mushroom_') ? 0.14 : 0.38,
+          });
+        }
+        const instMesh = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+        instMesh.name = `Inst3D_${task.chunkKey}_${modelKey}_p${pIdx}`;
+        instMesh.castShadow = catalogSpec.castShadow ?? true;
+        instMesh.receiveShadow = catalogSpec.receiveShadow ?? true;
+        instMesh.frustumCulled = true;
+
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          const finalScale = part.scaleFactor * it.scale;
+          dummy.position.set(it.x, it.y + part.offsetY * it.scale, it.z);
+          dummy.rotation.set(0, it.rotY, 0);
+          dummy.scale.setScalar(finalScale);
+          dummy.updateMatrix();
+          instMesh.setMatrixAt(i, dummy.matrix);
+        }
+        instMesh.instanceMatrix.needsUpdate = true;
+        instMesh.computeBoundingSphere();
+
+        if (isDetailBatch) {
+          bucket.detailGroup.add(instMesh);
+        } else {
+          bucket.mainGroup.add(instMesh);
+        }
+        this.staticFrozenCount += freezeStaticTree(instMesh);
+      }
+    }
+  }
+
+  /**
+   * Draine progressivement les chunks périphériques sur plusieurs frames dans un budget CPU strict
+   * (time-slicing), tout en construisant immédiatement tout chunk devenu proche du joueur.
+   */
+  private processPendingChunkTasks(
+    focusX: number,
+    focusZ: number,
+    budgetMs = PROGRESSIVE_CHUNK_BUDGET_MS,
+  ): void {
+    if (!this.zoneGroup || this.pendingChunkTasks.length === 0) return;
+
+    let builtAny = false;
+    // 1. Construit immédiatement tout chunk proche du joueur/bateau pour zéro pop-in
+    for (let i = this.pendingChunkTasks.length - 1; i >= 0; i--) {
+      const t = this.pendingChunkTasks[i];
+      const dx = t.centerX - focusX;
+      const dz = t.centerZ - focusZ;
+      if (dx * dx + dz * dz <= IMMEDIATE_CHUNK_BUILD_RADIUS_SQ) {
+        this.pendingChunkTasks.splice(i, 1);
+        this.executeChunkBuildTask(t, this.zoneGroup);
+        builtAny = true;
+      }
+    }
+
+    // 2. Précharge progressivement les chunks lointains dans le budget temps CPU par frame
+    if (this.pendingChunkTasks.length > 0) {
+      const start = typeof performance !== 'undefined' ? performance.now() : 0;
+      let builtInSlice = 0;
+      while (this.pendingChunkTasks.length > 0) {
+        const nextTask = this.pendingChunkTasks.shift()!;
+        this.executeChunkBuildTask(nextTask, this.zoneGroup);
+        builtAny = true;
+        builtInSlice += 1;
+        if (
+          builtInSlice >= 1 &&
+          start > 0 &&
+          typeof performance !== 'undefined' &&
+          performance.now() - start >= budgetMs
+        ) {
+          break;
+        }
+      }
+    }
+
+    if (builtAny) {
+      this.lastFocusChunkPacked = Number.NaN;
+      this.updateChunkStreaming(focusX, focusZ);
+    }
+  }
+
   private buildOverworld(group: THREE.Group, state?: GameState): void {
     const buildToken = this.zoneBuildToken;
+    const focusX = state?.player.x ?? 0;
+    const focusZ = state?.player.z ?? 24;
+    const staticShadows: StaticShadowSpec[] = [];
 
     // 1. Océan GLSL réaliste & agité couvrant TOUT l'archipel (8 îles)
     const waterGeo = this.trackDisposable(createWaterGeometry(560, 288));
@@ -1237,6 +1820,7 @@ export class WorldRenderer {
     waterMesh.renderOrder = -1;
     waterMesh.userData.skipSSAO = true;
     group.add(waterMesh);
+    this.staticFrozenCount += freezeStaticTree(waterMesh);
 
     // 2. Terrain Diorama PBR Overworld + 7 îles de l'archipel
     const mapSize = OVERWORLD_HALF_SIZE * 2;
@@ -1260,6 +1844,7 @@ export class WorldRenderer {
     groundMesh.castShadow = false;
     groundMesh.renderOrder = 0;
     group.add(groundMesh);
+    this.staticFrozenCount += freezeStaticTree(groundMesh);
 
     for (const islandId of ALL_NEW_ISLANDS) {
       const islandGeo = this.trackDisposable(createNewIslandTerrainGeometry(islandId, 76));
@@ -1273,6 +1858,7 @@ export class WorldRenderer {
       islandMesh.receiveShadow = true;
       islandMesh.castShadow = false;
       group.add(islandMesh);
+      this.staticFrozenCount += freezeStaticTree(islandMesh);
     }
 
     // 2a. Grands repères géographiques 3D (Oasis du Désert, Caldeira de Lave, Épave Pirate)
@@ -1295,6 +1881,7 @@ export class WorldRenderer {
       oasisPool.position.set(desertIsl.centerX + 4, oasisY + 0.04, desertIsl.centerZ + 2);
       oasisPool.receiveShadow = true;
       group.add(oasisPool);
+      this.staticFrozenCount += freezeStaticTree(oasisPool);
     }
 
     const volcanicIsl = NEW_ISLANDS.volcanic;
@@ -1316,6 +1903,7 @@ export class WorldRenderer {
       const lavaY = sampleOverworldGroundY(volcanicIsl.centerX, volcanicIsl.centerZ - 4);
       lavaPool.position.set(volcanicIsl.centerX, lavaY + 0.05, volcanicIsl.centerZ - 4);
       group.add(lavaPool);
+      this.staticFrozenCount += freezeStaticTree(lavaPool);
     }
 
     const tropicalIsl = NEW_ISLANDS.tropical;
@@ -1330,13 +1918,14 @@ export class WorldRenderer {
       wreck.root.position.set(wx, WATER_LEVEL_Y + 0.35, wz);
       wreck.root.rotation.set(0.14, -0.82, 0.18);
       group.add(wreck.root);
+      this.staticFrozenCount += freezeStaticTree(wreck.root);
     }
 
     // 2b. Étiquettes cartographiques maritimes
+    const seaLabelGeo = this.trackDisposable(new THREE.PlaneGeometry(22, 5.5));
+    seaLabelGeo.rotateX(-Math.PI / 2);
     for (const label of OVERWORLD_DATA.mapLabels) {
       if (label.style !== 'sea') continue;
-      const labelGeo = this.trackDisposable(new THREE.PlaneGeometry(22, 5.5));
-      labelGeo.rotateX(-Math.PI / 2);
       const labelMat = this.trackDisposable(
         new THREE.MeshBasicMaterial({
           map: this.textures.getSeaLabelTexture(label.text),
@@ -1348,15 +1937,21 @@ export class WorldRenderer {
         }),
       );
       this.seaLabelMats.push(labelMat);
-      const labelMesh = new THREE.Mesh(labelGeo, labelMat);
+      const labelMesh = new THREE.Mesh(seaLabelGeo, labelMat);
       labelMesh.position.set(label.x, WATER_LEVEL_Y + 0.62, label.z);
       labelMesh.rotation.y = -(label.rotation ?? 0);
       labelMesh.renderOrder = 1;
       labelMesh.userData.skipSSAO = true;
       group.add(labelMesh);
+      this.staticFrozenCount += freezeStaticTree(labelMesh);
     }
 
     // 3. Bâtiments 100 % 3D Stylized PBR de Miaou-bourg
+    //    Les maisons statiques (`building_house_1` / `building_house_2`) sont batchées en InstancedMesh.
+    const villageHouseBatches = new Map<
+      ModelKey,
+      Array<{ x: number; y: number; z: number; yaw: number; scale: number }>
+    >();
     let houseCounter = 0;
     for (const b of OVERWORLD_DATA.buildings) {
       const groundY = sampleOverworldGroundY(b.x, b.z);
@@ -1367,7 +1962,10 @@ export class WorldRenderer {
         qb.root.position.set(b.x, groundY, b.z);
         qb.root.rotation.y = 0.18;
         group.add(qb.root);
-        group.add(this.createShadowMesh(b.x, b.z, 1.45, 0.78, { y: groundY, opacity: 0.44 }));
+        // Fige le cadre du panneau tout en laissant les affiches & balise animées
+        const dynamicSkip = new Set<THREE.Object3D>([...qb.posters, qb.beacon]);
+        this.staticFrozenCount += freezeStaticTree(qb.root, dynamicSkip);
+        staticShadows.push({ x: b.x, y: groundY, z: b.z, rx: 1.45, rz: 0.78 });
         this.buildings.push({
           kind,
           x: b.x,
@@ -1381,33 +1979,55 @@ export class WorldRenderer {
         continue;
       }
 
-      const modelKey: ModelKey =
-        kind === 'inn'
-          ? 'building_inn'
-          : kind === 'forge'
-            ? 'building_forge'
-            : houseCounter++ % 2 === 0
-              ? 'building_house_1'
-              : 'building_house_2';
-      const targetHeight = kind === 'inn' ? 6.2 : kind === 'forge' ? 5.2 : 4.8;
+      if (kind === 'house') {
+        const houseKey: ModelKey =
+          houseCounter++ % 2 === 0 ? 'building_house_1' : 'building_house_2';
+        const targetHeight = 4.8;
+        const catalogH = MODEL_CATALOG[houseKey].defaultHeight;
+        const yaw = b.x < 0 ? 0.35 : -0.35;
+        let list = villageHouseBatches.get(houseKey);
+        if (!list) {
+          list = [];
+          villageHouseBatches.set(houseKey, list);
+        }
+        list.push({
+          x: b.x,
+          y: groundY - 0.04,
+          z: b.z,
+          yaw,
+          scale: targetHeight / Math.max(0.2, catalogH),
+        });
+        staticShadows.push({
+          x: b.x,
+          y: groundY,
+          z: b.z,
+          rx: targetHeight * 0.56,
+          rz: targetHeight * 0.44,
+        });
+        continue;
+      }
+
+      const modelKey: ModelKey = kind === 'inn' ? 'building_inn' : 'building_forge';
+      const targetHeight = kind === 'inn' ? 6.2 : 5.2;
       const inst = sharedModelRegistry.instantiate(modelKey, {
         targetHeight,
-        emissiveHex: kind === 'forge' ? 0xff7020 : kind === 'inn' ? 0xffc66e : undefined,
-        emissiveIntensity: kind === 'forge' ? 0.14 : kind === 'inn' ? 0.06 : 0,
+        emissiveHex: kind === 'forge' ? 0xff7020 : 0xffc66e,
+        emissiveIntensity: kind === 'forge' ? 0.14 : 0.06,
         castShadow: true,
         receiveShadow: true,
       });
       inst.root.position.set(b.x, groundY - 0.04, b.z);
-      // Oriente naturellement la façade vers le centre de la place
-      const yaw = kind === 'inn' ? 0.18 : kind === 'forge' ? -0.32 : b.x < 0 ? 0.35 : -0.35;
+      const yaw = kind === 'inn' ? 0.18 : -0.32;
       inst.root.rotation.y = yaw;
       group.add(inst.root);
-      group.add(
-        this.createShadowMesh(b.x, b.z, targetHeight * 0.56, targetHeight * 0.44, {
-          y: groundY,
-          opacity: 0.42,
-        }),
-      );
+      this.staticFrozenCount += freezeStaticTree(inst.root);
+      staticShadows.push({
+        x: b.x,
+        y: groundY,
+        z: b.z,
+        rx: targetHeight * 0.56,
+        rz: targetHeight * 0.44,
+      });
 
       this.buildings.push({
         kind,
@@ -1419,23 +2039,35 @@ export class WorldRenderer {
       });
     }
 
-    // 3b. Lampadaires 100 % 3D en fer forgé
-    for (let i = 0; i < OVERWORLD_LAMP_LIGHTS.length; i++) {
-      const lp = OVERWORLD_LAMP_LIGHTS[i];
-      const groundY = sampleOverworldGroundY(lp.x, lp.z);
-      const lamp = this.create3DLamppost();
-      lamp.root.position.set(lp.x, groundY - 0.03, lp.z);
-      lamp.root.rotation.y = (i % 4) * (Math.PI * 0.5) + 0.3;
-      group.add(lamp.root);
-      group.add(this.createShadowMesh(lp.x, lp.z, 0.48, 0.36, { y: groundY, opacity: 0.38 }));
-
-      this.lampposts.push({
-        root: lamp.root,
-        bulbMat: lamp.bulbMat,
-        lit: false,
-        phase: i * 1.13,
-      });
+    // Batch GPU Instancing des maisons statiques de Miaou-bourg
+    const dummy = this.decorDummy;
+    for (const [houseKey, items] of villageHouseBatches.entries()) {
+      if (items.length === 0) continue;
+      const catalogSpec = MODEL_CATALOG[houseKey];
+      const parts = sharedModelRegistry.getInstancedPartBlueprints(houseKey, catalogSpec.defaultHeight);
+      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+        const part = parts[pIdx];
+        const instMesh = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+        instMesh.name = `Village_${houseKey}_p${pIdx}`;
+        instMesh.castShadow = true;
+        instMesh.receiveShadow = true;
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          dummy.position.set(it.x, it.y + part.offsetY * it.scale, it.z);
+          dummy.rotation.set(0, it.yaw, 0);
+          dummy.scale.setScalar(part.scaleFactor * it.scale);
+          dummy.updateMatrix();
+          instMesh.setMatrixAt(i, dummy.matrix);
+        }
+        instMesh.instanceMatrix.needsUpdate = true;
+        instMesh.computeBoundingSphere();
+        group.add(instMesh);
+        this.staticFrozenCount += freezeStaticTree(instMesh);
+      }
     }
+
+    // 3b. Lampadaires 100 % 3D en fer forgé (3 InstancedMesh au lieu de 80 draw calls)
+    this.buildInstancedLampposts(group, staticShadows);
 
     // 4. PNJ du village en vraie 3D `.glb` (PNJ de départ remplaçant Maire Moustache, Forgeron, Aubergiste)
     for (const npc of OVERWORLD_DATA.npcs) {
@@ -1458,7 +2090,7 @@ export class WorldRenderer {
       npcRoot.position.set(npc.x, groundY, npc.z);
       npcRoot.add(inst.root);
       group.add(npcRoot);
-      group.add(this.createShadowMesh(npc.x, npc.z, 0.72, 0.56, { y: groundY, opacity: 0.36 }));
+      staticShadows.push({ x: npc.x, y: groundY, z: npc.z, rx: 0.72, rz: 0.56 });
 
       if (inst.mixer && inst.animations.length > 0) {
         const idleClip = sharedModelRegistry.findAnimationClip(inst.animations, ['idle', 'stand', 'breath']);
@@ -1558,12 +2190,15 @@ export class WorldRenderer {
       }
 
       group.add(portalRoot);
-      group.add(
-        this.createShadowMesh(portal.x, portal.z, size * 0.54, size * 0.38, {
-          y: groundY,
-          opacity: 0.48,
-        }),
-      );
+      const portalSkip = barrierRing ? new Set<THREE.Object3D>([barrierRing]) : undefined;
+      this.staticFrozenCount += freezeStaticTree(portalRoot, portalSkip);
+      staticShadows.push({
+        x: portal.x,
+        y: groundY,
+        z: portal.z,
+        rx: size * 0.54,
+        rz: size * 0.38,
+      });
 
       this.portals.push({
         id: portal.id,
@@ -1579,23 +2214,34 @@ export class WorldRenderer {
       });
     }
 
-    // 6. Props & Landmarks 100 % 3D avec GPU Instancing + Chunk Streaming (8 îles)
+    // Batch unique de toutes les ombres de contact statiques de l'overworld (1 draw call)
+    this.buildStaticShadowBatch(staticShadows, group, 0.42);
+
+    // 6. Props & Landmarks 100 % 3D avec GPU Instancing + Construction Progressive par Chunks (Time-Slicing)
     const allOverworldProps: WorldProp[] = [
       ...OVERWORLD_DATA.props,
       ...ALL_NEW_ISLANDS.flatMap((id) => NEW_ISLANDS[id].props),
     ];
 
-    interface InstancedPropItem {
-      x: number;
-      y: number;
-      z: number;
-      scale: number;
-      rotY: number;
-      isDetail: boolean;
-    }
-
-    // Regroupe les props instanciables par chunk + ModelKey pour un batching GPU maximal
-    const chunkBatches = new Map<string, Map<ModelKey, InstancedPropItem[]>>();
+    const chunkTasksMap = new Map<string, PendingChunkBuildTask>();
+    const getOrCreateChunkTask = (cx: number, cz: number): PendingChunkBuildTask => {
+      const chunkKey = `${cx},${cz}`;
+      let task = chunkTasksMap.get(chunkKey);
+      if (!task) {
+        task = {
+          cx,
+          cz,
+          chunkKey,
+          centerX: (cx + 0.5) * CHUNK_SIZE,
+          centerZ: (cz + 0.5) * CHUNK_SIZE,
+          instancedBatches: new Map<ModelKey, InstancedPropItem[]>(),
+          bonfires: [],
+          woodProps: [],
+        };
+        chunkTasksMap.set(chunkKey, task);
+      }
+      return task;
+    };
 
     for (let i = 0; i < allOverworldProps.length; i++) {
       const prop = allOverworldProps[i];
@@ -1604,59 +2250,52 @@ export class WorldRenderer {
       const hashSeed = Math.abs(Math.floor(prop.x * 17 + prop.z * 31)) + i;
       const rotY = ((hashSeed * 73) % 628) * 0.01;
       const { cx, cz } = worldToChunkCoord(prop.x, prop.z, CHUNK_SIZE);
-      const chunkKey = `${cx},${cz}`;
+      const task = getOrCreateChunkTask(cx, cz);
 
-      // A) Grands repères architecturaux 3D (puits, moulins, tours, stands, feux de camp, maisons)
+      // A) Grands repères architecturaux 3D : feux de camp animés vs repères statiques instanciés par chunk
       const landmarkKey = resolvePropLandmarkModelKey(prop.kind);
       if (landmarkKey) {
-        const bucket = this.getOrCreateChunkBucket(cx, cz, group);
         const h = spec.h * prop.scale;
-        const inst = sharedModelRegistry.instantiate(landmarkKey, {
-          targetHeight: h,
-          castShadow: true,
-          receiveShadow: true,
-        });
-        inst.root.position.set(prop.x, groundY - h * spec.sinkRatio, prop.z);
-        inst.root.rotation.y = prop.kind === 'house_cat' ? (prop.x < 0 ? 0.42 : -0.42) : rotY;
-        bucket.mainGroup.add(inst.root);
-
         if (prop.kind === 'bonfire') {
-          const flameMat = this.trackDisposable(
-            new THREE.MeshStandardMaterial({
-              color: 0xffc857,
-              emissive: new THREE.Color(0xff6b1a),
-              emissiveIntensity: 1.85,
-              roughness: 0.3,
-            }),
-          );
-          const flameMesh = new THREE.Mesh(
-            this.trackDisposable(new THREE.ConeGeometry(0.36 * prop.scale, 0.95 * prop.scale, 7)),
-            flameMat,
-          );
-          flameMesh.position.set(prop.x, groundY + 0.58 * prop.scale, prop.z);
-          bucket.mainGroup.add(flameMesh);
-          this.bonfires.push({ flameMesh, flameMat, phase: hashSeed * 0.7 });
+          task.bonfires.push({
+            x: prop.x,
+            y: groundY,
+            z: prop.z,
+            scale: prop.scale,
+            rotY,
+            sinkY: h * spec.sinkRatio,
+            height: h,
+            phase: hashSeed * 0.7,
+          });
+        } else {
+          const catalogH = MODEL_CATALOG[landmarkKey].defaultHeight;
+          let list = task.instancedBatches.get(landmarkKey);
+          if (!list) {
+            list = [];
+            task.instancedBatches.set(landmarkKey, list);
+          }
+          list.push({
+            x: prop.x,
+            y: groundY - h * spec.sinkRatio,
+            z: prop.z,
+            scale: h / Math.max(0.2, catalogH),
+            rotY: prop.kind === 'house_cat' ? (prop.x < 0 ? 0.42 : -0.42) : rotY,
+            isDetail: false,
+          });
         }
         continue;
       }
 
-      // B) Panneaux et barrières 3D interactifs (les champignons passent en InstancedMesh multi-variantes 3D)
+      // B) Panneaux et barrières 3D interactifs
       if (prop.kind === 'signpost' || prop.kind === 'fence') {
-        const bucket = this.getOrCreateChunkBucket(cx, cz, group);
-        const meshGroup = this.create3DWoodUtilityProp(prop.kind);
-        meshGroup.position.set(prop.x, groundY - 0.02, prop.z);
-        meshGroup.scale.setScalar(prop.scale);
-        meshGroup.rotation.y = prop.kind === 'fence' ? (prop.x * 0.03) : rotY * 0.25;
-        bucket.mainGroup.add(meshGroup);
-        this.interactiveProps.set(prop.id, {
-          object: meshGroup,
-          baseX: prop.x,
-          baseY: groundY - 0.02,
-          baseRotZ: 0,
-          shakeTimer: 0,
-          hitDirX: 1,
-          hitDirZ: 0,
-          amplitude: 0.14,
+        task.woodProps.push({
+          id: prop.id,
+          kind: prop.kind,
+          x: prop.x,
+          y: groundY,
+          z: prop.z,
+          scale: prop.scale,
+          rotY: prop.kind === 'fence' ? prop.x * 0.03 : rotY * 0.25,
         });
         continue;
       }
@@ -1664,15 +2303,10 @@ export class WorldRenderer {
       // C) Nature & props batchés en GPU Instancing (`THREE.InstancedMesh` multi-parties)
       const instKey = resolvePropInstancedModelKey(prop.kind, hashSeed);
       if (instKey) {
-        let modelMap = chunkBatches.get(chunkKey);
-        if (!modelMap) {
-          modelMap = new Map<ModelKey, InstancedPropItem[]>();
-          chunkBatches.set(chunkKey, modelMap);
-        }
-        let list = modelMap.get(instKey);
+        let list = task.instancedBatches.get(instKey);
         if (!list) {
           list = [];
-          modelMap.set(instKey, list);
+          task.instancedBatches.set(instKey, list);
         }
         const targetH = spec.h * prop.scale;
         const catalogH = MODEL_CATALOG[instKey].defaultHeight;
@@ -1687,52 +2321,24 @@ export class WorldRenderer {
       }
     }
 
-    // Construit les `THREE.InstancedMesh` multi-parties par chunk
-    const dummy = this.decorDummy;
-    for (const [chunkKey, modelMap] of chunkBatches.entries()) {
-      const [cxStr, czStr] = chunkKey.split(',');
-      const bucket = this.getOrCreateChunkBucket(Number(cxStr), Number(czStr), group);
+    // Trie les chunks du plus proche au plus éloigné du joueur :
+    // - Zone visible immédiate construite synchroniquement (zéro pop-in au 1er rendu)
+    // - Chunks lointains / îles périphériques empilés dans `pendingChunkTasks` (time-slicing sur plusieurs frames)
+    const sortedTasks = Array.from(chunkTasksMap.values()).sort((a, b) => {
+      const da = (a.centerX - focusX) * (a.centerX - focusX) + (a.centerZ - focusZ) * (a.centerZ - focusZ);
+      const db = (b.centerX - focusX) * (b.centerX - focusX) + (b.centerZ - focusZ) * (b.centerZ - focusZ);
+      return da - db;
+    });
 
-      for (const [modelKey, items] of modelMap.entries()) {
-        if (items.length === 0) continue;
-        const catalogSpec = MODEL_CATALOG[modelKey];
-        const parts = sharedModelRegistry.getInstancedPartBlueprints(modelKey, catalogSpec.defaultHeight);
-        const isDetailBatch = items[0].isDetail;
-
-        for (let pIdx = 0; pIdx < parts.length; pIdx++) {
-          const part = parts[pIdx];
-          if (isWindAnimatedVegetationKey(modelKey)) {
-            applyInstancedVegetationWindShader(part.material, {
-              strength: modelKey.startsWith('nature_mushroom_') ? 0.035 : 0.085,
-              frequency: modelKey.startsWith('nature_mushroom_') ? 1.5 : 2.3,
-              bendRadius: 2.2,
-              bendStrength: modelKey.startsWith('nature_mushroom_') ? 0.14 : 0.38,
-            });
-          }
-          const instMesh = new THREE.InstancedMesh(part.geometry, part.material, items.length);
-          instMesh.name = `Inst3D_${chunkKey}_${modelKey}_p${pIdx}`;
-          instMesh.castShadow = catalogSpec.castShadow ?? true;
-          instMesh.receiveShadow = catalogSpec.receiveShadow ?? true;
-          instMesh.frustumCulled = true;
-
-          for (let i = 0; i < items.length; i++) {
-            const it = items[i];
-            const finalScale = part.scaleFactor * it.scale;
-            dummy.position.set(it.x, it.y + part.offsetY * it.scale, it.z);
-            dummy.rotation.set(0, it.rotY, 0);
-            dummy.scale.setScalar(finalScale);
-            dummy.updateMatrix();
-            instMesh.setMatrixAt(i, dummy.matrix);
-          }
-          instMesh.instanceMatrix.needsUpdate = true;
-          instMesh.computeBoundingSphere();
-
-          if (isDetailBatch) {
-            bucket.detailGroup.add(instMesh);
-          } else {
-            bucket.mainGroup.add(instMesh);
-          }
-        }
+    this.pendingChunkTasks = [];
+    for (let i = 0; i < sortedTasks.length; i++) {
+      const task = sortedTasks[i];
+      const dx = task.centerX - focusX;
+      const dz = task.centerZ - focusZ;
+      if (dx * dx + dz * dz <= IMMEDIATE_CHUNK_BUILD_RADIUS_SQ) {
+        this.executeChunkBuildTask(task, group);
+      } else {
+        this.pendingChunkTasks.push(task);
       }
     }
 
@@ -1743,8 +2349,6 @@ export class WorldRenderer {
     this.buildOverworldGrassAndPetals(group);
 
     // Initialise le streaming des chunks autour du joueur
-    const focusX = state?.player.x ?? 0;
-    const focusZ = state?.player.z ?? 24;
     this.updateChunkStreaming(focusX, focusZ);
   }
 
@@ -1839,6 +2443,7 @@ export class WorldRenderer {
                 }
                 mesh.instanceMatrix.needsUpdate = true;
                 mesh.computeBoundingSphere();
+                this.staticFrozenCount += freezeStaticTree(mesh);
                 bucket.detailGroup.add(mesh);
               }
             }
@@ -1861,6 +2466,7 @@ export class WorldRenderer {
               }
               mesh.instanceMatrix.needsUpdate = true;
               mesh.computeBoundingSphere();
+              this.staticFrozenCount += freezeStaticTree(mesh);
               bucket.detailGroup.add(mesh);
             }
           }
@@ -1984,6 +2590,7 @@ export class WorldRenderer {
         instMesh.instanceMatrix.needsUpdate = true;
         if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
         instMesh.computeBoundingSphere();
+        this.staticFrozenCount += freezeStaticTree(instMesh);
         group.add(instMesh);
       }
     }
@@ -2031,6 +2638,7 @@ export class WorldRenderer {
   private buildDungeon(group: THREE.Group, dungeon: DungeonDefinition): void {
     const pal = DUNGEON_PALETTE[dungeon.theme];
     const accent = getDungeonThemeAccent(dungeon.theme);
+    const staticShadows: StaticShadowSpec[] = [];
 
     // 1. Sol dallé PBR
     const floorGeo = this.trackDisposable(new THREE.PlaneGeometry(dungeon.width, dungeon.depth));
@@ -2057,8 +2665,9 @@ export class WorldRenderer {
     floorMesh.castShadow = false;
     floorMesh.renderOrder = 0;
     group.add(floorMesh);
+    this.staticFrozenCount += freezeStaticTree(floorMesh);
 
-    // 2. Murs 3D PBR sculptés (mur sud abaissé pour préserver la vue isométrique)
+    // 2. Murs 3D PBR sculptés fusionnés en 2 draw calls (faces latérales + dessus)
     const wallPbr = this.textures.getWallPbrTextures(dungeon.theme);
     const wallTopMat = this.trackDisposable(
       new THREE.MeshStandardMaterial({
@@ -2080,6 +2689,8 @@ export class WorldRenderer {
     this.dungeonWallSideMat = wallSideBaseMat;
 
     const southLimitZ = dungeon.depth * 0.5 - 3.5;
+    const wallSideGeos: THREE.BufferGeometry[] = [];
+    const wallTopGeos: THREE.BufferGeometry[] = [];
     for (const wall of dungeon.walls) {
       const w = Math.max(0.5, wall.maxX - wall.minX);
       const d = Math.max(0.5, wall.maxZ - wall.minZ);
@@ -2088,70 +2699,132 @@ export class WorldRenderer {
       const isSouthEdge = wall.minZ >= southLimitZ;
       const h = isSouthEdge ? 1.25 : Math.min(wall.height ?? 3.2, 3.0);
 
-      const boxGeo = this.trackDisposable(new THREE.BoxGeometry(w, h, d));
-      applyBoxWorldUVs(boxGeo, w, h, d, 3.0);
-      const materials = [
-        wallSideBaseMat,
-        wallSideBaseMat,
-        wallTopMat,
-        wallTopMat,
-        wallSideBaseMat,
-        wallSideBaseMat,
-      ];
-      const mesh = new THREE.Mesh(boxGeo, materials);
-      mesh.position.set(cx, h * 0.5, cz);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      group.add(mesh);
+      const { sideGeo, topGeo } = extractWallSideAndTopGeometries(w, h, d, cx, h * 0.5, cz, 3.0);
+      wallSideGeos.push(sideGeo);
+      wallTopGeos.push(topGeo);
     }
 
-    // 3. Colonnes 100 % 3D `.glb` avec anneau runique émissif
-    const runeCollarGeo = this.trackDisposable(new THREE.TorusGeometry(0.68, 0.06, 8, 20));
-    runeCollarGeo.rotateX(Math.PI * 0.5);
-    const runeCollarMat = this.trackDisposable(
-      new THREE.MeshStandardMaterial({
-        color: accent.secondaryHex,
-        emissive: new THREE.Color(accent.primaryHex),
-        emissiveIntensity: 1.35,
-        roughness: 0.3,
-      }),
-    );
-
-    for (const pillar of dungeon.pillars) {
-      const inst = sharedModelRegistry.instantiate('dungeon_pillar', {
-        targetHeight: 4.1,
-        tintHex: accent.tintHex,
-        tintStrength: 0.38,
-        castShadow: true,
-        receiveShadow: true,
-      });
-      inst.root.position.set(pillar.x, 0, pillar.z);
-      group.add(inst.root);
-
-      const collar = new THREE.Mesh(runeCollarGeo, runeCollarMat);
-      collar.position.set(pillar.x, 2.85, pillar.z);
-      group.add(collar);
-
-      group.add(this.createShadowMesh(pillar.x, pillar.z, 1.15, 0.92, { opacity: 0.52 }));
+    if (wallSideGeos.length > 0) {
+      const mergedSides = mergeGeometries(wallSideGeos, false);
+      for (const g of wallSideGeos) g.dispose();
+      if (mergedSides) {
+        this.trackDisposable(mergedSides);
+        const sideMesh = new THREE.Mesh(mergedSides, wallSideBaseMat);
+        sideMesh.name = 'DungeonWallsSides';
+        sideMesh.castShadow = true;
+        sideMesh.receiveShadow = true;
+        group.add(sideMesh);
+        this.staticFrozenCount += freezeStaticTree(sideMesh);
+      }
+    }
+    if (wallTopGeos.length > 0) {
+      const mergedTops = mergeGeometries(wallTopGeos, false);
+      for (const g of wallTopGeos) g.dispose();
+      if (mergedTops) {
+        this.trackDisposable(mergedTops);
+        const topMesh = new THREE.Mesh(mergedTops, wallTopMat);
+        topMesh.name = 'DungeonWallsTops';
+        topMesh.castShadow = true;
+        topMesh.receiveShadow = true;
+        group.add(topMesh);
+        this.staticFrozenCount += freezeStaticTree(topMesh);
+      }
     }
 
-    // 4. Torches 100 % 3D `.glb` + flammes HDR + vraies PointLights
+    // 3. Colonnes 100 % 3D `.glb` + anneaux runiques émissifs batchés en `InstancedMesh`
+    const pillarCount = dungeon.pillars.length;
+    if (pillarCount > 0) {
+      const dummy = this.decorDummy;
+      const pillarParts = sharedModelRegistry.getInstancedPartBlueprints('dungeon_pillar', 4.1);
+      const tintColor = new THREE.Color(accent.tintHex);
+
+      for (let pIdx = 0; pIdx < pillarParts.length; pIdx++) {
+        const part = pillarParts[pIdx];
+        const mat = this.trackDisposable(part.material.clone()) as THREE.MeshStandardMaterial;
+        if (mat.color) {
+          mat.color.lerp(tintColor, 0.38);
+        }
+        const pillarInst = new THREE.InstancedMesh(part.geometry, mat, pillarCount);
+        pillarInst.name = `DungeonPillars_p${pIdx}`;
+        pillarInst.castShadow = true;
+        pillarInst.receiveShadow = true;
+        for (let i = 0; i < pillarCount; i++) {
+          const pillar = dungeon.pillars[i];
+          dummy.position.set(pillar.x, part.offsetY, pillar.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.setScalar(part.scaleFactor);
+          dummy.updateMatrix();
+          pillarInst.setMatrixAt(i, dummy.matrix);
+        }
+        pillarInst.instanceMatrix.needsUpdate = true;
+        pillarInst.computeBoundingSphere();
+        group.add(pillarInst);
+        this.staticFrozenCount += freezeStaticTree(pillarInst);
+      }
+
+      const runeCollarGeo = this.trackDisposable(new THREE.TorusGeometry(0.68, 0.06, 8, 20));
+      runeCollarGeo.rotateX(Math.PI * 0.5);
+      const runeCollarMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: accent.secondaryHex,
+          emissive: new THREE.Color(accent.primaryHex),
+          emissiveIntensity: 1.35,
+          roughness: 0.3,
+        }),
+      );
+      const collarInst = new THREE.InstancedMesh(runeCollarGeo, runeCollarMat, pillarCount);
+      collarInst.name = 'DungeonPillarCollars';
+      collarInst.castShadow = false;
+      collarInst.receiveShadow = false;
+      for (let i = 0; i < pillarCount; i++) {
+        const pillar = dungeon.pillars[i];
+        dummy.position.set(pillar.x, 2.85, pillar.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        collarInst.setMatrixAt(i, dummy.matrix);
+        staticShadows.push({ x: pillar.x, y: 0, z: pillar.z, rx: 1.15, rz: 0.92 });
+      }
+      collarInst.instanceMatrix.needsUpdate = true;
+      collarInst.computeBoundingSphere();
+      group.add(collarInst);
+      this.staticFrozenCount += freezeStaticTree(collarInst);
+    }
+
+    // 4. Torches 100 % 3D `.glb` batchées en `InstancedMesh` + flammes HDR animées
     const useSceneTorchLights = this.torchLightsHandler !== null;
     const torchCount = dungeon.torches.length;
     const maxFallbackLights = 6;
     const lightStep = Math.max(1, Math.ceil(torchCount / maxFallbackLights));
     const flameGeo = this.trackDisposable(new THREE.ConeGeometry(0.18, 0.52, 7));
 
+    if (torchCount > 0) {
+      const dummy = this.decorDummy;
+      const torchParts = sharedModelRegistry.getInstancedPartBlueprints('dungeon_torch', 1.95);
+      for (let pIdx = 0; pIdx < torchParts.length; pIdx++) {
+        const part = torchParts[pIdx];
+        const torchInst = new THREE.InstancedMesh(part.geometry, part.material, torchCount);
+        torchInst.name = `DungeonTorches_p${pIdx}`;
+        torchInst.castShadow = true;
+        torchInst.receiveShadow = true;
+        for (let i = 0; i < torchCount; i++) {
+          const pos = dungeon.torches[i];
+          dummy.position.set(pos.x, part.offsetY, pos.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.setScalar(part.scaleFactor);
+          dummy.updateMatrix();
+          torchInst.setMatrixAt(i, dummy.matrix);
+        }
+        torchInst.instanceMatrix.needsUpdate = true;
+        torchInst.computeBoundingSphere();
+        group.add(torchInst);
+        this.staticFrozenCount += freezeStaticTree(torchInst);
+      }
+    }
+
     dungeon.torches.forEach((pos, idx) => {
       const torchRoot = new THREE.Group();
       torchRoot.position.set(pos.x, 0, pos.z);
-
-      const inst = sharedModelRegistry.instantiate('dungeon_torch', {
-        targetHeight: 1.95,
-        castShadow: true,
-        receiveShadow: true,
-      });
-      torchRoot.add(inst.root);
 
       const flameMat = this.trackDisposable(
         new THREE.MeshStandardMaterial({
@@ -2166,7 +2839,8 @@ export class WorldRenderer {
       torchRoot.add(flameMesh);
 
       group.add(torchRoot);
-      group.add(this.createShadowMesh(pos.x, pos.z, 0.52, 0.38, { opacity: 0.42 }));
+      this.staticFrozenCount += freezeStaticTree(torchRoot, new Set<THREE.Object3D>([flameMesh]));
+      staticShadows.push({ x: pos.x, y: 0, z: pos.z, rx: 0.52, rz: 0.38 });
 
       let pointLight: THREE.PointLight | undefined;
       if (
@@ -2189,6 +2863,9 @@ export class WorldRenderer {
       });
     });
 
+    // Batch unique des ombres statiques du donjon (1 draw call)
+    this.buildStaticShadowBatch(staticShadows, group, 0.48);
+
     // 5. Portail de sortie 3D `.glb` + Vortex GLSL spiralé
     const exit = dungeon.exitPortal;
     const exitArch = sharedModelRegistry.instantiate('dungeon_arch', {
@@ -2200,6 +2877,7 @@ export class WorldRenderer {
     });
     exitArch.root.position.set(exit.x, 0, exit.z);
     group.add(exitArch.root);
+    this.staticFrozenCount += freezeStaticTree(exitArch.root);
 
     const vortexMat = this.trackDisposable(
       createPortalExitVortexMaterial(accent.primaryHex, accent.secondaryHex),
@@ -2210,6 +2888,7 @@ export class WorldRenderer {
     vortexMesh.renderOrder = 4;
     vortexMesh.userData.skipSSAO = true;
     group.add(vortexMesh);
+    this.staticFrozenCount += freezeStaticTree(vortexMesh);
     this.exitPortalVortexMat = vortexMat;
 
     const ringGeo = this.trackDisposable(new THREE.RingGeometry(1.45, 1.85, 32));
@@ -2236,7 +2915,7 @@ export class WorldRenderer {
       const modelKey = resolvePropInstancedModelKey(prop.kind, Math.floor(prop.x * 13 + prop.z * 7)) ?? 'nature_barrel';
       const inst = sharedModelRegistry.instantiate(modelKey, {
         targetHeight: spec.h * prop.scale,
-        castShadow: true,
+        castShadow: MODEL_CATALOG[modelKey].castShadow ?? true,
         receiveShadow: true,
       });
       inst.root.position.set(prop.x, 0, prop.z);
@@ -2268,6 +2947,7 @@ export class WorldRenderer {
       throneInst.root.position.set(0, 0, -20.6);
       throneInst.root.rotation.y = 0; // Orienté vers le sud (+Z) face au joueur
       group.add(throneInst.root);
+      this.staticFrozenCount += freezeStaticTree(throneInst.root);
 
       // Halo runique violet sous le Trône gothique
       const throneHaloGeo = this.trackDisposable(new THREE.RingGeometry(1.7, 2.5, 32));
@@ -2285,6 +2965,7 @@ export class WorldRenderer {
       throneHalo.position.set(0, 0.04, -20.6);
       throneHalo.userData.skipSSAO = true;
       group.add(throneHalo);
+      this.staticFrozenCount += freezeStaticTree(throneHalo);
 
       // 3 variantes de fromages 3D (entier, entamé, tranche) en offrandes royales autour du trône
       const cheesePlacements: Array<{ key: ModelKey; x: number; z: number; h: number; rotY: number }> = [
@@ -2303,13 +2984,14 @@ export class WorldRenderer {
           targetHeight: cp.h,
           emissiveHex: 0xf5c542,
           emissiveIntensity: 0.08,
-          castShadow: true,
+          castShadow: false,
           receiveShadow: true,
         });
         cheeseInst.root.name = `RatKingRoomCheese_${i}`;
         cheeseInst.root.position.set(cp.x, 0, cp.z);
         cheeseInst.root.rotation.y = cp.rotY;
         group.add(cheeseInst.root);
+        this.staticFrozenCount += freezeStaticTree(cheeseInst.root);
       }
 
       // Champignons bioluminescents variés dans les coins humides de la Grotte Fantôme
@@ -2333,6 +3015,7 @@ export class WorldRenderer {
         mInst.root.position.set(cm.x, 0, cm.z);
         mInst.root.rotation.y = cm.x * 0.7 + cm.z * 0.4;
         group.add(mInst.root);
+        this.staticFrozenCount += freezeStaticTree(mInst.root);
       }
     }
   }
@@ -2548,6 +3231,7 @@ export class WorldRenderer {
           propVis.shakeTimer = 0.34;
           propVis.hitDirX = Math.cos(ang);
           propVis.hitDirZ = Math.sin(ang);
+          this.shakingProps.add(propVis);
         }
         const crystalVis = this.crystals.get(ev.propId);
         if (crystalVis) {
@@ -2575,10 +3259,13 @@ export class WorldRenderer {
     this.syncChests(state.chests, this.zoneGroup);
     this.syncHealingCrystals(state);
 
-    // Chunk streaming dynamique autour de la position active (héros ou bateau)
+    // Chunk streaming dynamique + construction progressive (time-slicing) autour du focus
     if (state.zoneId === 'overworld') {
       const focusX = state.ship.mode === 'sailing' ? state.ship.position.x : state.player.x;
       const focusZ = state.ship.mode === 'sailing' ? state.ship.position.z : state.player.z;
+      if (this.pendingChunkTasks.length > 0) {
+        this.processPendingChunkTasks(focusX, focusZ, PROGRESSIVE_CHUNK_BUDGET_MS);
+      }
       this.updateChunkStreaming(focusX, focusZ);
     }
 
@@ -2662,9 +3349,17 @@ export class WorldRenderer {
     SHARED_PROP_WIND_UNIFORMS.uGlobalWindPower.value = windPower;
     SHARED_PROP_WIND_UNIFORMS.uGlobalWindDirX.value = weather ? weather.windDirX : 0.85;
 
-    // 2b. Lampadaires 3D synchronisés nuit/météo
+    // 2b. Lampadaires 3D instanciés synchronisés nuit/météo (1 seul matériau partagé)
     const lampBoost = weather ? weather.lanternBoost : 0;
     const lampsLit = lampBoost > 0.08;
+    if (this.sharedLampBulbMat) {
+      if (lampsLit) {
+        const flick = 0.92 + Math.sin(this.animTime * 7.4) * 0.08;
+        this.sharedLampBulbMat.emissiveIntensity = lampBoost * 2.1 * flick;
+      } else {
+        this.sharedLampBulbMat.emissiveIntensity = 0.05;
+      }
+    }
     for (const lamp of this.lampposts) {
       lamp.lit = lampsLit;
       if (lampsLit) {
@@ -2807,24 +3502,30 @@ export class WorldRenderer {
       }
     }
 
-    // 6b. Secousse des props interactifs 3D
-    for (const propVis of this.interactiveProps.values()) {
-      if (propVis.shakeTimer > 0) {
-        propVis.shakeTimer = Math.max(0, propVis.shakeTimer - safeDt);
-        const elapsed = 0.34 - propVis.shakeTimer;
-        const vib = Math.sin(elapsed * 44) * Math.exp(-elapsed * 8.5);
-        propVis.object.rotation.z = propVis.baseRotZ + vib * propVis.amplitude;
-        propVis.object.position.x = propVis.baseX + vib * propVis.hitDirX * 0.08;
-      } else if (propVis.object.position.x !== propVis.baseX) {
-        propVis.object.position.x = propVis.baseX;
-        propVis.object.rotation.z = propVis.baseRotZ;
+    // 6b. Secousse des props interactifs 3D (uniquement les props actifs en vibration)
+    if (this.shakingProps.size > 0) {
+      for (const propVis of this.shakingProps) {
+        if (propVis.shakeTimer > 0) {
+          propVis.shakeTimer = Math.max(0, propVis.shakeTimer - safeDt);
+          const elapsed = 0.34 - propVis.shakeTimer;
+          const vib = Math.sin(elapsed * 44) * Math.exp(-elapsed * 8.5);
+          propVis.object.rotation.z = propVis.baseRotZ + vib * propVis.amplitude;
+          propVis.object.position.x = propVis.baseX + vib * propVis.hitDirX * 0.08;
+        } else {
+          propVis.object.position.x = propVis.baseX;
+          propVis.object.rotation.z = propVis.baseRotZ;
+          this.shakingProps.delete(propVis);
+        }
       }
     }
 
     // 6c. Touffes d'herbe 3D flexibles
-    if (this.grassTuftMesh && this.grassTufts.length > 0 && state.zoneId === 'overworld') {
+    if (safeDt > 0 && this.grassTuftMesh && this.grassTufts.length > 0 && state.zoneId === 'overworld') {
       const windX = weather ? weather.windDirX : 0.85;
       const windStr = weather ? weather.windIntensity : 0.2;
+      const lerpAlpha = Math.min(1, safeDt * 12);
+      const swayFreq = 1.8 + windStr * 2.2;
+      const swayAmp = (0.08 + windStr * 0.16) * windX;
       for (let i = 0; i < this.grassTufts.length; i++) {
         const gt = this.grassTufts[i];
         const dx = gt.x - state.player.x;
@@ -2838,13 +3539,11 @@ export class WorldRenderer {
           tBendX = (dz / d) * push;
           tBendZ = -(dx / d) * push;
         }
-        const lerpAlpha = Math.min(1, safeDt * 12);
         gt.bendX += (tBendX - gt.bendX) * lerpAlpha;
         gt.bendZ += (tBendZ - gt.bendZ) * lerpAlpha;
-        const sway =
-          Math.sin(this.animTime * (1.8 + windStr * 2.2) + gt.phase) * (0.08 + windStr * 0.16);
+        const sway = Math.sin(this.animTime * swayFreq + gt.phase) * swayAmp;
         this.decorDummy.position.set(gt.x, gt.y, gt.z);
-        this.decorDummy.rotation.set(gt.bendX, gt.rotY, gt.bendZ + sway * windX);
+        this.decorDummy.rotation.set(gt.bendX, gt.rotY, gt.bendZ + sway);
         this.decorDummy.scale.setScalar(gt.scale);
         this.decorDummy.updateMatrix();
         this.grassTuftMesh.setMatrixAt(i, this.decorDummy.matrix);
@@ -2853,7 +3552,7 @@ export class WorldRenderer {
     }
 
     // 6d. Pétales & feuilles emportés par le vent
-    if (this.windPetalMesh && this.windPetals.length > 0 && state.zoneId === 'overworld') {
+    if (safeDt > 0 && this.windPetalMesh && this.windPetals.length > 0 && state.zoneId === 'overworld') {
       const wx = weather ? weather.windDirX : 0.85;
       const wz = weather ? weather.windDirZ : 0.35;
       const wInt = weather ? weather.windIntensity : 0.22;
@@ -2998,6 +3697,7 @@ export class WorldRenderer {
 
   public dispose(): void {
     this.torchLightsHandler?.([]);
+    this.disposeOverworldCache();
     this.clearZone();
     this.workerBridge.dispose();
     this.rootGroup.remove(this.highlightRing);
@@ -3006,6 +3706,18 @@ export class WorldRenderer {
     this.shadowGeo.dispose();
     this.highlightRingGeo.dispose();
     this.highlightRingMat.dispose();
+    this.sharedSignpostGeo?.dispose();
+    this.sharedSignpostGeo = null;
+    this.sharedFenceGeo?.dispose();
+    this.sharedFenceGeo = null;
+    this.sharedWoodMat?.dispose();
+    this.sharedWoodMat = null;
+    this.sharedLamppostPlinthGeo?.dispose();
+    this.sharedLamppostPlinthGeo = null;
+    this.sharedLamppostFrameGeo?.dispose();
+    this.sharedLamppostFrameGeo = null;
+    this.sharedLamppostBulbGeo?.dispose();
+    this.sharedLamppostBulbGeo = null;
   }
 
   public setDragonLairAtmosphere(heatIntensity: number, clearedProgress: number): void {

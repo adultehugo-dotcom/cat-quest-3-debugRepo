@@ -30,15 +30,32 @@ export interface WildlifeCounts {
   dolphins: number;
 }
 
+const WILDLIFE_COUNTS_CACHE: Readonly<Record<WildlifeDensity, Readonly<WildlifeCounts>>> = {
+  low: {
+    birds: Math.min(MAX_BIRDS, Math.max(1, Math.round(20 * DENSITY_MULTIPLIER.low))),
+    butterflies: Math.min(MAX_BUTTERFLIES, Math.max(1, Math.round(16 * DENSITY_MULTIPLIER.low))),
+    fireflies: Math.min(MAX_FIREFLIES, Math.max(1, Math.round(18 * DENSITY_MULTIPLIER.low))),
+    critters: Math.min(MAX_CRITTERS, Math.max(1, Math.round(12 * DENSITY_MULTIPLIER.low))),
+    dolphins: Math.min(MAX_DOLPHINS, Math.max(1, Math.round(4 * DENSITY_MULTIPLIER.low))),
+  },
+  normal: {
+    birds: Math.min(MAX_BIRDS, Math.max(1, Math.round(20 * DENSITY_MULTIPLIER.normal))),
+    butterflies: Math.min(MAX_BUTTERFLIES, Math.max(1, Math.round(16 * DENSITY_MULTIPLIER.normal))),
+    fireflies: Math.min(MAX_FIREFLIES, Math.max(1, Math.round(18 * DENSITY_MULTIPLIER.normal))),
+    critters: Math.min(MAX_CRITTERS, Math.max(1, Math.round(12 * DENSITY_MULTIPLIER.normal))),
+    dolphins: Math.min(MAX_DOLPHINS, Math.max(1, Math.round(4 * DENSITY_MULTIPLIER.normal))),
+  },
+  high: {
+    birds: Math.min(MAX_BIRDS, Math.max(1, Math.round(20 * DENSITY_MULTIPLIER.high))),
+    butterflies: Math.min(MAX_BUTTERFLIES, Math.max(1, Math.round(16 * DENSITY_MULTIPLIER.high))),
+    fireflies: Math.min(MAX_FIREFLIES, Math.max(1, Math.round(18 * DENSITY_MULTIPLIER.high))),
+    critters: Math.min(MAX_CRITTERS, Math.max(1, Math.round(12 * DENSITY_MULTIPLIER.high))),
+    dolphins: Math.min(MAX_DOLPHINS, Math.max(1, Math.round(4 * DENSITY_MULTIPLIER.high))),
+  },
+};
+
 export function resolveWildlifeCounts(density: WildlifeDensity): WildlifeCounts {
-  const mult = DENSITY_MULTIPLIER[density] ?? 1.0;
-  return {
-    birds: Math.min(MAX_BIRDS, Math.max(1, Math.round(20 * mult))),
-    butterflies: Math.min(MAX_BUTTERFLIES, Math.max(1, Math.round(16 * mult))),
-    fireflies: Math.min(MAX_FIREFLIES, Math.max(1, Math.round(18 * mult))),
-    critters: Math.min(MAX_CRITTERS, Math.max(1, Math.round(12 * mult))),
-    dolphins: Math.min(MAX_DOLPHINS, Math.max(1, Math.round(4 * mult))),
-  };
+  return WILDLIFE_COUNTS_CACHE[density] ?? WILDLIFE_COUNTS_CACHE.normal;
 }
 
 export function shouldSpawnDolphins(state: GameState): boolean {
@@ -523,16 +540,15 @@ export class WildlifeSystem {
     }
   }
 
-  private hideRemainingInstances(mesh: THREE.InstancedMesh, startIndex: number, maxCount: number): void {
-    this.dummy.scale.set(0, 0, 0);
-    this.dummy.position.set(0, -50, 0);
-    this.dummy.rotation.order = 'XYZ';
-    this.dummy.rotation.set(0, 0, 0);
-    this.dummy.updateMatrix();
-    for (let i = startIndex; i < maxCount; i++) {
-      mesh.setMatrixAt(i, this.dummy.matrix);
+  private crittersSeededCount = 0;
+
+  private syncInstancedMeshCount(mesh: THREE.InstancedMesh, activeCount: number, matrixDirty = true): void {
+    const prevCount = mesh.count;
+    mesh.count = activeCount;
+    mesh.visible = activeCount > 0;
+    if (activeCount > 0 && (matrixDirty || prevCount !== activeCount)) {
+      mesh.instanceMatrix.needsUpdate = true;
     }
-    mesh.instanceMatrix.needsUpdate = true;
   }
 
   public update(
@@ -567,19 +583,22 @@ export class WildlifeSystem {
     const nightFactor = weather?.nightFactor ?? 0;
     const sunsetFactor = weather?.sunsetFactor ?? 0;
     const storm = weather?.stormIntensity ?? 0;
+    const birdFleeRadSq = playerAttacking ? 81.0 : 36.0;
 
     // 1. Oiseaux / Hiboux / Mouettes
     let birdCount = 0;
+    this.dummy.rotation.order = 'XYZ';
     for (let i = 0; i < counts.birds; i++) {
       const b = this.birds[i];
       b.angle += b.angularSpeed * (1 + b.fleeBoost * 1.4) * safeDt;
       const targetX = b.cx + Math.cos(b.angle) * b.radius;
       const targetZ = b.cz + Math.sin(b.angle) * b.radius;
 
-      const dHero = Math.hypot(targetX - px, targetZ - pz);
-      if (dHero < (playerAttacking ? 9.0 : 6.0)) {
+      const bdx = targetX - px;
+      const bdz = targetZ - pz;
+      if (bdx * bdx + bdz * bdz < birdFleeRadSq) {
         b.fleeBoost = Math.min(1, b.fleeBoost + safeDt * 3.5);
-      } else {
+      } else if (b.fleeBoost > 0) {
         b.fleeBoost = Math.max(0, b.fleeBoost - safeDt * 1.2);
       }
 
@@ -596,27 +615,29 @@ export class WildlifeSystem {
       this.birdMesh.setMatrixAt(i, this.dummy.matrix);
       birdCount++;
     }
-    this.hideRemainingInstances(this.birdMesh, birdCount, MAX_BIRDS);
+    this.syncInstancedMeshCount(this.birdMesh, birdCount);
     this.activeBirds = birdCount;
 
     // 2. Papillons (actifs hors nuit profonde et hors tempête violente)
     let butterflyCount = 0;
     const butterfliesVisible = nightFactor < 0.72 && storm < 0.75;
     if (butterfliesVisible) {
+      const bfDamp = Math.exp(-3.5 * safeDt);
       for (let i = 0; i < counts.butterflies; i++) {
         const bf = this.butterflies[i];
         bf.phase += safeDt * 6.5;
         const dx = bf.x - px;
         const dz = bf.z - pz;
-        const d = Math.hypot(dx, dz);
-        if (d < 4.5 && d > 1e-4) {
-          bf.fleeVx = (dx / d) * 3.4;
-          bf.fleeVz = (dz / d) * 3.4;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 20.25 && dSq > 1e-8) {
+          const invD = 3.4 / Math.sqrt(dSq);
+          bf.fleeVx = dx * invD;
+          bf.fleeVz = dz * invD;
         }
         bf.x += bf.fleeVx * safeDt + Math.cos(bf.phase * 0.42) * 0.75 * safeDt;
         bf.z += bf.fleeVz * safeDt + Math.sin(bf.phase * 0.37) * 0.75 * safeDt;
-        bf.fleeVx *= Math.exp(-3.5 * safeDt);
-        bf.fleeVz *= Math.exp(-3.5 * safeDt);
+        bf.fleeVx *= bfDamp;
+        bf.fleeVz *= bfDamp;
 
         // Retour doux vers la zone fleurie d'origine
         bf.x += (bf.homeX - bf.x) * safeDt * 0.45;
@@ -631,7 +652,7 @@ export class WildlifeSystem {
         butterflyCount++;
       }
     }
-    this.hideRemainingInstances(this.butterflyMesh, butterflyCount, MAX_BUTTERFLIES);
+    this.syncInstancedMeshCount(this.butterflyMesh, butterflyCount);
     this.activeButterflies = butterflyCount;
 
     // 3. Lucioles (crépuscule / nuit)
@@ -655,22 +676,31 @@ export class WildlifeSystem {
         fireflyCount++;
       }
     }
-    this.hideRemainingInstances(this.fireflyMesh, fireflyCount, MAX_FIREFLIES);
+    this.syncInstancedMeshCount(this.fireflyMesh, fireflyCount);
     this.activeFireflies = fireflyCount;
 
     // 4. Petits animaux terrestres non-combattants (fuient le héros tout en restant sur terre)
     let critterCount = 0;
+    let anyCritterUpdated = false;
+    const onFoot = state.ship.mode === 'parked';
+    const critterDamp = Math.exp(-2.8 * safeDt);
+    const critterActiveRadSq = 68 * 68;
     for (let i = 0; i < counts.critters; i++) {
       const c = this.critters[i];
-      const onFoot = state.ship.mode === 'parked';
       const dx = c.x - px;
       const dz = c.z - pz;
-      const d = Math.hypot(dx, dz);
+      const dSq = dx * dx + dz * dz;
 
-      if (onFoot && d < 4.8 && d > 1e-4) {
-        const fleeSpeed = 4.6;
-        c.vx = (dx / d) * fleeSpeed;
-        c.vz = (dz / d) * fleeSpeed;
+      // Hors champ (> 68u sur d'autres îles) : conserve sa matrice déjà initialisée (zéro coût terrain/côte)
+      if (i < this.crittersSeededCount && dSq > critterActiveRadSq) {
+        critterCount++;
+        continue;
+      }
+
+      if (onFoot && dSq < 23.04 && dSq > 1e-8) {
+        const invD = 4.6 / Math.sqrt(dSq);
+        c.vx = dx * invD;
+        c.vz = dz * invD;
         c.facingAngle = Math.atan2(c.vx, c.vz);
       } else {
         c.wanderTimer -= safeDt;
@@ -679,16 +709,15 @@ export class WildlifeSystem {
           const toHomeX = c.homeX - c.x;
           const toHomeZ = c.homeZ - c.z;
           const ang =
-            Math.hypot(toHomeX, toHomeZ) > 6
+            toHomeX * toHomeX + toHomeZ * toHomeZ > 36
               ? Math.atan2(toHomeZ, toHomeX)
               : this.animTime * 1.7 + i * 1.9;
           c.vx = Math.cos(ang) * 1.1;
           c.vz = Math.sin(ang) * 1.1;
           c.facingAngle = Math.atan2(c.vx, c.vz);
         } else {
-          const damp = Math.exp(-2.8 * safeDt);
-          c.vx *= damp;
-          c.vz *= damp;
+          c.vx *= critterDamp;
+          c.vz *= critterDamp;
         }
       }
 
@@ -704,87 +733,93 @@ export class WildlifeSystem {
         c.vz = (c.homeZ - c.z) * 0.8;
       }
 
-      const speed = Math.hypot(c.vx, c.vz);
-      c.hopPhase += safeDt * (speed > 0.3 ? 11.0 : 2.5);
+      const speedSq = c.vx * c.vx + c.vz * c.vz;
+      c.hopPhase += safeDt * (speedSq > 0.09 ? 11.0 : 2.5);
       const groundY = sampleLandHeight(c.islandId, c.x, c.z);
-      const hopY = speed > 0.25 ? Math.abs(Math.sin(c.hopPhase)) * 0.22 : 0;
+      const hopY = speedSq > 0.0625 ? Math.abs(Math.sin(c.hopPhase)) * 0.22 : 0;
 
       this.dummy.position.set(c.x, groundY + hopY, c.z);
       this.dummy.rotation.set(0, c.facingAngle, 0);
       this.dummy.scale.setScalar(0.95);
       this.dummy.updateMatrix();
       this.critterMesh.setMatrixAt(i, this.dummy.matrix);
+      anyCritterUpdated = true;
       critterCount++;
     }
-    this.hideRemainingInstances(this.critterMesh, critterCount, MAX_CRITTERS);
+    if (critterCount > this.crittersSeededCount) {
+      this.crittersSeededCount = critterCount;
+    }
+    this.syncInstancedMeshCount(this.critterMesh, critterCount, anyCritterUpdated);
     this.activeCritters = critterCount;
 
     // 5. Dauphins bondissants près du Patte-au-Vent en navigation en eau libre
     let dolphinCount = 0;
     const allowDolphins = shouldSpawnDolphins(state);
-    const shipFwdX = -Math.sin(state.ship.angle);
-    const shipFwdZ = -Math.cos(state.ship.angle);
-    const shipRightX = Math.cos(state.ship.angle);
-    const shipRightZ = -Math.sin(state.ship.angle);
+    if (allowDolphins || this.activeDolphins > 0) {
+      const shipFwdX = -Math.sin(state.ship.angle);
+      const shipFwdZ = -Math.cos(state.ship.angle);
+      const shipRightX = Math.cos(state.ship.angle);
+      const shipRightZ = -Math.sin(state.ship.angle);
 
-    for (let i = 0; i < counts.dolphins; i++) {
-      const dp = this.dolphins[i];
-      if (!allowDolphins) {
-        dp.active = false;
-        continue;
-      }
-
-      if (!dp.active) {
-        dp.cooldown -= safeDt;
-        if (dp.cooldown <= 0) {
-          const side = i % 2 === 0 ? 1 : -1;
-          const lateral = side * (6.5 + (i % 3) * 2.8);
-          const forward = 9.0 + (i % 2) * 5.0;
-          const sx = state.ship.position.x + shipFwdX * forward + shipRightX * lateral;
-          const sz = state.ship.position.z + shipFwdZ * forward + shipRightZ * lateral;
-          if (sampleShorelineField(sx, sz).signedDistance > 3.0) {
-            dp.active = true;
-            dp.startX = sx;
-            dp.startZ = sz;
-            dp.dirX = shipFwdX;
-            dp.dirZ = shipFwdZ;
-            dp.dist = 6.2 + (i % 2) * 1.8;
-            dp.peakHeight = 1.9 + (i % 3) * 0.35;
-            dp.elapsed = 0;
-            dp.duration = 1.25 + (i % 2) * 0.25;
-            dp.cooldown = 1.8 + i * 0.9;
-          } else {
-            dp.cooldown = 0.8;
-          }
-        }
-      }
-
-      if (dp.active) {
-        dp.elapsed += safeDt;
-        const t = dp.elapsed / dp.duration;
-        if (t >= 1) {
+      for (let i = 0; i < counts.dolphins; i++) {
+        const dp = this.dolphins[i];
+        if (!allowDolphins) {
           dp.active = false;
           continue;
         }
-        const horiz = t * dp.dist;
-        const x = dp.startX + dp.dirX * horiz;
-        const z = dp.startZ + dp.dirZ * horiz;
-        const y = WATER_LEVEL_Y - 0.3 + Math.sin(t * Math.PI) * (dp.peakHeight + 0.3);
-        const vy = Math.cos(t * Math.PI) * Math.PI * (dp.peakHeight + 0.3) / dp.duration;
-        const horizSpeed = dp.dist / dp.duration;
-        const pitch = -Math.atan2(vy, horizSpeed);
-        const yaw = Math.atan2(dp.dirX, dp.dirZ);
 
-        this.dummy.position.set(x, y, z);
-        this.dummy.rotation.order = 'YXZ';
-        this.dummy.rotation.set(pitch, yaw, 0);
-        this.dummy.scale.setScalar(1.25);
-        this.dummy.updateMatrix();
-        this.dolphinMesh.setMatrixAt(dolphinCount, this.dummy.matrix);
-        dolphinCount++;
+        if (!dp.active) {
+          dp.cooldown -= safeDt;
+          if (dp.cooldown <= 0) {
+            const side = i % 2 === 0 ? 1 : -1;
+            const lateral = side * (6.5 + (i % 3) * 2.8);
+            const forward = 9.0 + (i % 2) * 5.0;
+            const sx = state.ship.position.x + shipFwdX * forward + shipRightX * lateral;
+            const sz = state.ship.position.z + shipFwdZ * forward + shipRightZ * lateral;
+            if (sampleShorelineField(sx, sz).signedDistance > 3.0) {
+              dp.active = true;
+              dp.startX = sx;
+              dp.startZ = sz;
+              dp.dirX = shipFwdX;
+              dp.dirZ = shipFwdZ;
+              dp.dist = 6.2 + (i % 2) * 1.8;
+              dp.peakHeight = 1.9 + (i % 3) * 0.35;
+              dp.elapsed = 0;
+              dp.duration = 1.25 + (i % 2) * 0.25;
+              dp.cooldown = 1.8 + i * 0.9;
+            } else {
+              dp.cooldown = 0.8;
+            }
+          }
+        }
+
+        if (dp.active) {
+          dp.elapsed += safeDt;
+          const t = dp.elapsed / dp.duration;
+          if (t >= 1) {
+            dp.active = false;
+            continue;
+          }
+          const horiz = t * dp.dist;
+          const x = dp.startX + dp.dirX * horiz;
+          const z = dp.startZ + dp.dirZ * horiz;
+          const y = WATER_LEVEL_Y - 0.3 + Math.sin(t * Math.PI) * (dp.peakHeight + 0.3);
+          const vy = Math.cos(t * Math.PI) * Math.PI * (dp.peakHeight + 0.3) / dp.duration;
+          const horizSpeed = dp.dist / dp.duration;
+          const pitch = -Math.atan2(vy, horizSpeed);
+          const yaw = Math.atan2(dp.dirX, dp.dirZ);
+
+          this.dummy.position.set(x, y, z);
+          this.dummy.rotation.order = 'YXZ';
+          this.dummy.rotation.set(pitch, yaw, 0);
+          this.dummy.scale.setScalar(1.25);
+          this.dummy.updateMatrix();
+          this.dolphinMesh.setMatrixAt(dolphinCount, this.dummy.matrix);
+          dolphinCount++;
+        }
       }
     }
-    this.hideRemainingInstances(this.dolphinMesh, dolphinCount, MAX_DOLPHINS);
+    this.syncInstancedMeshCount(this.dolphinMesh, dolphinCount);
     this.activeDolphins = dolphinCount;
   }
 

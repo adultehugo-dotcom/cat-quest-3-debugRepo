@@ -87,19 +87,43 @@ function getTerrainBundleSig(hd?: HdTerrainBundle): string {
   return flags.join('|') || 'proc';
 }
 
+const scaledTileCache = new WeakMap<HTMLImageElement, Map<number, HTMLCanvasElement>>();
+
+function getPreScaledTileCanvas(
+  img: HTMLImageElement,
+  tilePx: number,
+): HTMLCanvasElement {
+  const size = Math.max(16, Math.round(tilePx));
+  let bySize = scaledTileCache.get(img);
+  if (!bySize) {
+    bySize = new Map<number, HTMLCanvasElement>();
+    scaledTileCache.set(img, bySize);
+  }
+  const cached = bySize.get(size);
+  if (cached) return cached;
+
+  const { canvas, ctx } = createCanvas(size, size);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, size, size);
+  bySize.set(size, canvas);
+  return canvas;
+}
+
 function makeScaledPattern(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
   tilePx: number,
 ): CanvasPattern | null {
-  const pattern = ctx.createPattern(img, 'repeat');
-  if (!pattern) return null;
   const srcW = Math.max(1, img.naturalWidth || img.width);
   const srcH = Math.max(1, img.naturalHeight || img.height);
-  if (typeof DOMMatrix !== 'undefined' && typeof pattern.setTransform === 'function') {
-    pattern.setTransform(new DOMMatrix().scale(tilePx / srcW, tilePx / srcH));
+  const targetSize = Math.max(16, Math.round(tilePx));
+  if (srcW === targetSize && srcH === targetSize) {
+    return ctx.createPattern(img, 'repeat');
   }
-  return pattern;
+  // Pré-redimensionne la tuile 1 seule fois (évite le rééchantillonnage DOMMatrix par pixel sur 2048×2048)
+  const tileCanvas = getPreScaledTileCanvas(img, targetSize);
+  return ctx.createPattern(tileCanvas, 'repeat');
 }
 
 function buildIslandPath(

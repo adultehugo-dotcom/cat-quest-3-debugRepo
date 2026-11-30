@@ -57,6 +57,7 @@ interface TelegraphVisual {
   id: string;
   shape: TelegraphZone['shape'];
   group: THREE.Group;
+  mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
   meteorShadowMesh?: THREE.Mesh;
   meteorShadowMat?: THREE.MeshBasicMaterial;
@@ -68,6 +69,8 @@ interface TelegraphVisual {
 
 interface IceCrystalSpike {
   mesh: THREE.Mesh;
+  angle: number;
+  ringRatio: number;
   targetHeight: number;
   baseRadius: number;
   delay: number;
@@ -106,6 +109,8 @@ interface SpellEffectVisual {
     group: THREE.Group;
     orb: THREE.Mesh;
     tail: THREE.Mesh;
+    oxFrac: number;
+    ozFrac: number;
     offsetX: number;
     offsetZ: number;
     startT: number;
@@ -119,7 +124,6 @@ interface SpellEffectVisual {
 
 interface ScorchMarkVfx {
   mesh: THREE.Mesh;
-  geometry: THREE.BufferGeometry;
   material: THREE.ShaderMaterial;
   age: number;
   duration: number;
@@ -460,7 +464,21 @@ export class EffectsRenderer {
   private readonly activeSweepEnemyIds = new Set<string>();
   private readonly activeLootDropIds = new Set<string>();
   private readonly scorchMarks: ScorchMarkVfx[] = [];
+  private readonly scorchFreePool: ScorchMarkVfx[] = [];
+  private readonly telegraphFreePool: TelegraphVisual[] = [];
+  private readonly telegraphGeoCache = new Map<string, THREE.BufferGeometry>();
+  private readonly spellVisualFreePool = new Map<SpellId, SpellEffectVisual[]>();
+  private readonly hazardZoneFreePool: HazardZoneVisual[] = [];
+  private readonly enemySweepFreePool: EnemySweepVisual[] = [];
+  private combatShadersPrewarmed = false;
   private readonly slashes: SlashVisual[] = [];
+  private readonly slashFreePool: SlashVisual[] = [];
+  private readonly slashGeoCache = new Map<string, THREE.BufferGeometry>();
+  private readonly playerProjFreePool: ProjectileVisual[] = [];
+  private readonly enemyProjFreePool: EnemyProjectileVisual[] = [];
+  private readonly lootDropFreePool: LootDropVisual[] = [];
+  private readonly lootCoinMat: THREE.MeshStandardMaterial;
+  private readonly lootXpMat: THREE.MeshStandardMaterial;
   private readonly ringPool: ExpandingRingSlot[] = [];
   private readonly flipbookPool: FlipbookSlot[] = [];
   private readonly decalPool: DecalSlot[] = [];
@@ -481,6 +499,11 @@ export class EffectsRenderer {
   private ringCursor = 0;
   private flipbookCursor = 0;
   private decalCursor = 0;
+  private activeParticleCount = 0;
+  private activeRingCount = 0;
+  private activeFlipbookCount = 0;
+  private activeDecalCount = 0;
+  private activeFootprintCount = 0;
   private statusEmitAccum = 0;
 
   // Pool de silhouettes fantômes de roulade
@@ -496,6 +519,9 @@ export class EffectsRenderer {
   private readonly unitDiskGeo: THREE.CircleGeometry;
   private readonly unitPlaneGeo: THREE.PlaneGeometry;
   private readonly groundPlaneGeo: THREE.PlaneGeometry;
+  private readonly unitLinePlaneGeo: THREE.PlaneGeometry;
+  private readonly unitRibbonPlaneGeo: THREE.PlaneGeometry;
+  private readonly enemySweepConeGeo: THREE.CylinderGeometry;
   private readonly trailQuadGeo: THREE.PlaneGeometry;
   private readonly beamCylinderGeo: THREE.CylinderGeometry;
   private readonly heatHazeCylinderGeo: THREE.CylinderGeometry;
@@ -541,6 +567,17 @@ export class EffectsRenderer {
     this.groundPlaneGeo = new THREE.PlaneGeometry(1, 1);
     this.groundPlaneGeo.rotateX(-Math.PI / 2);
 
+    this.unitLinePlaneGeo = new THREE.PlaneGeometry(1, 1);
+    this.unitLinePlaneGeo.rotateX(-Math.PI / 2);
+    this.unitLinePlaneGeo.translate(0.5, 0, 0);
+
+    this.unitRibbonPlaneGeo = new THREE.PlaneGeometry(1, 1);
+    this.unitRibbonPlaneGeo.translate(0.5, 0, 0);
+
+    this.enemySweepConeGeo = new THREE.CylinderGeometry(1.4, 0.45, 9.2, 20, 4, true);
+    this.enemySweepConeGeo.rotateZ(-Math.PI / 2);
+    this.enemySweepConeGeo.translate(4.6, 0, 0);
+
     this.trailQuadGeo = new THREE.PlaneGeometry(1.4, 0.36);
     this.trailQuadGeo.rotateX(-Math.PI / 2);
     this.trailQuadGeo.translate(-0.75, 0, 0);
@@ -574,6 +611,20 @@ export class EffectsRenderer {
     this.scytheArcGeo.rotateX(-Math.PI / 2);
     this.lootCoinGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.08, 12);
     this.lootXpGeo = new THREE.OctahedronGeometry(0.22, 0);
+    this.lootCoinMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xffd242),
+      emissive: new THREE.Color(0xb36c08),
+      emissiveIntensity: 0.72,
+      roughness: 0.24,
+      metalness: 0.85,
+    });
+    this.lootXpMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x5ce8ff),
+      emissive: new THREE.Color(0x1a9fd6),
+      emissiveIntensity: 0.72,
+      roughness: 0.18,
+      metalness: 0.35,
+    });
 
     this.ghostGeo = new THREE.PlaneGeometry(1, 1);
     this.ghostGeo.translate(0, 0.5, 0);
@@ -827,6 +878,12 @@ export class EffectsRenderer {
         slash.material.uniforms.uMap.value = slash.isThrust ? trailTex : meleeTrailTex;
       }
     }
+    for (const vis of this.playerProjFreePool) {
+      if (vis.trailMat.uniforms.uMap) vis.trailMat.uniforms.uMap.value = trailTex;
+    }
+    for (const vis of this.enemyProjFreePool) {
+      if (vis.trailMat.uniforms.uMap) vis.trailMat.uniforms.uMap.value = trailTex;
+    }
   }
 
   private spawnFlipbook(opts: {
@@ -863,6 +920,9 @@ export class EffectsRenderer {
 
     const entry = VFX_ASSETS[opts.vfxId];
     const tex = this.textures.getVfxTexture(opts.vfxId);
+    if (!slot.active) {
+      this.activeFlipbookCount += 1;
+    }
     slot.active = true;
     slot.vfxId = opts.vfxId;
     slot.age = 0;
@@ -920,15 +980,24 @@ export class EffectsRenderer {
       this.decalCursor = (this.decalCursor + 1) % DECAL_POOL_SIZE;
     }
 
+    if (!slot.active) {
+      this.activeDecalCount += 1;
+    }
     slot.active = true;
     slot.decalId = opts.decalId;
     slot.age = 0;
     slot.duration = Math.max(0.5, opts.duration ?? 3.8);
     slot.baseOpacity = opts.opacity ?? 0.84;
-    slot.material.map = this.textures.getVfxTexture(opts.decalId);
+    const nextDecalTex = this.textures.getVfxTexture(opts.decalId);
+    if (slot.material.map !== nextDecalTex) {
+      const hadMap = Boolean(slot.material.map);
+      slot.material.map = nextDecalTex;
+      if (!hadMap) {
+        slot.material.needsUpdate = true;
+      }
+    }
     slot.material.color.set(opts.color ?? 0xffffff);
     slot.material.opacity = slot.baseOpacity;
-    slot.material.needsUpdate = true;
 
     slot.mesh.position.set(opts.x, TELEGRAPH_Y - 0.015, opts.z);
     slot.mesh.rotation.set(0, opts.rotationY ?? Math.random() * Math.PI * 2, 0);
@@ -936,9 +1005,242 @@ export class EffectsRenderer {
     slot.mesh.visible = true;
   }
 
+  /**
+   * Pré-alloue 1 instance cachée de chaque ShaderMaterial de combat (télégraphes, 7 sorts,
+   * brûlure runique, souffle de boss, slash et projectile) dans les pools libres afin que
+   * `sceneManager.compileShadersAsync()` compile tous les shaders avant le premier combat.
+   */
+  public prewarmCombatShaders(): void {
+    if (this.combatShadersPrewarmed) return;
+    this.combatShadersPrewarmed = true;
+
+    // 1. Télégraphe GLSL (toutes les formes partagent le même programme shader via uShapeType)
+    if (this.telegraphFreePool.length === 0 && this.telegraphs.size === 0) {
+      const dummyTel = this.createTelegraphVisual({
+        id: '__prewarm_tel',
+        ownerId: '__prewarm',
+        shape: 'circle',
+        x: 0,
+        z: 0,
+        angle: 0,
+        radius: 2.5,
+        elapsed: 0,
+        duration: 1,
+        damage: 0,
+        color: '#ff3b30',
+        element: 'physical',
+        resolved: false,
+      });
+      dummyTel.group.visible = false;
+      this.telegraphFreePool.push(dummyTel);
+    }
+
+    // 2. Brûlure runique Éclair-miaou
+    if (this.scorchFreePool.length === 0 && this.scorchMarks.length === 0) {
+      const scorchMat = createLightningScorchMaterial();
+      const scorchMesh = new THREE.Mesh(this.unitLinePlaneGeo, scorchMat);
+      scorchMesh.visible = false;
+      scorchMesh.renderOrder = 1;
+      scorchMesh.userData.skipSSAO = true;
+      this.rootGroup.add(scorchMesh);
+      this.scorchFreePool.push({ mesh: scorchMesh, material: scorchMat, age: 0, duration: 1.85 });
+    }
+
+    // 3. Tous les 7 sorts joueur
+    const allSpellIds: SpellId[] = [
+      'flamepurr',
+      'lightnyan',
+      'freezepaw',
+      'healing_paw',
+      'aegis_purr',
+      'pounce_dash',
+      'meteor_paw',
+    ];
+    for (let i = 0; i < allSpellIds.length; i++) {
+      const spellId = allSpellIds[i];
+      const pool = this.spellVisualFreePool.get(spellId);
+      if (pool && pool.length > 0) continue;
+      const vis = this.createSpellVisual(
+        {
+          id: `__prewarm_${spellId}`,
+          spellId,
+          x: 0,
+          z: 0,
+          angle: 0,
+          radius: 3.5,
+          width: 2.0,
+          elapsed: 0,
+          duration: 0.8,
+        },
+        true,
+      );
+      vis.group.visible = false;
+      if (pool) {
+        pool.push(vis);
+      } else {
+        this.spellVisualFreePool.set(spellId, [vis]);
+      }
+    }
+
+    // 4. Souffle balayé de boss (HeatDistortionShader)
+    if (this.enemySweepFreePool.length === 0 && this.enemySweeps.size === 0) {
+      const heatNorm = this.textures.getVfxTexture('heat_distortion_normal');
+      const group = new THREE.Group();
+      group.visible = false;
+      group.userData.skipSSAO = true;
+      const coneMat = createHeatDistortionMaterial(heatNorm, 0xff6b1a);
+      const coneMesh = new THREE.Mesh(this.enemySweepConeGeo, coneMat);
+      coneMesh.renderOrder = 6;
+      coneMesh.userData.skipSSAO = true;
+      group.add(coneMesh);
+      this.rootGroup.add(group);
+      this.enemySweepFreePool.push({ group, coneMesh, coneMat, emitAccum: 0 });
+    }
+
+    // 5. Traînée de projectile (ProjectileTrailShader)
+    if (this.playerProjFreePool.length === 0 && this.playerProjectiles.size === 0) {
+      const trailTex = this.textures.getVfxTexture('projectile_trail');
+      const group = new THREE.Group();
+      group.visible = false;
+      group.userData.skipSSAO = true;
+      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd166') });
+      const mesh = new THREE.Mesh(this.projOrbGeo, mat);
+      mesh.renderOrder = 6;
+      mesh.userData.skipSSAO = true;
+      group.add(mesh);
+      const trailMat = createProjectileTrailMaterial({
+        texture: trailTex,
+        primaryColor: '#ffd166',
+        edgeColor: '#fff2b2',
+      });
+      const trailMesh = new THREE.Mesh(this.trailQuadGeo, trailMat);
+      trailMesh.renderOrder = 5;
+      trailMesh.userData.skipSSAO = true;
+      group.add(trailMesh);
+      this.rootGroup.add(group);
+      this.playerProjFreePool.push({ group, mesh, material: mat, trailMesh, trailMat, trailAccum: 0 });
+    }
+  }
+
   // ==========================================================================
   // 1. Télégraphes Double-Couche Codés par Élément (GLSL, ZÉRO z-fighting)
   // ==========================================================================
+
+  private getTelegraphGeometry(
+    shape: TelegraphZone['shape'],
+    outerR: number,
+    innerR: number,
+    width: number,
+    arc: number,
+  ): THREE.BufferGeometry {
+    let key: string;
+    if (shape === 'circle') {
+      key = `c_${Math.round(outerR * 20)}`;
+    } else if (shape === 'cone') {
+      key = `k_${Math.round(outerR * 20)}_${Math.round(arc * 50)}`;
+    } else if (shape === 'line') {
+      key = `l_${Math.round(outerR * 20)}_${Math.round(width * 20)}`;
+    } else {
+      key = `r_${Math.round(innerR * 20)}_${Math.round(outerR * 20)}`;
+    }
+
+    const cached = this.telegraphGeoCache.get(key);
+    if (cached) return cached;
+
+    let geometry: THREE.BufferGeometry;
+    if (shape === 'circle') {
+      geometry = new THREE.CircleGeometry(outerR, 48);
+      geometry.rotateX(-Math.PI / 2);
+    } else if (shape === 'cone') {
+      geometry = createConeWedgeGeometry(outerR, arc, 32);
+    } else if (shape === 'line') {
+      geometry = new THREE.PlaneGeometry(outerR, width);
+      geometry.rotateX(-Math.PI / 2);
+      geometry.translate(outerR * 0.5, 0, 0);
+    } else {
+      geometry = createRingBufferGeometry(innerR, outerR, 48);
+    }
+    this.telegraphGeoCache.set(key, geometry);
+    return geometry;
+  }
+
+  private ensureTelegraphMeteorMeshes(vis: TelegraphVisual): void {
+    if (vis.meteorShadowMesh && vis.meteorFallingOrb) return;
+
+    const meteorShadowMat = new THREE.MeshBasicMaterial({
+      color: 0x160908,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    const meteorShadowMesh = new THREE.Mesh(this.unitDiskGeo, meteorShadowMat);
+    meteorShadowMesh.position.y = 0.008;
+    meteorShadowMesh.renderOrder = 2;
+    meteorShadowMesh.userData.skipSSAO = true;
+    vis.group.add(meteorShadowMesh);
+
+    const meteorFallingMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xff6b22).multiplyScalar(1.85),
+      transparent: true,
+      opacity: 0.95,
+    });
+    const meteorFallingOrb = new THREE.Mesh(this.meteorOrbGeo, meteorFallingMat);
+    meteorFallingOrb.position.set(0, 14, 0);
+    meteorFallingOrb.renderOrder = 6;
+    meteorFallingOrb.userData.skipSSAO = true;
+    vis.group.add(meteorFallingOrb);
+
+    vis.meteorShadowMesh = meteorShadowMesh;
+    vis.meteorShadowMat = meteorShadowMat;
+    vis.meteorFallingOrb = meteorFallingOrb;
+    vis.meteorFallingMat = meteorFallingMat;
+    vis.disposables.push(meteorShadowMat, meteorFallingMat);
+  }
+
+  private configureTelegraphVisual(vis: TelegraphVisual, t: TelegraphZone): void {
+    const innerR = t.innerRadius ?? Math.max(0.5, t.radius * 0.45);
+    const outerR = t.shape === 'ring' ? Math.max(innerR + 0.3, t.radius) : t.radius;
+    const width = t.width ?? 2.0;
+    const arc = t.arcAngle ?? Math.PI * 0.45;
+    const palette = resolveTelegraphPalette(t.element ?? t.color);
+    const shapeInt = t.shape === 'circle' ? 0 : t.shape === 'cone' ? 1 : t.shape === 'line' ? 2 : 3;
+
+    vis.id = t.id;
+    vis.shape = t.shape;
+    vis.sparkAccum = 0;
+    vis.group.position.set(t.x, TELEGRAPH_Y, t.z);
+    vis.group.rotation.y = -t.angle;
+    vis.group.visible = true;
+
+    const geo = this.getTelegraphGeometry(t.shape, outerR, innerR, width, arc);
+    if (vis.mesh.geometry !== geo) {
+      vis.mesh.geometry = geo;
+    }
+
+    const u = vis.material.uniforms;
+    u.uShapeType.value = shapeInt;
+    u.uRadius.value = Math.max(0.15, outerR);
+    u.uInnerRadius.value = innerR;
+    u.uWidth.value = width;
+    u.uArcAngle.value = arc;
+    (u.uColor.value as THREE.Color).set(palette.color);
+    (u.uBrightColor.value as THREE.Color).set(palette.brightColor);
+    u.uProgress.value = 0.01;
+    u.uTime.value = this.animTime;
+
+    const isMeteor = t.skillBehavior === 'meteor_rain';
+    if (isMeteor) {
+      this.ensureTelegraphMeteorMeshes(vis);
+      if (vis.meteorShadowMesh) vis.meteorShadowMesh.visible = true;
+      if (vis.meteorFallingOrb) {
+        vis.meteorFallingOrb.visible = true;
+        vis.meteorFallingOrb.position.set(0, 14, 0);
+      }
+    } else {
+      if (vis.meteorShadowMesh) vis.meteorShadowMesh.visible = false;
+      if (vis.meteorFallingOrb) vis.meteorFallingOrb.visible = false;
+    }
+  }
 
   private createTelegraphVisual(t: TelegraphZone): TelegraphVisual {
     const group = new THREE.Group();
@@ -962,70 +1264,42 @@ export class EffectsRenderer {
       brightColor: palette.brightColor,
     });
 
-    let geometry: THREE.BufferGeometry;
-    if (t.shape === 'circle') {
-      geometry = new THREE.CircleGeometry(outerR, 48);
-      geometry.rotateX(-Math.PI / 2);
-    } else if (t.shape === 'cone') {
-      geometry = createConeWedgeGeometry(outerR, arc, 32);
-    } else if (t.shape === 'line') {
-      geometry = new THREE.PlaneGeometry(outerR, width);
-      geometry.rotateX(-Math.PI / 2);
-      geometry.translate(outerR * 0.5, 0, 0);
-    } else {
-      geometry = createRingBufferGeometry(innerR, outerR, 48);
-    }
-
+    const geometry = this.getTelegraphGeometry(t.shape, outerR, innerR, width, arc);
     const mesh = new THREE.Mesh(geometry, material);
     mesh.renderOrder = 2;
     mesh.userData.skipSSAO = true;
     group.add(mesh);
 
-    const disposables: Array<{ dispose(): void }> = [geometry, material];
-    let meteorShadowMesh: THREE.Mesh | undefined;
-    let meteorShadowMat: THREE.MeshBasicMaterial | undefined;
-    let meteorFallingOrb: THREE.Mesh | undefined;
-    let meteorFallingMat: THREE.MeshBasicMaterial | undefined;
-
-    if (t.skillBehavior === 'meteor_rain') {
-      meteorShadowMat = new THREE.MeshBasicMaterial({
-        color: 0x160908,
-        transparent: true,
-        opacity: 0.45,
-        depthWrite: false,
-      });
-      meteorShadowMesh = new THREE.Mesh(this.unitDiskGeo, meteorShadowMat);
-      meteorShadowMesh.position.y = 0.008;
-      meteorShadowMesh.renderOrder = 2;
-      meteorShadowMesh.userData.skipSSAO = true;
-      group.add(meteorShadowMesh);
-
-      meteorFallingMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(0xff6b22).multiplyScalar(1.85),
-        transparent: true,
-        opacity: 0.95,
-      });
-      meteorFallingOrb = new THREE.Mesh(this.meteorOrbGeo, meteorFallingMat);
-      meteorFallingOrb.position.set(0, 14, 0);
-      meteorFallingOrb.renderOrder = 6;
-      meteorFallingOrb.userData.skipSSAO = true;
-      group.add(meteorFallingOrb);
-      disposables.push(meteorShadowMat, meteorFallingMat);
-    }
-
-    this.rootGroup.add(group);
-    return {
+    const vis: TelegraphVisual = {
       id: t.id,
       shape: t.shape,
       group,
+      mesh,
       material,
-      meteorShadowMesh,
-      meteorShadowMat,
-      meteorFallingOrb,
-      meteorFallingMat,
-      disposables,
+      disposables: [material],
       sparkAccum: 0,
     };
+
+    if (t.skillBehavior === 'meteor_rain') {
+      this.ensureTelegraphMeteorMeshes(vis);
+    }
+
+    this.rootGroup.add(group);
+    return vis;
+  }
+
+  private acquireTelegraphVisual(t: TelegraphZone): TelegraphVisual {
+    const pooled = this.telegraphFreePool.pop();
+    if (pooled) {
+      this.configureTelegraphVisual(pooled, t);
+      return pooled;
+    }
+    return this.createTelegraphVisual(t);
+  }
+
+  private releaseTelegraphVisual(vis: TelegraphVisual): void {
+    vis.group.visible = false;
+    this.telegraphFreePool.push(vis);
   }
 
   private disposeTelegraphVisual(vis: TelegraphVisual): void {
@@ -1046,7 +1320,7 @@ export class EffectsRenderer {
 
       let vis = this.telegraphs.get(t.id);
       if (!vis) {
-        vis = this.createTelegraphVisual(t);
+        vis = this.acquireTelegraphVisual(t);
         this.telegraphs.set(t.id, vis);
       }
 
@@ -1055,12 +1329,12 @@ export class EffectsRenderer {
       vis.group.rotation.y = -t.angle;
       updateTelegraphMaterial(vis.material, progress, this.animTime);
 
-      if (vis.meteorShadowMesh && vis.meteorShadowMat) {
+      if (vis.meteorShadowMesh && vis.meteorShadowMesh.visible && vis.meteorShadowMat) {
         const s = Math.max(0.18, progress) * t.radius * 0.82;
         vis.meteorShadowMesh.scale.set(s, 1, s);
         vis.meteorShadowMat.opacity = 0.25 + progress * 0.48;
       }
-      if (vis.meteorFallingOrb) {
+      if (vis.meteorFallingOrb && vis.meteorFallingOrb.visible) {
         const fallY = Math.max(0.45, (1 - progress * progress) * 14.0);
         vis.meteorFallingOrb.position.set(0, fallY, 0);
         vis.meteorFallingOrb.rotation.x += dt * 7;
@@ -1098,7 +1372,7 @@ export class EffectsRenderer {
 
     for (const [id, vis] of this.telegraphs.entries()) {
       if (!activeIds.has(id)) {
-        this.disposeTelegraphVisual(vis);
+        this.releaseTelegraphVisual(vis);
         this.telegraphs.delete(id);
       }
     }
@@ -1115,28 +1389,101 @@ export class EffectsRenderer {
     length: number,
     width: number,
   ): void {
-    const geometry = new THREE.PlaneGeometry(length, width * 1.05);
-    geometry.rotateX(-Math.PI / 2);
-    geometry.translate(length * 0.5, 0, 0);
+    const pooled = this.scorchFreePool.pop();
+    let slot: ScorchMarkVfx;
+    if (pooled) {
+      slot = pooled;
+      slot.age = 0;
+      slot.duration = 1.85;
+      if (slot.material.uniforms.uTime) slot.material.uniforms.uTime.value = this.animTime;
+      if (slot.material.uniforms.uFade) slot.material.uniforms.uFade.value = 1;
+    } else {
+      const material = createLightningScorchMaterial();
+      const mesh = new THREE.Mesh(this.unitLinePlaneGeo, material);
+      mesh.renderOrder = 1;
+      mesh.userData.skipSSAO = true;
+      this.rootGroup.add(mesh);
+      slot = {
+        mesh,
+        material,
+        age: 0,
+        duration: 1.85,
+      };
+    }
 
-    const material = createLightningScorchMaterial();
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, TELEGRAPH_Y - 0.012, z);
-    mesh.rotation.y = -angle;
-    mesh.renderOrder = 1;
-    mesh.userData.skipSSAO = true;
-    this.rootGroup.add(mesh);
-
-    this.scorchMarks.push({
-      mesh,
-      geometry,
-      material,
-      age: 0,
-      duration: 1.85,
-    });
+    slot.mesh.position.set(x, TELEGRAPH_Y - 0.012, z);
+    slot.mesh.rotation.set(0, -angle, 0);
+    slot.mesh.scale.set(length, 1, width * 1.05);
+    slot.mesh.visible = true;
+    this.scorchMarks.push(slot);
   }
 
-  private createSpellVisual(eff: ActiveSpellEffect): SpellEffectVisual {
+  private configureSpellVisual(
+    vis: SpellEffectVisual,
+    eff: ActiveSpellEffect,
+    skipSideEffects = false,
+  ): void {
+    vis.id = eff.id;
+    vis.radius = eff.spellId === 'pounce_dash' ? Math.max(1.2, eff.radius) : eff.radius;
+    vis.width =
+      eff.spellId === 'pounce_dash'
+        ? (eff.width ?? 2.1)
+        : (eff.width ?? 2.0);
+    vis.group.position.set(eff.x, TELEGRAPH_Y + 0.015, eff.z);
+    vis.group.rotation.y = -eff.angle;
+    vis.group.visible = true;
+
+    for (let i = 0; i < vis.shaderMaterials.length; i++) {
+      const mat = vis.shaderMaterials[i];
+      if (mat.uniforms.uTime) mat.uniforms.uTime.value = this.animTime;
+      if (mat.uniforms.uProgress) mat.uniforms.uProgress.value = 0;
+    }
+
+    if (vis.spellId === 'flamepurr') {
+      vis.emberEmitAccum = 0;
+    } else if (vis.spellId === 'lightnyan') {
+      if (!skipSideEffects) {
+        this.spawnLightningScorch(eff.x, eff.z, eff.angle, vis.radius, vis.width);
+      }
+      if (vis.lightningPlanes) {
+        vis.lightningPlanes[0].scale.set(vis.radius, 1, vis.width * 1.15);
+        vis.lightningPlanes[1].scale.set(vis.radius, vis.width * 0.85, 1);
+        vis.lightningPlanes[2].scale.set(vis.radius, vis.width * 0.85, 1);
+      }
+    } else if (vis.spellId === 'freezepaw' && vis.iceSpikes) {
+      for (let i = 0; i < vis.iceSpikes.length; i++) {
+        const spike = vis.iceSpikes[i];
+        const dist = vis.radius * spike.ringRatio;
+        spike.mesh.position.set(Math.cos(spike.angle) * dist, -0.04, Math.sin(spike.angle) * dist);
+        spike.mesh.scale.set(spike.baseRadius, 0.01, spike.baseRadius);
+      }
+    } else if (vis.spellId === 'pounce_dash' && vis.pounceRibbonMesh) {
+      vis.pounceRibbonMesh.scale.set(vis.radius, 1, vis.width);
+    } else if (vis.spellId === 'meteor_paw') {
+      if (vis.meteorBlastMesh) {
+        vis.meteorBlastMesh.scale.set(vis.radius, 1, vis.radius);
+      }
+      if (vis.meteorBeamMesh) {
+        vis.meteorBeamMesh.scale.set(0.01, 0.01, 0.01);
+      }
+      if (vis.meteorStars) {
+        for (let i = 0; i < vis.meteorStars.length; i++) {
+          const st = vis.meteorStars[i];
+          st.offsetX = st.oxFrac * vis.radius * 0.75;
+          st.offsetZ = st.ozFrac * vis.radius * 0.75;
+          st.impactDone = false;
+          st.trailAccum = 0;
+          st.group.visible = false;
+        }
+      }
+      vis.meteorImpactBurstDone = false;
+    }
+  }
+
+  private createSpellVisual(
+    eff: ActiveSpellEffect,
+    skipSideEffects = false,
+  ): SpellEffectVisual {
     const group = new THREE.Group();
     group.position.set(eff.x, TELEGRAPH_Y + 0.015, eff.z);
     group.rotation.y = -eff.angle;
@@ -1183,38 +1530,38 @@ export class EffectsRenderer {
       const w = eff.width ?? 2.0;
 
       // Marque de brûlure runique persistante au sol
-      this.spawnLightningScorch(eff.x, eff.z, eff.angle, len, w);
+      if (!skipSideEffects) {
+        this.spawnLightningScorch(eff.x, eff.z, eff.angle, len, w);
+      }
 
-      const groundGeo = new THREE.PlaneGeometry(len, w * 1.15);
-      groundGeo.rotateX(-Math.PI / 2);
-      groundGeo.translate(len * 0.5, 0.015, 0);
       const groundMat = createLightningBeamMaterial(1.7);
-      const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+      const groundMesh = new THREE.Mesh(this.unitLinePlaneGeo, groundMat);
+      groundMesh.position.y = 0.015;
+      groundMesh.scale.set(len, 1, w * 1.15);
       groundMesh.renderOrder = 3;
       groundMesh.userData.skipSSAO = true;
       group.add(groundMesh);
 
       // Deux rubans 3D croisés dans l'air pour un volume d'éclair percutant sous caméra 45°
-      const ribbonGeo = new THREE.PlaneGeometry(len, w * 0.85);
-      ribbonGeo.translate(len * 0.5, 0, 0);
-
       const ribbonMatA = createLightningBeamMaterial(5.3);
-      const ribbonMeshA = new THREE.Mesh(ribbonGeo, ribbonMatA);
+      const ribbonMeshA = new THREE.Mesh(this.unitRibbonPlaneGeo, ribbonMatA);
       ribbonMeshA.position.y = 0.88;
       ribbonMeshA.rotation.x = 0.52;
+      ribbonMeshA.scale.set(len, w * 0.85, 1);
       ribbonMeshA.renderOrder = 4;
       ribbonMeshA.userData.skipSSAO = true;
       group.add(ribbonMeshA);
 
       const ribbonMatB = createLightningBeamMaterial(11.9);
-      const ribbonMeshB = new THREE.Mesh(ribbonGeo, ribbonMatB);
+      const ribbonMeshB = new THREE.Mesh(this.unitRibbonPlaneGeo, ribbonMatB);
       ribbonMeshB.position.y = 0.88;
       ribbonMeshB.rotation.x = -0.68;
+      ribbonMeshB.scale.set(len, w * 0.85, 1);
       ribbonMeshB.renderOrder = 4;
       ribbonMeshB.userData.skipSSAO = true;
       group.add(ribbonMeshB);
 
-      disposables.push(groundGeo, groundMat, ribbonGeo, ribbonMatA, ribbonMatB);
+      disposables.push(groundMat, ribbonMatA, ribbonMatB);
       shaderMaterials.push(groundMat, ribbonMatA, ribbonMatB);
       this.rootGroup.add(group);
 
@@ -1262,6 +1609,8 @@ export class EffectsRenderer {
 
         iceSpikes.push({
           mesh: spikeMesh,
+          angle,
+          ringRatio,
           targetHeight,
           baseRadius,
           delay: (ringRatio - 0.5) * 0.28,
@@ -1323,16 +1672,15 @@ export class EffectsRenderer {
     if (eff.spellId === 'pounce_dash') {
       const len = Math.max(1.2, eff.radius);
       const w = eff.width ?? 2.1;
-      const ribbonGeo = new THREE.PlaneGeometry(len, w);
-      ribbonGeo.rotateX(-Math.PI / 2);
-      ribbonGeo.translate(len * 0.5, 0.14, 0);
       const ribbonMat = createPounceRibbonMaterial();
-      const pounceRibbonMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
+      const pounceRibbonMesh = new THREE.Mesh(this.unitLinePlaneGeo, ribbonMat);
+      pounceRibbonMesh.position.y = 0.14;
+      pounceRibbonMesh.scale.set(len, 1, w);
       pounceRibbonMesh.renderOrder = 4;
       pounceRibbonMesh.userData.skipSSAO = true;
       group.add(pounceRibbonMesh);
 
-      disposables.push(ribbonGeo, ribbonMat);
+      disposables.push(ribbonMat);
       shaderMaterials.push(ribbonMat);
       this.rootGroup.add(group);
 
@@ -1403,6 +1751,8 @@ export class EffectsRenderer {
           group: starGroup,
           orb,
           tail,
+          oxFrac,
+          ozFrac,
           offsetX: oxFrac * eff.radius * 0.75,
           offsetZ: ozFrac * eff.radius * 0.75,
           startT,
@@ -1476,6 +1826,26 @@ export class EffectsRenderer {
     };
   }
 
+  private acquireSpellVisual(eff: ActiveSpellEffect): SpellEffectVisual {
+    const pool = this.spellVisualFreePool.get(eff.spellId);
+    const pooled = pool?.pop();
+    if (pooled) {
+      this.configureSpellVisual(pooled, eff, false);
+      return pooled;
+    }
+    return this.createSpellVisual(eff, false);
+  }
+
+  private releaseSpellVisual(vis: SpellEffectVisual): void {
+    vis.group.visible = false;
+    let pool = this.spellVisualFreePool.get(vis.spellId);
+    if (!pool) {
+      pool = [];
+      this.spellVisualFreePool.set(vis.spellId, pool);
+    }
+    pool.push(vis);
+  }
+
   private disposeSpellVisual(vis: SpellEffectVisual): void {
     this.rootGroup.remove(vis.group);
     for (const d of vis.disposables) {
@@ -1496,7 +1866,7 @@ export class EffectsRenderer {
       activeIds.add(eff.id);
       let vis = this.spellEffects.get(eff.id);
       if (!vis) {
-        vis = this.createSpellVisual(eff);
+        vis = this.acquireSpellVisual(eff);
         this.spellEffects.set(eff.id, vis);
       }
 
@@ -1553,9 +1923,9 @@ export class EffectsRenderer {
         for (let i = 0; i < vis.lightningPlanes.length; i++) {
           const plane = vis.lightningPlanes[i];
           if (i === 0) {
-            plane.scale.set(1, 1, pulse);
+            plane.scale.set(vis.radius, 1, vis.width * 1.15 * pulse);
           } else {
-            plane.scale.set(1, pulse, 1);
+            plane.scale.set(vis.radius, vis.width * 0.85 * pulse, 1);
           }
         }
       } else if (vis.spellId === 'freezepaw') {
@@ -1592,7 +1962,7 @@ export class EffectsRenderer {
         }
       } else if (vis.spellId === 'pounce_dash') {
         if (vis.pounceRibbonMesh) {
-          vis.pounceRibbonMesh.scale.set(1, 1, 1.0 - t * 0.35);
+          vis.pounceRibbonMesh.scale.set(vis.radius, 1, vis.width * (1.0 - t * 0.35));
         }
       } else if (vis.spellId === 'meteor_paw') {
         if (vis.meteorBlastMesh) {
@@ -1701,7 +2071,7 @@ export class EffectsRenderer {
 
     for (const [id, vis] of this.spellEffects.entries()) {
       if (!activeIds.has(id)) {
-        this.disposeSpellVisual(vis);
+        this.releaseSpellVisual(vis);
         this.spellEffects.delete(id);
       }
     }
@@ -1767,6 +2137,9 @@ export class EffectsRenderer {
     slot.sprite.renderOrder = opts.smoke ? 5 : 6;
     slot.sprite.visible = true;
 
+    if (!slot.active) {
+      this.activeParticleCount += 1;
+    }
     slot.active = true;
     slot.vx = opts.vx;
     slot.vy = opts.vy;
@@ -1850,6 +2223,9 @@ export class EffectsRenderer {
     const perpX = -Math.sin(aimAngle) * 0.16 * sideSign;
     const perpZ = Math.cos(aimAngle) * 0.16 * sideSign;
 
+    if (!slot.active) {
+      this.activeFootprintCount += 1;
+    }
     slot.active = true;
     slot.age = 0;
     slot.duration = 3.5;
@@ -1928,6 +2304,9 @@ export class EffectsRenderer {
       this.ringCursor = (this.ringCursor + 1) % RING_POOL_SIZE;
     }
 
+    if (!slot.active) {
+      this.activeRingCount += 1;
+    }
     slot.active = true;
     slot.age = 0;
     slot.duration = Math.max(0.06, duration);
@@ -1977,51 +2356,82 @@ export class EffectsRenderer {
     const baseArc = ev?.hitArc ?? (isFinisher ? profile.arcAngleFinisher : profile.arcAngle);
     const arc = Math.min(Math.PI * 1.18, baseArc);
 
-    let geometry: THREE.BufferGeometry;
-    if (isThrust) {
-      geometry = new THREE.PlaneGeometry(outerR, 0.88);
-      geometry.rotateX(-Math.PI / 2);
-      geometry.translate(outerR * 0.5, 0, 0);
-    } else {
-      geometry = createSlashArcGeometry(innerR, outerR, arc, 24);
+    const geoKey = isThrust
+      ? `thrust_${outerR.toFixed(2)}`
+      : `arc_${innerR.toFixed(2)}_${outerR.toFixed(2)}_${arc.toFixed(2)}`;
+    let geometry = this.slashGeoCache.get(geoKey);
+    if (!geometry) {
+      if (isThrust) {
+        geometry = new THREE.PlaneGeometry(outerR, 0.88);
+        geometry.rotateX(-Math.PI / 2);
+        geometry.translate(outerR * 0.5, 0, 0);
+      } else {
+        geometry = createSlashArcGeometry(innerR, outerR, arc, 24);
+      }
+      this.slashGeoCache.set(geoKey, geometry);
     }
 
-    const primaryHex = new THREE.Color(ev?.color ?? profile.slashColor).getHex();
-    const edgeHex = new THREE.Color(ev?.accentColor ?? profile.slashAccent).getHex();
     const slashTex = this.textures.getVfxTexture(isThrust ? 'projectile_trail' : 'melee_slash_trail');
-    const material = createSlashTrailShaderMaterial({
-      texture: slashTex,
-      primaryColor: primaryHex,
-      edgeColor: edgeHex,
-      isThrust,
-    });
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, 0.85, z);
     const startAngle = ev?.startAngle ?? (angle - (comboStep === 1 ? -0.42 : 0.42));
     const endAngle = ev?.endAngle ?? (angle + (comboStep === 1 ? -0.42 : 0.42));
-    mesh.rotation.y = -startAngle;
-    mesh.renderOrder = 5;
-    mesh.userData.skipSSAO = true;
-    this.rootGroup.add(mesh);
-
     const sweepSpan = isThrust ? 0.16 : 0.85;
     const activeDur = ev?.activeSec
       ? Math.max(0.14, ev.activeSec * 1.45)
       : Math.max(0.15, profile.animDuration * (isFinisher ? 1.02 : 0.86));
 
-    this.slashes.push({
-      mesh,
-      material,
-      geometry,
-      baseAngle: angle,
-      startAngle,
-      endAngle,
-      sweepDir: comboStep === 1 ? -1 : 1,
-      sweepSpan,
-      isThrust,
-      age: 0,
-      duration: activeDur,
-    });
+    let slashSlot = this.slashFreePool.pop();
+    if (slashSlot) {
+      if (slashSlot.mesh.geometry !== geometry) {
+        slashSlot.mesh.geometry = geometry;
+        slashSlot.geometry = geometry;
+      }
+      const u = slashSlot.material.uniforms;
+      if (u.uMap) u.uMap.value = slashTex;
+      if (u.uProgress) u.uProgress.value = 0;
+      if (u.uPrimaryColor) (u.uPrimaryColor.value as THREE.Color).set(ev?.color ?? profile.slashColor);
+      if (u.uEdgeColor) (u.uEdgeColor.value as THREE.Color).set(ev?.accentColor ?? profile.slashAccent);
+      if (u.uIsThrust) u.uIsThrust.value = isThrust ? 1.0 : 0.0;
+      slashSlot.mesh.position.set(x, 0.85, z);
+      slashSlot.mesh.rotation.y = -startAngle;
+      slashSlot.mesh.scale.set(1, 1, 1);
+      slashSlot.mesh.visible = true;
+      slashSlot.baseAngle = angle;
+      slashSlot.startAngle = startAngle;
+      slashSlot.endAngle = endAngle;
+      slashSlot.sweepDir = comboStep === 1 ? -1 : 1;
+      slashSlot.sweepSpan = sweepSpan;
+      slashSlot.isThrust = isThrust;
+      slashSlot.age = 0;
+      slashSlot.duration = activeDur;
+    } else {
+      const material = createSlashTrailShaderMaterial({
+        texture: slashTex,
+        primaryColor: ev?.color ?? profile.slashColor,
+        edgeColor: ev?.accentColor ?? profile.slashAccent,
+        isThrust,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(x, 0.85, z);
+      mesh.rotation.y = -startAngle;
+      mesh.renderOrder = 5;
+      mesh.userData.skipSSAO = true;
+      this.rootGroup.add(mesh);
+      slashSlot = {
+        mesh,
+        material,
+        geometry,
+        baseAngle: angle,
+        startAngle,
+        endAngle,
+        sweepDir: comboStep === 1 ? -1 : 1,
+        sweepSpan,
+        isThrust,
+        age: 0,
+        duration: activeDur,
+      };
+    }
+
+    this.slashes.push(slashSlot);
 
     // Flipbook élémentaire CC0 synchronisé sur l'arc d'arme
     const el = ev?.element;
@@ -2873,15 +3283,16 @@ export class EffectsRenderer {
     this.syncEntityStatuses(state, safeDt);
     this.syncLootDrops(state, safeDt);
 
-    // Mise à jour des marques de brûlure runique (Éclair-miaou)
+    // Mise à jour des marques de brûlure runique (Éclair-miaou, poolées : zéro compilation/dispose)
     for (let i = this.scorchMarks.length - 1; i >= 0; i--) {
       const m = this.scorchMarks[i];
       m.age += safeDt;
       if (m.age >= m.duration) {
-        this.rootGroup.remove(m.mesh);
-        m.geometry.dispose();
-        m.material.dispose();
-        this.scorchMarks.splice(i, 1);
+        m.mesh.visible = false;
+        this.scorchFreePool.push(m);
+        const last = this.scorchMarks.length - 1;
+        if (i !== last) this.scorchMarks[i] = this.scorchMarks[last];
+        this.scorchMarks.pop();
         continue;
       }
       const fade = Math.max(0, 1 - m.age / m.duration);
@@ -2889,15 +3300,16 @@ export class EffectsRenderer {
       if (m.material.uniforms.uFade) m.material.uniforms.uFade.value = fade;
     }
 
-    // Mise à jour des arcs de slash mêlée
+    // Mise à jour des arcs de slash mêlée (poolés : zéro compilation/dispose shader en combat)
     for (let i = this.slashes.length - 1; i >= 0; i--) {
       const s = this.slashes[i];
       s.age += safeDt;
       if (s.age >= s.duration) {
-        this.rootGroup.remove(s.mesh);
-        s.geometry.dispose();
-        s.material.dispose();
-        this.slashes.splice(i, 1);
+        s.mesh.visible = false;
+        this.slashFreePool.push(s);
+        const last = this.slashes.length - 1;
+        if (i !== last) this.slashes[i] = this.slashes[last];
+        this.slashes.pop();
         continue;
       }
       const t = s.age / s.duration;
@@ -2910,72 +3322,84 @@ export class EffectsRenderer {
       }
     }
 
-    // Mise à jour du pool de flipbooks CC0
-    for (let i = 0; i < this.flipbookPool.length; i++) {
-      const f = this.flipbookPool[i];
-      if (!f.active) continue;
-      f.age += safeDt;
-      if (f.age >= f.duration) {
-        f.active = false;
-        f.mesh.visible = false;
-        continue;
+    // Mise à jour du pool de flipbooks CC0 (saut O(1) si 0 actif)
+    if (this.activeFlipbookCount > 0) {
+      for (let i = 0; i < this.flipbookPool.length; i++) {
+        const f = this.flipbookPool[i];
+        if (!f.active) continue;
+        f.age += safeDt;
+        if (f.age >= f.duration) {
+          f.active = false;
+          f.mesh.visible = false;
+          this.activeFlipbookCount = Math.max(0, this.activeFlipbookCount - 1);
+          continue;
+        }
+        const t = f.age / f.duration;
+        const entry = VFX_ASSETS[f.vfxId];
+        const frameIdx = getVfxFrameIndexAtTime(entry, f.age, f.loop);
+        const uv = computeVfxFlipbookFrameUv(entry, frameIdx);
+        f.material.uniforms.uUvRect.value.set(uv.repeatX, uv.repeatY, uv.offsetX, uv.offsetY);
+        const sc = f.startScale + (f.endScale - f.startScale) * t;
+        f.mesh.scale.set(sc, sc, 1);
+        f.mesh.position.x += f.vx * safeDt;
+        f.mesh.position.y += f.vy * safeDt;
+        f.mesh.position.z += f.vz * safeDt;
+        f.material.uniforms.uOpacity.value = (1 - t * t) * f.baseOpacity;
       }
-      const t = f.age / f.duration;
-      const entry = VFX_ASSETS[f.vfxId];
-      const frameIdx = getVfxFrameIndexAtTime(entry, f.age, f.loop);
-      const uv = computeVfxFlipbookFrameUv(entry, frameIdx);
-      f.material.uniforms.uUvRect.value.set(uv.repeatX, uv.repeatY, uv.offsetX, uv.offsetY);
-      const sc = f.startScale + (f.endScale - f.startScale) * t;
-      f.mesh.scale.set(sc, sc, 1);
-      f.mesh.position.x += f.vx * safeDt;
-      f.mesh.position.y += f.vy * safeDt;
-      f.mesh.position.z += f.vz * safeDt;
-      f.material.uniforms.uOpacity.value = (1 - t * t) * f.baseOpacity;
     }
 
     // Mise à jour du pool de décalques au sol
-    for (let i = 0; i < this.decalPool.length; i++) {
-      const d = this.decalPool[i];
-      if (!d.active) continue;
-      d.age += safeDt;
-      if (d.age >= d.duration) {
-        d.active = false;
-        d.mesh.visible = false;
-        continue;
+    if (this.activeDecalCount > 0) {
+      for (let i = 0; i < this.decalPool.length; i++) {
+        const d = this.decalPool[i];
+        if (!d.active) continue;
+        d.age += safeDt;
+        if (d.age >= d.duration) {
+          d.active = false;
+          d.mesh.visible = false;
+          this.activeDecalCount = Math.max(0, this.activeDecalCount - 1);
+          continue;
+        }
+        const t = d.age / d.duration;
+        d.material.opacity = d.baseOpacity * (t > 0.65 ? Math.max(0, 1 - (t - 0.65) / 0.35) : 1);
       }
-      const t = d.age / d.duration;
-      d.material.opacity = d.baseOpacity * (t > 0.65 ? Math.max(0, 1 - (t - 0.65) / 0.35) : 1);
     }
 
     // Mise à jour des empreintes éphémères sable/neige
-    for (let i = 0; i < this.footprintPool.length; i++) {
-      const fp = this.footprintPool[i];
-      if (!fp.active) continue;
-      fp.age += safeDt;
-      if (fp.age >= fp.duration) {
-        fp.active = false;
-        fp.mesh.visible = false;
-        continue;
+    if (this.activeFootprintCount > 0) {
+      for (let i = 0; i < this.footprintPool.length; i++) {
+        const fp = this.footprintPool[i];
+        if (!fp.active) continue;
+        fp.age += safeDt;
+        if (fp.age >= fp.duration) {
+          fp.active = false;
+          fp.mesh.visible = false;
+          this.activeFootprintCount = Math.max(0, this.activeFootprintCount - 1);
+          continue;
+        }
+        const t = fp.age / fp.duration;
+        fp.material.opacity = fp.baseOpacity * Math.max(0, 1 - t * t);
       }
-      const t = fp.age / fp.duration;
-      fp.material.opacity = fp.baseOpacity * Math.max(0, 1 - t * t);
     }
 
     // Mise à jour du pool d'anneaux d'impact (zéro allocation / zéro dispose par frame)
-    for (let i = 0; i < this.ringPool.length; i++) {
-      const r = this.ringPool[i];
-      if (!r.active) continue;
-      r.age += safeDt;
-      if (r.age >= r.duration) {
-        r.active = false;
-        r.mesh.visible = false;
-        continue;
+    if (this.activeRingCount > 0) {
+      for (let i = 0; i < this.ringPool.length; i++) {
+        const r = this.ringPool[i];
+        if (!r.active) continue;
+        r.age += safeDt;
+        if (r.age >= r.duration) {
+          r.active = false;
+          r.mesh.visible = false;
+          this.activeRingCount = Math.max(0, this.activeRingCount - 1);
+          continue;
+        }
+        const t = r.age / r.duration;
+        const ease = 1 - (1 - t) * (1 - t);
+        const sc = r.startScale + (r.endScale - r.startScale) * ease;
+        r.mesh.scale.set(sc, 1, sc);
+        r.material.opacity = (1 - t) * 0.9;
       }
-      const t = r.age / r.duration;
-      const ease = 1 - (1 - t) * (1 - t);
-      const sc = r.startScale + (r.endScale - r.startScale) * ease;
-      r.mesh.scale.set(sc, 1, sc);
-      r.material.opacity = (1 - t) * 0.9;
     }
 
     // Mise à jour des colonnes divines dorées de Level-Up
@@ -3003,39 +3427,42 @@ export class EffectsRenderer {
       b.ringMesh.scale.set(ringScale, 1, ringScale);
     }
 
-    // Mise à jour du pool de particules pré-alloué (ballistiques, fumée & spirales)
-    for (let i = 0; i < this.particlePool.length; i++) {
-      const p = this.particlePool[i];
-      if (!p.active) continue;
-      p.age += safeDt;
-      if (p.age >= p.duration) {
-        p.active = false;
-        p.sprite.visible = false;
-        continue;
-      }
-      const t = p.age / p.duration;
-      p.vy += p.gravity * safeDt;
+    // Mise à jour du pool de particules pré-alloué (saut O(1) si 0 actif)
+    if (this.activeParticleCount > 0) {
+      for (let i = 0; i < this.particlePool.length; i++) {
+        const p = this.particlePool[i];
+        if (!p.active) continue;
+        p.age += safeDt;
+        if (p.age >= p.duration) {
+          p.active = false;
+          p.sprite.visible = false;
+          this.activeParticleCount = Math.max(0, this.activeParticleCount - 1);
+          continue;
+        }
+        const t = p.age / p.duration;
+        p.vy += p.gravity * safeDt;
 
-      if (p.hasSpiral) {
-        p.spiral.angle += p.spiral.angularSpeed * safeDt;
-        p.spiral.radius = Math.max(0.25, p.spiral.radius + p.spiral.radiusSpeed * safeDt);
-        const cx = p.spiral.followPlayer ? state.player.x : p.spiral.cx;
-        const cz = p.spiral.followPlayer ? state.player.z : p.spiral.cz;
-        p.sprite.position.x = cx + Math.cos(p.spiral.angle) * p.spiral.radius;
-        p.sprite.position.z = cz + Math.sin(p.spiral.angle) * p.spiral.radius;
-        p.sprite.position.y = Math.max(0.1, p.sprite.position.y + p.vy * safeDt);
-      } else {
-        p.sprite.position.x += p.vx * safeDt;
-        p.sprite.position.y = Math.max(0.08, p.sprite.position.y + p.vy * safeDt);
-        p.sprite.position.z += p.vz * safeDt;
-      }
+        if (p.hasSpiral) {
+          p.spiral.angle += p.spiral.angularSpeed * safeDt;
+          p.spiral.radius = Math.max(0.25, p.spiral.radius + p.spiral.radiusSpeed * safeDt);
+          const cx = p.spiral.followPlayer ? state.player.x : p.spiral.cx;
+          const cz = p.spiral.followPlayer ? state.player.z : p.spiral.cz;
+          p.sprite.position.x = cx + Math.cos(p.spiral.angle) * p.spiral.radius;
+          p.sprite.position.z = cz + Math.sin(p.spiral.angle) * p.spiral.radius;
+          p.sprite.position.y = Math.max(0.1, p.sprite.position.y + p.vy * safeDt);
+        } else {
+          p.sprite.position.x += p.vx * safeDt;
+          p.sprite.position.y = Math.max(0.08, p.sprite.position.y + p.vy * safeDt);
+          p.sprite.position.z += p.vz * safeDt;
+        }
 
-      const size = p.startSize + (p.endSize - p.startSize) * t;
-      p.sprite.scale.set(size, size, 1);
-      if (p.isSmoke) {
-        p.material.opacity = Math.sin(t * Math.PI) * p.baseOpacity;
-      } else {
-        p.material.opacity = (1 - t * t) * p.baseOpacity;
+        const size = p.startSize + (p.endSize - p.startSize) * t;
+        p.sprite.scale.set(size, size, 1);
+        if (p.isSmoke) {
+          p.material.opacity = Math.sin(t * Math.PI) * p.baseOpacity;
+        } else {
+          p.material.opacity = (1 - t * t) * p.baseOpacity;
+        }
       }
     }
   }
@@ -3045,26 +3472,24 @@ export class EffectsRenderer {
    */
   public clear(): void {
     for (const vis of this.telegraphs.values()) {
-      this.disposeTelegraphVisual(vis);
+      this.releaseTelegraphVisual(vis);
     }
     this.telegraphs.clear();
 
     for (const vis of this.spellEffects.values()) {
-      this.disposeSpellVisual(vis);
+      this.releaseSpellVisual(vis);
     }
     this.spellEffects.clear();
 
     for (const m of this.scorchMarks) {
-      this.rootGroup.remove(m.mesh);
-      m.geometry.dispose();
-      m.material.dispose();
+      m.mesh.visible = false;
+      this.scorchFreePool.push(m);
     }
     this.scorchMarks.length = 0;
 
     for (const s of this.slashes) {
-      this.rootGroup.remove(s.mesh);
-      s.geometry.dispose();
-      s.material.dispose();
+      s.mesh.visible = false;
+      this.slashFreePool.push(s);
     }
     this.slashes.length = 0;
 
@@ -3072,6 +3497,7 @@ export class EffectsRenderer {
       this.ringPool[i].active = false;
       this.ringPool[i].mesh.visible = false;
     }
+    this.activeRingCount = 0;
 
     for (const b of this.levelBeams) {
       this.rootGroup.remove(b.group);
@@ -3084,6 +3510,7 @@ export class EffectsRenderer {
       this.particlePool[i].active = false;
       this.particlePool[i].sprite.visible = false;
     }
+    this.activeParticleCount = 0;
 
     for (const slot of this.ghostPool) {
       slot.tiltGroup.visible = false;
@@ -3093,82 +3520,101 @@ export class EffectsRenderer {
       slot.active = false;
       slot.mesh.visible = false;
     }
+    this.activeFlipbookCount = 0;
 
     for (const slot of this.decalPool) {
       slot.active = false;
       slot.mesh.visible = false;
     }
+    this.activeDecalCount = 0;
 
     for (const slot of this.footprintPool) {
       slot.active = false;
       slot.mesh.visible = false;
     }
+    this.activeFootprintCount = 0;
 
     for (const vis of this.playerProjectiles.values()) {
-      this.rootGroup.remove(vis.group);
-      vis.material.dispose();
-      vis.trailMat.dispose();
+      vis.group.visible = false;
+      this.playerProjFreePool.push(vis);
     }
     this.playerProjectiles.clear();
 
     for (const vis of this.enemyProjectiles.values()) {
-      this.rootGroup.remove(vis.group);
-      vis.material.dispose();
-      vis.trailMat.dispose();
+      vis.group.visible = false;
+      this.enemyProjFreePool.push(vis);
     }
     this.enemyProjectiles.clear();
 
     for (const vis of this.hazardZones.values()) {
-      this.rootGroup.remove(vis.group);
-      for (const d of vis.disposables) d.dispose();
+      vis.group.visible = false;
+      this.hazardZoneFreePool.push(vis);
     }
     this.hazardZones.clear();
 
     for (const vis of this.enemySweeps.values()) {
-      this.rootGroup.remove(vis.group);
-      vis.coneMesh.geometry.dispose();
-      vis.coneMat.dispose();
+      vis.group.visible = false;
+      this.enemySweepFreePool.push(vis);
     }
     this.enemySweeps.clear();
 
     for (const vis of this.lootDrops.values()) {
-      this.rootGroup.remove(vis.mesh);
-      vis.material.dispose();
+      vis.mesh.visible = false;
+      this.lootDropFreePool.push(vis);
     }
     this.lootDrops.clear();
   }
 
   private syncPlayerProjectiles(state: GameState, dt: number): void {
+    if (state.playerProjectiles.length === 0 && this.playerProjectiles.size === 0) {
+      return;
+    }
     this.activeProjectileIds.clear();
     const trailTex = this.textures.getVfxTexture('projectile_trail');
     for (const p of state.playerProjectiles) {
       this.activeProjectileIds.add(p.id);
       let vis = this.playerProjectiles.get(p.id);
       if (!vis) {
-        const group = new THREE.Group();
-        group.userData.skipSSAO = true;
         const isStaff = p.weaponFamily === 'staff';
         const geo = isStaff ? this.projOrbGeo : this.projBoltGeo;
-        const material = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(p.color).multiplyScalar(1.45),
-        });
-        const mesh = new THREE.Mesh(geo, material);
-        mesh.renderOrder = 6;
-        mesh.userData.skipSSAO = true;
-        group.add(mesh);
+        const pooled = this.playerProjFreePool.pop();
+        if (pooled) {
+          vis = pooled;
+          if (vis.mesh.geometry !== geo) vis.mesh.geometry = geo;
+          vis.material.color.set(p.color).multiplyScalar(1.45);
+          if (vis.trailMat.uniforms.uMap) vis.trailMat.uniforms.uMap.value = trailTex;
+          if (vis.trailMat.uniforms.uPrimaryColor) {
+            (vis.trailMat.uniforms.uPrimaryColor.value as THREE.Color).set(p.color);
+          }
+          if (vis.trailMat.uniforms.uEdgeColor) {
+            (vis.trailMat.uniforms.uEdgeColor.value as THREE.Color).set(p.accentColor);
+          }
+          vis.trailAccum = 0;
+          vis.group.visible = true;
+        } else {
+          const group = new THREE.Group();
+          group.userData.skipSSAO = true;
+          const material = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(p.color).multiplyScalar(1.45),
+          });
+          const mesh = new THREE.Mesh(geo, material);
+          mesh.renderOrder = 6;
+          mesh.userData.skipSSAO = true;
+          group.add(mesh);
 
-        const trailMat = createProjectileTrailMaterial({
-          texture: trailTex,
-          primaryColor: p.color,
-          edgeColor: p.accentColor,
-        });
-        const trailMesh = new THREE.Mesh(this.trailQuadGeo, trailMat);
-        trailMesh.renderOrder = 5;
-        trailMesh.userData.skipSSAO = true;
-        group.add(trailMesh);
+          const trailMat = createProjectileTrailMaterial({
+            texture: trailTex,
+            primaryColor: p.color,
+            edgeColor: p.accentColor,
+          });
+          const trailMesh = new THREE.Mesh(this.trailQuadGeo, trailMat);
+          trailMesh.renderOrder = 5;
+          trailMesh.userData.skipSSAO = true;
+          group.add(trailMesh);
 
-        this.rootGroup.add(group);
-        vis = { group, mesh, material, trailMesh, trailMat, trailAccum: 0 };
+          this.rootGroup.add(group);
+          vis = { group, mesh, material, trailMesh, trailMat, trailAccum: 0 };
+        }
         this.playerProjectiles.set(p.id, vis);
       }
       vis.group.position.set(p.x, 0.92, p.z);
@@ -3198,23 +3644,23 @@ export class EffectsRenderer {
     }
     for (const [id, vis] of this.playerProjectiles.entries()) {
       if (!this.activeProjectileIds.has(id)) {
-        this.rootGroup.remove(vis.group);
-        vis.material.dispose();
-        vis.trailMat.dispose();
+        vis.group.visible = false;
+        this.playerProjFreePool.push(vis);
         this.playerProjectiles.delete(id);
       }
     }
   }
 
   private syncEnemyProjectiles(state: GameState, dt: number): void {
+    if (state.enemyProjectiles.length === 0 && this.enemyProjectiles.size === 0) {
+      return;
+    }
     this.activeEnemyProjectileIds.clear();
     const trailTex = this.textures.getVfxTexture('projectile_trail');
     for (const ep of state.enemyProjectiles) {
       this.activeEnemyProjectileIds.add(ep.id);
       let vis = this.enemyProjectiles.get(ep.id);
       if (!vis) {
-        const group = new THREE.Group();
-        group.userData.skipSSAO = true;
         const geo =
           ep.kind === 'cheese_wheel'
             ? this.cheeseWheelGeo
@@ -3223,38 +3669,59 @@ export class EffectsRenderer {
               : ep.kind === 'spectral_orb' || ep.kind === 'ember_bolt'
                 ? this.projOrbGeo
                 : this.projBoltGeo;
-        const material = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(ep.color).multiplyScalar(1.35),
-          side: THREE.DoubleSide,
-        });
-        const mesh = new THREE.Mesh(geo, material);
+        const pooled = this.enemyProjFreePool.pop();
+        if (pooled) {
+          vis = pooled;
+          if (vis.mesh.geometry !== geo) vis.mesh.geometry = geo;
+          vis.material.color.set(ep.color).multiplyScalar(1.35);
+          vis.mesh.rotation.set(0, 0, 0);
+          vis.mesh.scale.set(1, 1, 1);
+          if (vis.trailMat.uniforms.uMap) vis.trailMat.uniforms.uMap.value = trailTex;
+          if (vis.trailMat.uniforms.uPrimaryColor) {
+            (vis.trailMat.uniforms.uPrimaryColor.value as THREE.Color).set(ep.color);
+          }
+          if (vis.trailMat.uniforms.uEdgeColor) {
+            (vis.trailMat.uniforms.uEdgeColor.value as THREE.Color).set(ep.accentColor);
+          }
+          vis.trailAccum = 0;
+          vis.group.visible = true;
+        } else {
+          const group = new THREE.Group();
+          group.userData.skipSSAO = true;
+          const material = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(ep.color).multiplyScalar(1.35),
+            side: THREE.DoubleSide,
+          });
+          const mesh = new THREE.Mesh(geo, material);
+          mesh.renderOrder = 6;
+          mesh.userData.skipSSAO = true;
+          group.add(mesh);
+
+          const trailMat = createProjectileTrailMaterial({
+            texture: trailTex,
+            primaryColor: ep.color,
+            edgeColor: ep.accentColor,
+          });
+          const trailMesh = new THREE.Mesh(this.trailQuadGeo, trailMat);
+          trailMesh.renderOrder = 5;
+          trailMesh.userData.skipSSAO = true;
+          group.add(trailMesh);
+
+          this.rootGroup.add(group);
+          vis = { group, mesh, material, trailMesh, trailMat, trailAccum: 0 };
+        }
+
         if (ep.kind === 'fishbone') {
-          mesh.scale.set(1.45, 1.2, 1.45);
+          vis.mesh.scale.set(1.45, 1.2, 1.45);
         } else if (ep.kind === 'spectral_scythe') {
-          mesh.scale.set(ep.radius * 1.1, 1, ep.radius * 1.1);
+          vis.mesh.scale.set(ep.radius * 1.1, 1, ep.radius * 1.1);
         } else if (ep.kind === 'cheese_wheel') {
           const s = Math.max(0.7, ep.radius / 0.62);
-          mesh.scale.set(s, s, s);
+          vis.mesh.scale.set(s, s, s);
         } else if (ep.kind === 'spectral_orb') {
-          mesh.scale.setScalar(1.35);
+          vis.mesh.scale.setScalar(1.35);
         }
-        mesh.renderOrder = 6;
-        mesh.userData.skipSSAO = true;
-        group.add(mesh);
-
-        const trailMat = createProjectileTrailMaterial({
-          texture: trailTex,
-          primaryColor: ep.color,
-          edgeColor: ep.accentColor,
-        });
-        const trailMesh = new THREE.Mesh(this.trailQuadGeo, trailMat);
-        trailMesh.scale.set(ep.kind === 'cheese_wheel' ? 1.4 : 1.15, 1, ep.radius * 1.4);
-        trailMesh.renderOrder = 5;
-        trailMesh.userData.skipSSAO = true;
-        group.add(trailMesh);
-
-        this.rootGroup.add(group);
-        vis = { group, mesh, material, trailMesh, trailMat, trailAccum: 0 };
+        vis.trailMesh.scale.set(ep.kind === 'cheese_wheel' ? 1.4 : 1.15, 1, ep.radius * 1.4);
         this.enemyProjectiles.set(ep.id, vis);
       }
 
@@ -3297,90 +3764,125 @@ export class EffectsRenderer {
 
     for (const [id, vis] of this.enemyProjectiles.entries()) {
       if (!this.activeEnemyProjectileIds.has(id)) {
-        this.rootGroup.remove(vis.group);
-        vis.material.dispose();
-        vis.trailMat.dispose();
+        vis.group.visible = false;
+        this.enemyProjFreePool.push(vis);
         this.enemyProjectiles.delete(id);
       }
     }
   }
 
   private syncHazardZones(state: GameState, dt: number): void {
+    if (state.hazardZones.length === 0 && this.hazardZones.size === 0) {
+      return;
+    }
     this.activeHazardIds.clear();
     for (const hz of state.hazardZones) {
       this.activeHazardIds.add(hz.id);
       let vis = this.hazardZones.get(hz.id);
       if (!vis) {
-        const group = new THREE.Group();
-        group.position.set(hz.x, TELEGRAPH_Y - 0.01, hz.z);
-        if (hz.angle !== undefined) {
-          group.rotation.y = -hz.angle;
-        }
-        group.userData.skipSSAO = true;
-        const disposables: Array<{ dispose(): void }> = [];
-
         const isLine = hz.length !== undefined && hz.width !== undefined;
-        let geo: THREE.BufferGeometry;
-        if (isLine) {
-          geo = new THREE.PlaneGeometry(hz.length!, hz.width!);
-          geo.rotateX(-Math.PI / 2);
-          geo.translate(hz.length! * 0.5, 0, 0);
-          disposables.push(geo);
-        } else {
-          geo = this.unitPlaneGeo;
-        }
-
+        const geo = isLine ? this.unitLinePlaneGeo : this.groundPlaneGeo;
         const decalId: VfxAssetId =
           hz.kind === 'slime_puddle' || hz.kind === 'toxic_miasma'
             ? 'slime_decal'
             : hz.kind === 'abyssal_fissure'
               ? 'crater_fissure_decal'
               : 'scorch_decal';
-
-        const material = new THREE.MeshBasicMaterial({
-          map: this.textures.getVfxTexture(decalId),
-          color: new THREE.Color(hz.color),
-          transparent: true,
-          opacity: 0.78,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1,
-          side: THREE.DoubleSide,
-        });
-        disposables.push(material);
-
-        const mesh = new THREE.Mesh(geo, material);
-        if (!isLine) {
-          mesh.rotation.x = -Math.PI / 2;
-          mesh.scale.set(hz.radius * 2.1, hz.radius * 2.1, 1);
-        }
-        mesh.renderOrder = 1;
-        mesh.userData.skipSSAO = true;
-        group.add(mesh);
-
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(hz.color).multiplyScalar(1.35),
-          transparent: true,
-          opacity: 0.45,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-          side: THREE.DoubleSide,
-        });
-        disposables.push(ringMat);
-        const ringMesh = new THREE.Mesh(this.unitRingGeo, ringMat);
-        if (!isLine) {
-          ringMesh.scale.set(hz.radius, 1, hz.radius);
+        const decalTex = this.textures.getVfxTexture(decalId);
+        const pooled = this.hazardZoneFreePool.pop();
+        if (pooled) {
+          vis = pooled;
+          vis.id = hz.id;
+          vis.kind = hz.kind;
+          vis.emitAccum = 0;
+          vis.group.position.set(hz.x, TELEGRAPH_Y - 0.01, hz.z);
+          vis.group.rotation.y = hz.angle !== undefined ? -hz.angle : 0;
+          if (vis.mesh.geometry !== geo) vis.mesh.geometry = geo;
+          if (vis.material.map !== decalTex) {
+            const hadMap = Boolean(vis.material.map);
+            vis.material.map = decalTex;
+            if (!hadMap) vis.material.needsUpdate = true;
+          }
+          vis.material.color.set(hz.color);
+          vis.material.opacity = 0.78;
+          if (isLine) {
+            vis.mesh.scale.set(hz.length!, 1, hz.width!);
+          } else {
+            vis.mesh.scale.set(hz.radius * 2.1, 1, hz.radius * 2.1);
+          }
+          if (vis.ringMat) {
+            vis.ringMat.color.set(hz.color).multiplyScalar(1.35);
+            vis.ringMat.opacity = 0.45;
+          }
+          if (vis.ringMesh) {
+            vis.ringMesh.visible = !isLine;
+            if (!isLine) {
+              vis.ringMesh.scale.set(hz.radius, 1, hz.radius);
+            }
+          }
+          vis.group.visible = true;
         } else {
-          ringMesh.visible = false;
-        }
-        ringMesh.position.y = 0.005;
-        ringMesh.renderOrder = 2;
-        ringMesh.userData.skipSSAO = true;
-        group.add(ringMesh);
+          const group = new THREE.Group();
+          group.position.set(hz.x, TELEGRAPH_Y - 0.01, hz.z);
+          if (hz.angle !== undefined) {
+            group.rotation.y = -hz.angle;
+          }
+          group.userData.skipSSAO = true;
 
-        this.rootGroup.add(group);
-        vis = { id: hz.id, kind: hz.kind, group, mesh, material, ringMesh, ringMat, disposables, emitAccum: 0 };
+          const material = new THREE.MeshBasicMaterial({
+            map: decalTex,
+            color: new THREE.Color(hz.color),
+            transparent: true,
+            opacity: 0.78,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
+            side: THREE.DoubleSide,
+          });
+
+          const mesh = new THREE.Mesh(geo, material);
+          if (isLine) {
+            mesh.scale.set(hz.length!, 1, hz.width!);
+          } else {
+            mesh.scale.set(hz.radius * 2.1, 1, hz.radius * 2.1);
+          }
+          mesh.renderOrder = 1;
+          mesh.userData.skipSSAO = true;
+          group.add(mesh);
+
+          const ringMat = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(hz.color).multiplyScalar(1.35),
+            transparent: true,
+            opacity: 0.45,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+          });
+          const ringMesh = new THREE.Mesh(this.unitRingGeo, ringMat);
+          if (!isLine) {
+            ringMesh.scale.set(hz.radius, 1, hz.radius);
+          } else {
+            ringMesh.visible = false;
+          }
+          ringMesh.position.y = 0.005;
+          ringMesh.renderOrder = 2;
+          ringMesh.userData.skipSSAO = true;
+          group.add(ringMesh);
+
+          this.rootGroup.add(group);
+          vis = {
+            id: hz.id,
+            kind: hz.kind,
+            group,
+            mesh,
+            material,
+            ringMesh,
+            ringMat,
+            disposables: [material, ringMat],
+            emitAccum: 0,
+          };
+        }
         this.hazardZones.set(hz.id, vis);
       }
 
@@ -3413,8 +3915,8 @@ export class EffectsRenderer {
 
     for (const [id, vis] of this.hazardZones.entries()) {
       if (!this.activeHazardIds.has(id)) {
-        this.rootGroup.remove(vis.group);
-        for (const d of vis.disposables) d.dispose();
+        vis.group.visible = false;
+        this.hazardZoneFreePool.push(vis);
         this.hazardZones.delete(id);
       }
     }
@@ -3422,7 +3924,7 @@ export class EffectsRenderer {
 
   private syncEnemySweeps(state: GameState, dt: number): void {
     this.activeSweepEnemyIds.clear();
-    const heatNorm = this.textures.getVfxTexture('heat_distortion_normal');
+    let heatNorm: THREE.Texture | null = null;
 
     for (const enemy of state.enemies) {
       if (enemy.state === 'dead' || enemy.hp <= 0 || !(enemy.activeSweepDuration && enemy.activeSweepDuration > 0)) {
@@ -3431,18 +3933,28 @@ export class EffectsRenderer {
       this.activeSweepEnemyIds.add(enemy.id);
       let vis = this.enemySweeps.get(enemy.id);
       if (!vis) {
-        const group = new THREE.Group();
-        group.userData.skipSSAO = true;
-        const coneGeo = new THREE.CylinderGeometry(1.4, 0.45, 9.2, 20, 4, true);
-        coneGeo.rotateZ(-Math.PI / 2);
-        coneGeo.translate(4.6, 0, 0);
-        const coneMat = createHeatDistortionMaterial(heatNorm, 0xff6b1a);
-        const coneMesh = new THREE.Mesh(coneGeo, coneMat);
-        coneMesh.renderOrder = 6;
-        coneMesh.userData.skipSSAO = true;
-        group.add(coneMesh);
-        this.rootGroup.add(group);
-        vis = { group, coneMesh, coneMat, emitAccum: 0 };
+        if (!heatNorm) {
+          heatNorm = this.textures.getVfxTexture('heat_distortion_normal');
+        }
+        const pooled = this.enemySweepFreePool.pop();
+        if (pooled) {
+          vis = pooled;
+          if (vis.coneMat.uniforms.uNormalMap) {
+            vis.coneMat.uniforms.uNormalMap.value = heatNorm;
+          }
+          vis.emitAccum = 0;
+          vis.group.visible = true;
+        } else {
+          const group = new THREE.Group();
+          group.userData.skipSSAO = true;
+          const coneMat = createHeatDistortionMaterial(heatNorm, 0xff6b1a);
+          const coneMesh = new THREE.Mesh(this.enemySweepConeGeo, coneMat);
+          coneMesh.renderOrder = 6;
+          coneMesh.userData.skipSSAO = true;
+          group.add(coneMesh);
+          this.rootGroup.add(group);
+          vis = { group, coneMesh, coneMat, emitAccum: 0 };
+        }
         this.enemySweeps.set(enemy.id, vis);
       }
 
@@ -3467,9 +3979,8 @@ export class EffectsRenderer {
 
     for (const [id, vis] of this.enemySweeps.entries()) {
       if (!this.activeSweepEnemyIds.has(id)) {
-        this.rootGroup.remove(vis.group);
-        vis.coneMesh.geometry.dispose();
-        vis.coneMat.dispose();
+        vis.group.visible = false;
+        this.enemySweepFreePool.push(vis);
         this.enemySweeps.delete(id);
       }
     }
@@ -3530,6 +4041,9 @@ export class EffectsRenderer {
   }
 
   private syncLootDrops(state: GameState, dt: number): void {
+    if (state.lootDrops.length === 0 && this.lootDrops.size === 0) {
+      return;
+    }
     this.activeLootDropIds.clear();
     for (const d of state.lootDrops) {
       this.activeLootDropIds.add(d.id);
@@ -3537,18 +4051,23 @@ export class EffectsRenderer {
       if (!vis) {
         const isXp = d.kind === 'xp';
         const geo = isXp ? this.lootXpGeo : this.lootCoinGeo;
-        const material = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(isXp ? 0x5ce8ff : 0xffd242),
-          emissive: new THREE.Color(isXp ? 0x1a9fd6 : 0xb36c08),
-          emissiveIntensity: 0.72,
-          roughness: isXp ? 0.18 : 0.24,
-          metalness: isXp ? 0.35 : 0.85,
-        });
-        const mesh = new THREE.Mesh(geo, material);
-        mesh.renderOrder = 5;
-        mesh.userData.skipSSAO = true;
-        this.rootGroup.add(mesh);
-        vis = { mesh, material, kind: d.kind };
+        const material = isXp ? this.lootXpMat : this.lootCoinMat;
+        const pooled = this.lootDropFreePool.pop();
+        if (pooled) {
+          vis = pooled;
+          if (vis.mesh.geometry !== geo) vis.mesh.geometry = geo;
+          if (vis.mesh.material !== material) vis.mesh.material = material;
+          vis.material = material;
+          vis.kind = d.kind;
+          vis.mesh.rotation.set(isXp ? 0 : Math.PI * 0.35, 0, 0);
+          vis.mesh.visible = true;
+        } else {
+          const mesh = new THREE.Mesh(geo, material);
+          mesh.renderOrder = 5;
+          mesh.userData.skipSSAO = true;
+          this.rootGroup.add(mesh);
+          vis = { mesh, material, kind: d.kind };
+        }
         this.lootDrops.set(d.id, vis);
       }
       vis.mesh.position.set(d.x, d.y + 0.14, d.z);
@@ -3559,8 +4078,8 @@ export class EffectsRenderer {
     }
     for (const [id, vis] of this.lootDrops.entries()) {
       if (!this.activeLootDropIds.has(id)) {
-        this.rootGroup.remove(vis.mesh);
-        vis.material.dispose();
+        vis.mesh.visible = false;
+        this.lootDropFreePool.push(vis);
         this.lootDrops.delete(id);
       }
     }
@@ -3568,6 +4087,71 @@ export class EffectsRenderer {
 
   public dispose(): void {
     this.clear();
+
+    for (const vis of this.telegraphFreePool) {
+      this.disposeTelegraphVisual(vis);
+    }
+    this.telegraphFreePool.length = 0;
+    for (const geo of this.telegraphGeoCache.values()) {
+      geo.dispose();
+    }
+    this.telegraphGeoCache.clear();
+
+    for (const pool of this.spellVisualFreePool.values()) {
+      for (const vis of pool) {
+        this.disposeSpellVisual(vis);
+      }
+    }
+    this.spellVisualFreePool.clear();
+
+    for (const m of this.scorchFreePool) {
+      this.rootGroup.remove(m.mesh);
+      m.material.dispose();
+    }
+    this.scorchFreePool.length = 0;
+
+    for (const vis of this.hazardZoneFreePool) {
+      this.rootGroup.remove(vis.group);
+      for (const d of vis.disposables) d.dispose();
+    }
+    this.hazardZoneFreePool.length = 0;
+
+    for (const vis of this.enemySweepFreePool) {
+      this.rootGroup.remove(vis.group);
+      vis.coneMat.dispose();
+    }
+    this.enemySweepFreePool.length = 0;
+
+    for (const s of this.slashFreePool) {
+      this.rootGroup.remove(s.mesh);
+      s.material.dispose();
+    }
+    this.slashFreePool.length = 0;
+    for (const geo of this.slashGeoCache.values()) {
+      geo.dispose();
+    }
+    this.slashGeoCache.clear();
+
+    for (const vis of this.playerProjFreePool) {
+      this.rootGroup.remove(vis.group);
+      vis.material.dispose();
+      vis.trailMat.dispose();
+    }
+    this.playerProjFreePool.length = 0;
+
+    for (const vis of this.enemyProjFreePool) {
+      this.rootGroup.remove(vis.group);
+      vis.material.dispose();
+      vis.trailMat.dispose();
+    }
+    this.enemyProjFreePool.length = 0;
+
+    for (const vis of this.lootDropFreePool) {
+      this.rootGroup.remove(vis.mesh);
+    }
+    this.lootDropFreePool.length = 0;
+    this.lootCoinMat.dispose();
+    this.lootXpMat.dispose();
     for (const slot of this.particlePool) {
       this.rootGroup.remove(slot.sprite);
       slot.material.dispose();
@@ -3616,6 +4200,9 @@ export class EffectsRenderer {
     this.unitDiskGeo.dispose();
     this.unitPlaneGeo.dispose();
     this.groundPlaneGeo.dispose();
+    this.unitLinePlaneGeo.dispose();
+    this.unitRibbonPlaneGeo.dispose();
+    this.enemySweepConeGeo.dispose();
     this.trailQuadGeo.dispose();
     this.beamCylinderGeo.dispose();
     this.heatHazeCylinderGeo.dispose();

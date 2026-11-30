@@ -36,7 +36,7 @@ import type { HeroDirection8 } from './game/heroDirection';
 import { EffectsRenderer } from './render/effectsRenderer';
 import { EntityRenderer } from './render/entityRenderer';
 import { FloatingTextManager } from './render/floatingText';
-import { sharedModelRegistry } from './render/modelRegistry';
+import { type ModelKey, sharedModelRegistry } from './render/modelRegistry';
 import {
   SPRITE_LIGHT_COUNT,
   getSpriteLightSlotSnapshot,
@@ -83,6 +83,42 @@ const STATIC_PORTRAIT_IDS: readonly SpeakerPortraitId[] = [
   'innkeeper',
   'boss_rat_king',
   'boss_dragon_claw',
+];
+
+// Modèles 3D visibles dès l'arrivée à Miaou-bourg — chargés en vague prioritaire
+const PRIORITY_START_MODELS: readonly ModelKey[] = [
+  'building_inn',
+  'building_forge',
+  'building_house_1',
+  'building_house_2',
+  'building_well',
+  'building_market_stand',
+  'prop_quest_board',
+  'prop_quest_poster_1',
+  'prop_quest_poster_2',
+  'char_npc_start_mai',
+  'char_npc_mayor',
+  'char_npc_forge',
+  'char_npc_innkeeper',
+  'char_little_spirit',
+  'char_companion_fox',
+  'nature_oak_tree',
+  'nature_oak_tree_2',
+  'nature_rock',
+  'nature_rock_moss',
+  'nature_bush',
+  'nature_grass_1',
+  'nature_grass_2',
+  'nature_flower_1',
+  'nature_mushroom_1',
+  'dungeon_entrance',
+  'dungeon_chest_new',
+  'dungeon_chest_closed',
+  'ship_sail',
+  'char_enemy_slime_new',
+  'char_enemy_slime_frog',
+  'char_enemy_goblin_new',
+  'char_enemy_wolf',
 ];
 
 export interface CatQuestQaHook {
@@ -231,6 +267,9 @@ export interface CatQuestQaHook {
     minimapVisible: boolean;
     cape: Readonly<ReturnType<EntityRenderer['getCapeDiagnostics']>>;
     wildlife: Readonly<ReturnType<WildlifeSystem['getDiagnostics']>>;
+    worldPerf: Readonly<ReturnType<WorldRenderer['getPerfDiagnostics']>>;
+    textureWarmup: Readonly<ReturnType<SceneManager['getTextureWarmupStats']>>;
+    meshoptEnabled: boolean;
   }>;
   readonly setWeatherForTest?: (override: WeatherQaOverride) => void;
   readonly advanceWeatherForTest?: (seconds: number) => void;
@@ -356,10 +395,45 @@ function bootstrap(): void {
     inCombat: false,
   };
 
-  const syncAtmosphereAndAudio = (dtForAudio: number): void => {
+  const activeCrystalsScratch: Array<{ x: number; z: number }> = [];
+  const shorePointScratch = { x: 0, z: 0, signedDistance: 0 };
+  const spatialAmbienceInput = {
+    zoneId: engine.state.zoneId,
+    islandId: engine.state.islandId,
+    listenerX: 0,
+    listenerZ: 0,
+    torches: undefined as readonly { x: number; z: number }[] | undefined,
+    activeCrystals: activeCrystalsScratch as readonly { x: number; z: number }[],
+    forgeHearth: FORGE_HEARTH_POS,
+    shorePoint: null as { x: number; z: number; signedDistance: number } | null,
+    seaProximity: 0.7,
+    nightFactor: 0,
+    stormIntensity: 0,
+    rainIntensity: 0,
+    inCombat: false,
+    isSailing: false,
+  };
+  let audioAmbienceAccum = 0.1;
+  let lastAudioZoneId: ZoneId = engine.state.zoneId;
+
+  const syncAtmosphereAndAudio = (dtForAudio: number, forceAudio = false): void => {
     const isOverworld = engine.state.zoneId === 'overworld';
     const w = weatherController.getSnapshot();
     sceneManager.applyOverworldAtmosphere(w, isOverworld);
+
+    const pendingThunder = weatherController.consumePendingThunder();
+    if (pendingThunder > 0 && isOverworld) {
+      audioEngine.triggerThunder(pendingThunder);
+    }
+
+    audioAmbienceAccum += dtForAudio;
+    const zoneChanged = lastAudioZoneId !== engine.state.zoneId;
+    if (!forceAudio && !zoneChanged && audioAmbienceAccum < 0.05) {
+      return;
+    }
+    const steppedAudioDt = forceAudio ? Math.max(0.016, dtForAudio) : audioAmbienceAccum;
+    audioAmbienceAccum = 0;
+    lastAudioZoneId = engine.state.zoneId;
 
     let seaProximity = 0;
     const isSailing = isOverworld && engine.state.ship.mode !== 'parked';
@@ -408,45 +482,53 @@ function bootstrap(): void {
       (engine.state.combatMusicTimer ?? 0) > 0 ||
       engine.getActiveBoss() !== null;
 
-    audioEngine.updateWeatherAmbience(weatherAudioState, dtForAudio);
+    audioEngine.updateWeatherAmbience(weatherAudioState, steppedAudioDt);
 
     const dungeonDef =
       engine.state.zoneId !== 'overworld' ? DUNGEONS[engine.state.zoneId] : null;
-    const shoreSample = isOverworld
-      ? sampleShorelineField(engine.state.player.x, engine.state.player.z)
-      : null;
-    audioEngine.updateSpatialAmbience({
-      zoneId: engine.state.zoneId,
-      islandId: engine.state.islandId,
-      listenerX: engine.state.player.x,
-      listenerZ: engine.state.player.z,
-      torches: dungeonDef?.torches,
-      activeCrystals: engine.state.healingCrystals.filter((c) => !c.used),
-      forgeHearth: FORGE_HEARTH_POS,
-      shorePoint: shoreSample
-        ? {
-            x: shoreSample.shoreX,
-            z: shoreSample.shoreZ,
-            signedDistance: shoreSample.signedDistance,
-          }
-        : null,
-      seaProximity,
-      nightFactor,
-      stormIntensity: w.stormIntensity,
-      rainIntensity: w.rainIntensity,
-      inCombat: weatherAudioState.inCombat,
-      isSailing,
-    });
-
-    const pendingThunder = weatherController.consumePendingThunder();
-    if (pendingThunder > 0 && isOverworld) {
-      audioEngine.triggerThunder(pendingThunder);
+    activeCrystalsScratch.length = 0;
+    if (dungeonDef) {
+      const crystals = engine.state.healingCrystals;
+      for (let i = 0; i < crystals.length; i++) {
+        if (!crystals[i].used) {
+          activeCrystalsScratch.push(crystals[i]);
+        }
+      }
     }
+    if (isOverworld) {
+      const shoreSample = sampleShorelineField(engine.state.player.x, engine.state.player.z);
+      shorePointScratch.x = shoreSample.shoreX;
+      shorePointScratch.z = shoreSample.shoreZ;
+      shorePointScratch.signedDistance = shoreSample.signedDistance;
+      spatialAmbienceInput.shorePoint = shorePointScratch;
+    } else {
+      spatialAmbienceInput.shorePoint = null;
+    }
+
+    spatialAmbienceInput.zoneId = engine.state.zoneId;
+    spatialAmbienceInput.islandId = engine.state.islandId;
+    spatialAmbienceInput.listenerX = engine.state.player.x;
+    spatialAmbienceInput.listenerZ = engine.state.player.z;
+    spatialAmbienceInput.torches = dungeonDef?.torches;
+    spatialAmbienceInput.seaProximity = seaProximity;
+    spatialAmbienceInput.nightFactor = nightFactor;
+    spatialAmbienceInput.stormIntensity = w.stormIntensity;
+    spatialAmbienceInput.rainIntensity = w.rainIntensity;
+    spatialAmbienceInput.inCombat = weatherAudioState.inCombat;
+    spatialAmbienceInput.isSailing = isSailing;
+
+    audioEngine.updateSpatialAmbience(spatialAmbienceInput);
   };
 
   // Cache local des aperçus corps entier 8 directions du héros pour l'Inventaire
   const heroFullPreviewCache = new Map<string, string>();
-  let lastEquippedKey = '';
+  let lastHeroHdLoaded = false;
+  let lastHeroPreviewDir: HeroDirection8 | '' = '';
+  let lastHeroEqWeapon = '';
+  let lastHeroEqShield = '';
+  let lastHeroEqHelmet = '';
+  let lastHeroEqArmor = '';
+  let lastHeroEqCape = '';
   let disposed = false;
 
   const getHeroFullPreviewUrl = (
@@ -721,7 +803,7 @@ function bootstrap(): void {
     onSetWeather: (condition) => {
       audioEngine.unlock();
       weatherController.setManualWeather(condition === 'auto' ? null : condition);
-      syncAtmosphereAndAudio(0.016);
+      syncAtmosphereAndAudio(0.016, true);
       audioEngine.playSfx('meow_ui');
     },
     onSetAudioBus: (bus, volume) => {
@@ -802,9 +884,26 @@ function bootstrap(): void {
   function syncHeroVisuals(force = false): void {
     const equipped = engine.state.player.equipped;
     const previewDir = modalsController.getHeroPreviewDir();
-    const key = getEquippedSignature(equipped, textures.isHdLoaded, previewDir);
-    if (!force && key === lastEquippedKey) return;
-    lastEquippedKey = key;
+    const hdLoaded = textures.isHdLoaded;
+    if (
+      !force &&
+      hdLoaded === lastHeroHdLoaded &&
+      previewDir === lastHeroPreviewDir &&
+      equipped.weapon === lastHeroEqWeapon &&
+      equipped.shield === lastHeroEqShield &&
+      equipped.helmet === lastHeroEqHelmet &&
+      equipped.armor === lastHeroEqArmor &&
+      equipped.cape === lastHeroEqCape
+    ) {
+      return;
+    }
+    lastHeroHdLoaded = hdLoaded;
+    lastHeroPreviewDir = previewDir;
+    lastHeroEqWeapon = equipped.weapon;
+    lastHeroEqShield = equipped.shield;
+    lastHeroEqHelmet = equipped.helmet;
+    lastHeroEqArmor = equipped.armor;
+    lastHeroEqCape = equipped.cape;
 
     const bustPortraitUrl = textures.getHeroPortraitUrl(equipped);
     const fullPreviewUrl = getHeroFullPreviewUrl(equipped, previewDir);
@@ -817,6 +916,7 @@ function bootstrap(): void {
   applyAllGraphicsOptions();
   sceneManager.setZoneLighting(engine.state.zoneId);
   worldRenderer.loadZone(engine.state.zoneId, engine.state);
+  sceneManager.enqueueTextureWarmup(textures.collectLoadedTextures(), true);
 
   syncStaticSpeakerPortraits();
   syncHeroVisuals(true);
@@ -835,15 +935,35 @@ function bootstrap(): void {
     sceneManager.snapCameraTo(engine.state.player.x, engine.state.player.z, 0.9);
   }
 
-  // Préchargement asynchrone des 57 modèles 3D CC0 (.glb Quaternius) avec hot-swap transparent
-  void sharedModelRegistry.preloadAll().then(() => {
+  // Pré-upload GPU progressif (renderer.initTexture) dès qu'un modèle .glb est décodé
+  const unsubscribeModelWarmup = sharedModelRegistry.onModelLoaded((key) => {
     if (disposed) return;
-    worldRenderer.refresh3DModels(engine.state);
-    entityRenderer.refresh3DModels(engine.state);
-    sceneManager.compileShadersAsync();
+    sceneManager.enqueueTextureWarmup(sharedModelRegistry.collectModelTextures(key));
   });
 
-  // Chargement asynchrone des assets HD (Héros 2D modulaire, VFX & Textures PBR)
+  // Préchargement asynchrone priorisé des modèles 3D (.glb) avec reconstruction progressive par chunks
+  void sharedModelRegistry.preloadPrioritized(PRIORITY_START_MODELS, 5).then(() => {
+    if (disposed) return;
+    const runStep = (fn: () => void): void => {
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          if (!disposed) fn();
+        });
+      } else {
+        fn();
+      }
+    };
+    worldRenderer.refresh3DModels(engine.state);
+    runStep(() => {
+      entityRenderer.refresh3DModels(engine.state);
+      sceneManager.enqueueTextureWarmup(sharedModelRegistry.collectModelTextures());
+      runStep(() => {
+        sceneManager.compileShadersAsync();
+      });
+    });
+  });
+
+  // Chargement asynchrone des assets HD actifs (Héros 2D modulaire, Portraits, VFX & Textures PBR)
   void textures.loadAllHdAssets().then(() => {
     if (disposed) return;
     heroFullPreviewCache.clear();
@@ -851,6 +971,7 @@ function bootstrap(): void {
     entityRenderer.refreshTextures(engine.state);
     effectsRenderer.refreshTextures();
     sceneManager.setHeatDistortion(0, textures.getVfxTexture('heat_distortion_normal'));
+    sceneManager.enqueueTextureWarmup(textures.collectLoadedTextures(), true);
     syncStaticSpeakerPortraits();
     syncHeroVisuals(true);
     modalsController.setMapImage(textures.getMiniMapUrl());
@@ -933,12 +1054,16 @@ function bootstrap(): void {
     }
   };
 
-  const projectWorldToScreen = (x: number, y: number, z: number) =>
-    sceneManager.worldToScreen(x, y, z);
+  const projectWorldToScreen = (
+    x: number,
+    y: number,
+    z: number,
+    out?: { x: number; y: number; visible: boolean },
+  ) => (out ? sceneManager.worldToScreenInto(x, y, z, out) : sceneManager.worldToScreen(x, y, z));
 
   // --- 5. Premier rendu immédiat (scène 2.5D en orbite douce derrière l'Écran Titre) ---
   sceneManager.updateCamera(engine.state, 0.016);
-  syncAtmosphereAndAudio(0.016);
+  syncAtmosphereAndAudio(0.016, true);
   {
     const w = weatherController.getSnapshot();
     const isOverworld = engine.state.zoneId === 'overworld';
@@ -1299,6 +1424,9 @@ function bootstrap(): void {
         minimapVisible: minimapController.isVisible(),
         cape: Object.freeze(entityRenderer.getCapeDiagnostics()),
         wildlife: Object.freeze(wildlifeSystem.getDiagnostics()),
+        worldPerf: Object.freeze(worldRenderer.getPerfDiagnostics()),
+        textureWarmup: Object.freeze(sceneManager.getTextureWarmupStats()),
+        meshoptEnabled: sharedModelRegistry.hasMeshoptDecoder,
       }),
     setWeatherForTest: (override: WeatherQaOverride) => {
       weatherController.applyQaOverride(override);
@@ -1392,8 +1520,9 @@ function bootstrap(): void {
     enterZoneForTest: (zoneId: ZoneId, x?: number, z?: number) => {
       const defaultPos = zoneId === 'overworld' ? { x: 0, z: 24 } : { x: 0, z: 12 };
       engine.loadZone(zoneId, { x: x ?? defaultPos.x, z: z ?? defaultPos.z }, true);
+      sceneManager.setZoneLighting(engine.state.zoneId);
       worldRenderer.loadZone(engine.state.zoneId, engine.state);
-      syncAtmosphereAndAudio(0.016);
+      syncAtmosphereAndAudio(0.016, true);
     },
     setHeroPoseForTest: (opts: {
       facingX?: 1 | -1;
@@ -1450,6 +1579,7 @@ function bootstrap(): void {
       window.cancelAnimationFrame(rafId);
       rafId = null;
     }
+    unsubscribeModelWarmup();
     inputManager.detach();
     hudController.dispose();
     minimapController.dispose();

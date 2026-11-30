@@ -14,13 +14,10 @@ import {
   ENEMY_ANIM_CLIPS,
   HD_CAPE_FABRIC_FILES,
   HD_CHARACTER_FILES,
-  HD_ENEMY_PHASE2_SHEET_FILES,
   HD_ENEMY_SHEET_FILES,
-  HD_ENEMY_STATE_SHEET_FILES,
   HD_EQUIPMENT_FILES,
   HD_EQUIPMENT_SHEET_FILES,
   HD_HERO_SHEET_FILES,
-  HD_NPC_SHEET_FILES,
   HD_PROP_FILES,
   HD_SURFACE_FILES,
   HERO_ANIM_CLIPS,
@@ -161,6 +158,37 @@ const SINGLE_CELL_GRID: SpriteGridSpec = {
   frameCount: 1,
   startFrame: 0,
 };
+
+/**
+ * Sous-ensemble des PNG `HD_CHARACTER_FILES` réellement utilisés au runtime
+ * (rig 2D modulaire du héros + portraits de dialogue).
+ * Tous les ennemis/PNJ en monde 3D utilisent désormais leurs modèles `.glb`.
+ */
+const ACTIVE_HD_CHARACTER_KEYS: ReadonlySet<HdCharacterKey> = new Set<HdCharacterKey>([
+  'hero_base_idle',
+  'hero_base_walk1',
+  'hero_base_walk2',
+  'hero_base_attack',
+  'hero_base_roll',
+  'hero_portrait',
+  'miaou_sprit',
+  'mayor_moustache',
+  'kit_chat',
+  'innkeeper',
+  'boss_rat_king',
+  'boss_dragon_claw',
+]);
+
+/**
+ * Seules les 4 planches 30 FPS du héros 2D sont utilisées en jeu :
+ * les autres entités (ennemis, boss, PNJ, coffres, torches) sont rendues en 3D `.glb`.
+ */
+const ACTIVE_MANIFEST_SHEET_IDS: ReadonlySet<CanonicalSheetId> = new Set<CanonicalSheetId>([
+  'hero_base_idle',
+  'hero_base_walk',
+  'hero_base_attack',
+  'hero_base_roll',
+]);
 
 function drawWaterTileCanvas(): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas(256, 256);
@@ -304,6 +332,7 @@ export class TextureRegistry {
   private hdLoadPromise: Promise<HdLoadSummary> | null = null;
   private hdSummary: HdLoadSummary = { loaded: 0, failed: 0, total: 0 };
   private revisionCounter = 1;
+  private readonly lazyTextureInflight = new Map<string, Promise<THREE.Texture | null>>();
 
   public get isHdLoaded(): boolean {
     return this.hdLoaded;
@@ -518,10 +547,11 @@ export class TextureRegistry {
     const loader = new THREE.TextureLoader();
     const tasks: Array<Promise<boolean>> = [];
 
+    // 1. Personnages 2D réellement utilisés : rig modulaire du héros + portraits de dialogue
     for (const [key, path] of Object.entries(HD_CHARACTER_FILES) as Array<
       [HdCharacterKey, string | undefined]
     >) {
-      if (!path) continue;
+      if (!path || !ACTIVE_HD_CHARACTER_KEYS.has(key)) continue;
       tasks.push(
         loadTextureSafe(loader, path, {
           isDataMap: false,
@@ -537,6 +567,7 @@ export class TextureRegistry {
       );
     }
 
+    // 2. Planches d'animation 2D du héros (si présentes)
     for (const [state, path] of Object.entries(HD_HERO_SHEET_FILES) as Array<
       [HeroAnimState, string | undefined]
     >) {
@@ -556,91 +587,13 @@ export class TextureRegistry {
       );
     }
 
-    for (const [key, path] of Object.entries(HD_ENEMY_SHEET_FILES) as Array<
-      [HdEnemySheetKey, string]
-    >) {
-      tasks.push(
-        loadTextureSafe(loader, path, {
-          isDataMap: false,
-          repeat: false,
-          anisotropy: this.maxAnisotropy,
-        }).then((tex) => {
-          if (tex) {
-            this.hdEnemySheets.set(key, tex);
-            return true;
-          }
-          return false;
-        }),
-      );
-    }
+    // Note performance : HD_ENEMY_SHEET_FILES, HD_ENEMY_PHASE2_SHEET_FILES,
+    // HD_ENEMY_STATE_SHEET_FILES, HD_NPC_SHEET_FILES et HD_PROP_FILES (~38 Mo) ne sont plus
+    // préchargés au démarrage car 100 % des ennemis, boss, PNJ et décors utilisent désormais
+    // les modèles 3D `.glb`. Ils restent disponibles à la demande via `ensureEnemySheetLoaded`
+    // et `ensurePropTextureLoaded` sans casser aucune dépendance.
 
-    for (const [key, path] of Object.entries(HD_ENEMY_PHASE2_SHEET_FILES) as Array<
-      [HdEnemySheetKey, string | undefined]
-    >) {
-      if (!path) continue;
-      tasks.push(
-        loadTextureSafe(loader, path, {
-          isDataMap: false,
-          repeat: false,
-          anisotropy: this.maxAnisotropy,
-        }).then((tex) => {
-          if (tex) {
-            this.hdEnemyPhase2Sheets.set(key, tex);
-            return true;
-          }
-          return false;
-        }),
-      );
-    }
-
-    for (const [typeId, stateMap] of Object.entries(HD_ENEMY_STATE_SHEET_FILES) as Array<
-      [HdEnemySheetKey, Partial<Record<EnemyAnimState, string>> | undefined]
-    >) {
-      if (!stateMap) continue;
-      for (const [state, path] of Object.entries(stateMap) as Array<
-        [EnemyAnimState, string | undefined]
-      >) {
-        if (!path) continue;
-        tasks.push(
-          loadTextureSafe(loader, path, {
-            isDataMap: false,
-            repeat: false,
-            anisotropy: this.maxAnisotropy,
-          }).then((tex) => {
-            if (tex) {
-              this.hdEnemyStateSheets.set(`${typeId}|${state}|p1`, tex);
-              return true;
-            }
-            return false;
-          }),
-        );
-      }
-    }
-
-    for (const [npcId, stateMap] of Object.entries(HD_NPC_SHEET_FILES) as Array<
-      [NpcId, Partial<Record<NpcAnimState, string>> | undefined]
-    >) {
-      if (!stateMap) continue;
-      for (const [state, path] of Object.entries(stateMap) as Array<
-        [NpcAnimState, string | undefined]
-      >) {
-        if (!path) continue;
-        tasks.push(
-          loadTextureSafe(loader, path, {
-            isDataMap: false,
-            repeat: false,
-            anisotropy: this.maxAnisotropy,
-          }).then((tex) => {
-            if (tex) {
-              this.hdNpcStateSheets.set(`${npcId}|${state}`, tex);
-              return true;
-            }
-            return false;
-          }),
-        );
-      }
-    }
-
+    // 3. Équipements modulaires 2D du héros (armes, boucliers, casques, armures, capes)
     for (const [key, path] of Object.entries(HD_EQUIPMENT_FILES) as Array<
       [HdEquipmentKey, string]
     >) {
@@ -704,25 +657,7 @@ export class TextureRegistry {
       );
     }
 
-    for (const [key, path] of Object.entries(HD_PROP_FILES) as Array<
-      [HdPropKey, string | undefined]
-    >) {
-      if (!path) continue;
-      tasks.push(
-        loadTextureSafe(loader, path, {
-          isDataMap: false,
-          repeat: false,
-          anisotropy: this.maxAnisotropy,
-        }).then((tex) => {
-          if (tex) {
-            this.hdProps.set(key, tex);
-            return true;
-          }
-          return false;
-        }),
-      );
-    }
-
+    // 4. Surfaces PBR des sols et murs (overworld + donjons)
     for (const [surfKey, channels] of Object.entries(HD_SURFACE_FILES) as Array<
       [HdSurfaceKey, Partial<Record<HdPbrChannel, string>>]
     >) {
@@ -749,6 +684,7 @@ export class TextureRegistry {
       }
     }
 
+    // 5. Textures VFX CC0 (flipbooks sorts, traînées, distorsion thermique)
     for (const entry of Object.values(VFX_ASSETS)) {
       const isDataMap = Boolean(entry.dataMap);
       const repeat = entry.kind === 'normalMap';
@@ -768,13 +704,16 @@ export class TextureRegistry {
       );
     }
 
+    // 6. Manifeste d'animation : charge uniquement les 4 planches 30 FPS du héros 2D
     const manifest = await loadAnimationManifestSafe();
     this.animationManifest = manifest;
     if (manifest) {
       for (const [sheetId, spec] of Object.entries(manifest.sheets) as Array<
         [CanonicalSheetId, AnimationManifest['sheets'][CanonicalSheetId]]
       >) {
-        if (!spec || !spec.baked || !spec.file) continue;
+        if (!spec || !spec.baked || !spec.file || !ACTIVE_MANIFEST_SHEET_IDS.has(sheetId)) {
+          continue;
+        }
         tasks.push(
           loadTextureSafe(loader, spec.file, {
             isDataMap: false,
@@ -803,47 +742,7 @@ export class TextureRegistry {
             } else if (sheetId === 'hero_base_roll') {
               this.hdHeroSheets.set('roll', tex);
               this.hdHeroSheetGridOverrides.set('roll', grid);
-            } else if (sheetId === 'miaou_sprit') {
-              // Conserve hdCharacters('miaou_sprit') en 512×512 pour les portraits de dialogue
-              this.hdNpcStateSheets.set('miaou_sprit|sheet', tex);
-              this.hdNpcGridOverrides.set('miaou_sprit|sheet', grid);
-            } else if (sheetId === 'mayor_moustache') {
-              // Conserve hdCharacters('mayor_moustache') en 512×512 pour les portraits de dialogue
-              this.hdNpcStateSheets.set('mayor_moustache|sheet', tex);
-              this.hdNpcGridOverrides.set('mayor_moustache|sheet', grid);
-            } else if (sheetId === 'boss_dragon_claw_p2') {
-              // Pas d'override 90f global : resolveEnemySixStateGrid découpe les 6 états × 15 frames
-              this.hdEnemyPhase2Sheets.set('boss_dragon_claw', tex);
-              this.hdEnemyGridOverrides.delete('boss_dragon_claw|*|p2');
-            } else if (
-              sheetId === 'slime_yarn' ||
-              sheetId === 'mouse_goblin' ||
-              sheetId === 'thorn_wolf' ||
-              sheetId === 'fishbone_skeleton' ||
-              sheetId === 'frost_golem' ||
-              sheetId === 'boss_rat_king' ||
-              sheetId === 'boss_dragon_claw'
-            ) {
-              this.hdEnemySheets.set(sheetId, tex);
-              this.hdEnemyGridOverrides.delete(`${sheetId}|*|p1`);
-            } else if (sheetId === 'portal_exit' || sheetId === 'prop_torch') {
-              this.hdPropSheets.set(sheetId, tex);
             }
-            return true;
-          }),
-        );
-      }
-
-      if (manifest.chestOpeningSheet?.baked && manifest.chestOpeningSheet.file) {
-        tasks.push(
-          loadTextureSafe(loader, manifest.chestOpeningSheet.file, {
-            isDataMap: false,
-            repeat: false,
-            anisotropy: this.maxAnisotropy,
-          }).then((tex) => {
-            if (!tex) return false;
-            configureSpritesheetTexture(tex, this.maxAnisotropy);
-            this.hdPropSheets.set('chest_opening', tex);
             return true;
           }),
         );
@@ -2039,6 +1938,87 @@ export class TextureRegistry {
 
   public getArchipelagoMapCanvas(): HTMLCanvasElement {
     return getArchipelagoMapCanvas(this.getHdTerrainBundle());
+  }
+
+  /**
+   * Charge à la demande une planche d'ennemi 2D uniquement si un rendu fallback 2D la réclame.
+   */
+  public ensureEnemySheetLoaded(key: HdEnemySheetKey): Promise<THREE.Texture | null> {
+    const existing = this.hdEnemySheets.get(key);
+    if (existing) return Promise.resolve(existing);
+    const cacheKey = `lazy_enemy_${key}`;
+    const inflight = this.lazyTextureInflight.get(cacheKey);
+    if (inflight) return inflight;
+
+    const path = HD_ENEMY_SHEET_FILES[key];
+    if (!path) return Promise.resolve(null);
+    const loader = new THREE.TextureLoader();
+    const promise = loadTextureSafe(loader, path, {
+      isDataMap: false,
+      repeat: false,
+      anisotropy: this.maxAnisotropy,
+    }).then((tex) => {
+      this.lazyTextureInflight.delete(cacheKey);
+      if (tex) {
+        this.hdEnemySheets.set(key, tex);
+        this.bumpRevision();
+      }
+      return tex;
+    });
+    this.lazyTextureInflight.set(cacheKey, promise);
+    return promise;
+  }
+
+  /**
+   * Charge à la demande un PNG de prop 2D uniquement si un rendu fallback 2D le réclame.
+   */
+  public ensurePropTextureLoaded(key: HdPropKey): Promise<THREE.Texture | null> {
+    const existing = this.hdProps.get(key);
+    if (existing) return Promise.resolve(existing);
+    const cacheKey = `lazy_prop_${key}`;
+    const inflight = this.lazyTextureInflight.get(cacheKey);
+    if (inflight) return inflight;
+
+    const path = HD_PROP_FILES[key];
+    if (!path) return Promise.resolve(null);
+    const loader = new THREE.TextureLoader();
+    const promise = loadTextureSafe(loader, path, {
+      isDataMap: false,
+      repeat: false,
+      anisotropy: this.maxAnisotropy,
+    }).then((tex) => {
+      this.lazyTextureInflight.delete(cacheKey);
+      if (tex) {
+        this.hdProps.set(key, tex);
+        this.bumpRevision();
+      }
+      return tex;
+    });
+    this.lazyTextureInflight.set(cacheKey, promise);
+    return promise;
+  }
+
+  /**
+   * Collecte les textures actuellement actives (héros, VFX, équipements, surfaces PBR, cartes)
+   * afin de les pré-uploader progressivement sur le GPU via `renderer.initTexture()`.
+   */
+  public collectLoadedTextures(): THREE.Texture[] {
+    const out: THREE.Texture[] = [];
+    for (const tex of this.hdHeroSheets.values()) out.push(tex);
+    for (const tex of this.vfxTextures.values()) out.push(tex);
+    for (const set of this.overworldPbrCache.values()) {
+      out.push(set.map, set.normalMap, set.roughnessMap);
+    }
+    for (const set of this.dungeonPbrCache.values()) {
+      out.push(set.map, set.normalMap, set.roughnessMap, set.emissiveMap);
+    }
+    for (const set of this.wallPbrCache.values()) {
+      out.push(set.map, set.normalMap, set.roughnessMap);
+    }
+    for (const tex of this.hdEquipment.values()) out.push(tex);
+    for (const tex of this.hdCharacters.values()) out.push(tex);
+    for (const tex of this.cache.values()) out.push(tex);
+    return out;
   }
 
   public get size(): number {

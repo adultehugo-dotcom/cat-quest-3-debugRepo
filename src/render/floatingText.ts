@@ -9,10 +9,12 @@ export type FloatingTextProjector = (
   x: number,
   y: number,
   z: number,
+  out?: ProjectedPoint,
 ) => ProjectedPoint;
 
 interface ActiveFloatingText {
   el: HTMLDivElement;
+  styleKey: FloatingTextStyle | null;
   x: number;
   y: number;
   z: number;
@@ -204,6 +206,8 @@ const MAX_FLOATING_ITEMS = 45;
 export class FloatingTextManager {
   private readonly container: HTMLElement;
   private readonly items: ActiveFloatingText[] = [];
+  private readonly freePool: ActiveFloatingText[] = [];
+  private readonly projScratch: ProjectedPoint = { x: 0, y: 0, visible: false };
   private showDamageNumbers = true;
 
   constructor(container: HTMLElement) {
@@ -220,6 +224,45 @@ export class FloatingTextManager {
     return this.showDamageNumbers;
   }
 
+  public getPoolStats(): { active: number; pooled: number } {
+    return { active: this.items.length, pooled: this.freePool.length };
+  }
+
+  private createPooledSlot(): ActiveFloatingText {
+    const el = document.createElement('div');
+    el.style.position = 'absolute';
+    el.style.left = '0';
+    el.style.top = '0';
+    el.style.pointerEvents = 'none';
+    el.style.userSelect = 'none';
+    el.style.whiteSpace = 'nowrap';
+    el.style.textShadow =
+      '-2px -2px 0 #2b1e16, 2px -2px 0 #2b1e16, -2px 2px 0 #2b1e16, 2px 2px 0 #2b1e16, 0 3px 6px rgba(0,0,0,0.55)';
+    el.style.willChange = 'transform, opacity';
+    el.style.display = 'none';
+    el.style.opacity = '0';
+    this.container.appendChild(el);
+    return {
+      el,
+      styleKey: null,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      age: 0,
+      duration: 1,
+      baseScale: 1,
+      popBoost: 0,
+    };
+  }
+
+  private releaseSlot(slot: ActiveFloatingText): void {
+    slot.el.style.display = 'none';
+    slot.el.style.opacity = '0';
+    this.freePool.push(slot);
+  }
+
   /**
    * Fait apparaître un texte flottant projeté depuis la position 3D `(x, y, z)`.
    */
@@ -233,48 +276,46 @@ export class FloatingTextManager {
   ): void {
     if (!text) return;
 
+    let slot: ActiveFloatingText;
     if (this.items.length >= MAX_FLOATING_ITEMS) {
-      const oldest = this.items.shift();
-      oldest?.el.remove();
+      // Recycle le plus ancien slot sans aucune création/suppression DOM
+      slot = this.items.shift()!;
+    } else if (this.freePool.length > 0) {
+      slot = this.freePool.pop()!;
+    } else {
+      slot = this.createPooledSlot();
     }
 
     const spec = STYLE_SPECS[style];
-    const el = document.createElement('div');
-    el.className = `floating-text floating-text--${style}`;
+    const el = slot.el;
+    if (slot.styleKey !== style) {
+      slot.styleKey = style;
+      el.className = `floating-text floating-text--${style}`;
+      el.style.color = spec.color;
+      el.style.fontSize = `${spec.fontSize}px`;
+      el.style.fontWeight = spec.fontWeight;
+      el.style.fontFamily = spec.fontFamily;
+      el.style.letterSpacing =
+        style === 'level_up' || style === 'crit' ? '0.04em' : '0.01em';
+    }
     el.textContent = text;
-    el.style.position = 'absolute';
-    el.style.left = '0';
-    el.style.top = '0';
-    el.style.pointerEvents = 'none';
-    el.style.userSelect = 'none';
-    el.style.whiteSpace = 'nowrap';
-    el.style.color = spec.color;
-    el.style.fontSize = `${spec.fontSize}px`;
-    el.style.fontWeight = spec.fontWeight;
-    el.style.fontFamily = spec.fontFamily;
-    el.style.letterSpacing = style === 'level_up' || style === 'crit' ? '0.04em' : '0.01em';
-    el.style.textShadow =
-      '-2px -2px 0 #2b1e16, 2px -2px 0 #2b1e16, -2px 2px 0 #2b1e16, 2px 2px 0 #2b1e16, 0 3px 6px rgba(0,0,0,0.55)';
-    el.style.willChange = 'transform, opacity';
     el.style.opacity = '0';
-
-    this.container.appendChild(el);
+    el.style.display = '';
 
     const jitterX = (Math.random() - 0.5) * 0.7;
     const jitterZ = (Math.random() - 0.5) * 0.4;
 
-    this.items.push({
-      el,
-      x: x + jitterX,
-      y,
-      z: z + jitterZ,
-      vx: (Math.random() - 0.5) * 0.55,
-      vy: spec.vy,
-      age: 0,
-      duration: duration ?? spec.duration,
-      baseScale: 1,
-      popBoost: spec.popBoost,
-    });
+    slot.x = x + jitterX;
+    slot.y = y;
+    slot.z = z + jitterZ;
+    slot.vx = (Math.random() - 0.5) * 0.55;
+    slot.vy = spec.vy;
+    slot.age = 0;
+    slot.duration = duration ?? spec.duration;
+    slot.baseScale = 1;
+    slot.popBoost = spec.popBoost;
+
+    this.items.push(slot);
   }
 
   /**
@@ -455,6 +496,7 @@ export class FloatingTextManager {
    * Met à jour l'animation et la projection 3D→2D de chaque texte flottant actif.
    */
   public update(dt: number, project: FloatingTextProjector): void {
+    if (this.items.length === 0) return;
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
 
     for (let i = this.items.length - 1; i >= 0; i--) {
@@ -462,8 +504,12 @@ export class FloatingTextManager {
       item.age += safeDt;
 
       if (item.age >= item.duration) {
-        item.el.remove();
-        this.items.splice(i, 1);
+        this.releaseSlot(item);
+        const last = this.items.length - 1;
+        if (i !== last) {
+          this.items[i] = this.items[last];
+        }
+        this.items.pop();
         continue;
       }
 
@@ -472,7 +518,7 @@ export class FloatingTextManager {
       item.x += item.vx * safeDt;
       item.y += item.vy * (1 - t * 0.55) * safeDt;
 
-      const proj = project(item.x, item.y, item.z);
+      const proj = project(item.x, item.y, item.z, this.projScratch);
       if (!proj.visible) {
         item.el.style.opacity = '0';
         continue;
@@ -491,13 +537,17 @@ export class FloatingTextManager {
   }
 
   public clear(): void {
-    for (const item of this.items) {
-      item.el.remove();
+    for (let i = 0; i < this.items.length; i++) {
+      this.releaseSlot(this.items[i]);
     }
     this.items.length = 0;
   }
 
   public dispose(): void {
     this.clear();
+    for (let i = 0; i < this.freePool.length; i++) {
+      this.freePool[i].el.remove();
+    }
+    this.freePool.length = 0;
   }
 }

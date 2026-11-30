@@ -393,9 +393,11 @@ export class HudController {
   private lastGold = -1;
   private lastHasKey = false;
   private lastHpStr = '';
+  private lastHasShield = false;
   private lastMpStr = '';
   private lastXpStr = '';
   private lastLowHp = false;
+  private lastLowHpIntensityStr = '';
   private lastEffectsSignature = '';
   private lastBossSignature = '';
   private lastQuestSignature = '';
@@ -1018,15 +1020,20 @@ export class HudController {
       this.zoneLabel.textContent = zoneName;
     }
 
-    // Or + animation bump si gain
+    // Or + animation bump si gain (sans forced layout reflow synchrone)
     if (p.gold !== this.lastGold) {
       const gained = this.lastGold >= 0 && p.gold > this.lastGold;
       this.lastGold = p.gold;
       this.goldValueEl.textContent = `${p.gold} Or`;
       if (gained) {
         this.goldPill.classList.remove('is-bump');
-        void this.goldPill.offsetWidth;
-        this.goldPill.classList.add('is-bump');
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => {
+            this.goldPill.classList.add('is-bump');
+          });
+        } else {
+          this.goldPill.classList.add('is-bump');
+        }
         if (this.goldBumpTimer !== null) window.clearTimeout(this.goldBumpTimer);
         this.goldBumpTimer = window.setTimeout(() => {
           this.goldPill.classList.remove('is-bump');
@@ -1054,7 +1061,11 @@ export class HudController {
       this.hpText.textContent = hpStr;
       this.hpFill.style.width = `${(hpRatio * 100).toFixed(1)}%`;
     }
-    this.hpTrack.classList.toggle('has-shield', shieldCur > 0);
+    const hasShield = shieldCur > 0;
+    if (hasShield !== this.lastHasShield) {
+      this.lastHasShield = hasShield;
+      this.hpTrack.classList.toggle('has-shield', hasShield);
+    }
     const isLowHp = state.lowHpActive ?? (hpRatio > 0 && hpRatio < 0.2);
     if (isLowHp !== this.lastLowHp) {
       this.lastLowHp = isLowHp;
@@ -1062,10 +1073,11 @@ export class HudController {
       this.lowHpVignette.classList.toggle('is-active', isLowHp);
     }
     if (isLowHp) {
-      this.lowHpVignette.style.setProperty(
-        '--low-hp-intensity',
-        (state.lowHpIntensity ?? 0.5).toFixed(2),
-      );
+      const intensityStr = (state.lowHpIntensity ?? 0.5).toFixed(2);
+      if (intensityStr !== this.lastLowHpIntensityStr) {
+        this.lastLowHpIntensityStr = intensityStr;
+        this.lowHpVignette.style.setProperty('--low-hp-intensity', intensityStr);
+      }
     }
 
     // PM
@@ -1164,8 +1176,13 @@ export class HudController {
     durationMs: number,
   ): void {
     el.classList.remove(className);
-    void el.offsetWidth;
-    el.classList.add(className);
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        el.classList.add(className);
+      });
+    } else {
+      el.classList.add(className);
+    }
     const tid = window.setTimeout(() => {
       this.transientTimers.delete(tid);
       el.classList.remove(className);
@@ -1214,6 +1231,23 @@ export class HudController {
 
   private updateHeroEffects(state: GameState): void {
     const p = state.player;
+    const hasAegis = (p.shieldTimer ?? 0) > 0.05 && (p.shieldHp ?? 0) > 0;
+    const hasRegen = p.regenTimer > 0.05;
+    const hasReflex = (p.perfectDodgeBuffTimer ?? 0) > 0.05;
+    const statuses = p.activeStatuses;
+    const hasStatusCandidates = Boolean(statuses && statuses.length > 0);
+
+    // Voie rapide zéro allocation quand aucun buff/débuff n'est actif
+    if (!hasAegis && !hasRegen && !hasReflex && !hasStatusCandidates) {
+      if (this.lastEffectsSignature === 'none') return;
+      this.lastEffectsSignature = 'none';
+      this.effectsBar.classList.add('is-hidden');
+      for (let i = 0; i < MAX_HUD_EFFECT_CHIPS; i++) {
+        this.effectChips[i].el.classList.add('is-hidden');
+      }
+      return;
+    }
+
     const entries: Array<{
       id: string;
       meta: EffectVisualMeta;
@@ -1221,7 +1255,7 @@ export class HudController {
       durationSec: number;
     }> = [];
 
-    if ((p.shieldTimer ?? 0) > 0.05 && (p.shieldHp ?? 0) > 0) {
+    if (hasAegis) {
       entries.push({
         id: 'buff_aegis',
         meta: HERO_BUFF_META.aegis,
@@ -1229,7 +1263,7 @@ export class HudController {
         durationSec: SPELLS.aegis_purr.shieldDuration ?? 8,
       });
     }
-    if (p.regenTimer > 0.05) {
+    if (hasRegen) {
       entries.push({
         id: 'buff_regen',
         meta: HERO_BUFF_META.regen,
@@ -1237,7 +1271,7 @@ export class HudController {
         durationSec: SPELLS.healing_paw.regenDuration ?? 5,
       });
     }
-    if ((p.perfectDodgeBuffTimer ?? 0) > 0.05) {
+    if (hasReflex) {
       entries.push({
         id: 'buff_reflex',
         meta: HERO_BUFF_META.reflex,
@@ -1245,8 +1279,9 @@ export class HudController {
         durationSec: 4,
       });
     }
-    if (p.activeStatuses && p.activeStatuses.length > 0) {
-      for (const st of p.activeStatuses) {
+    if (hasStatusCandidates && statuses) {
+      for (let i = 0; i < statuses.length; i++) {
+        const st = statuses[i];
         if (st.remainingSec <= 0.04) continue;
         const meta = STATUS_EFFECT_META[st.id];
         if (!meta) continue;

@@ -13,6 +13,11 @@ export interface MinimapCallbacks {
   onOpenWorldMap: () => void;
 }
 
+const ALL_OVERWORLD_DUNGEON_PORTALS = [
+  ...OVERWORLD_DATA.dungeonPortals,
+  ...ALL_NEW_ISLANDS.flatMap((id) => NEW_ISLANDS[id].dungeonPortals ?? []),
+] as const;
+
 function getMinimapZoneTitle(state: GameState): string {
   if (state.zoneId !== 'overworld') {
     return DUNGEONS[state.zoneId].name;
@@ -54,6 +59,11 @@ export class MinimapController {
   private pixelHeight = 148;
   private lastDpr = 1;
   private pulseTime = 0;
+  private redrawAccum = 0;
+  private forceRedraw = true;
+  private edgeVignetteGrad: CanvasGradient | null = null;
+  private edgeVignetteW = 0;
+  private edgeVignetteH = 0;
 
   private readonly onResize = (): void => {
     this.syncCanvasResolution();
@@ -117,6 +127,7 @@ export class MinimapController {
   public refreshTerrain(hdTerrain?: HdTerrainBundle): void {
     if (typeof document === 'undefined') return;
     this.overworldMapCanvas = getArchipelagoMapCanvas(hdTerrain);
+    this.forceRedraw = true;
   }
 
   public update(state: GameState, dt: number): void {
@@ -130,23 +141,35 @@ export class MinimapController {
       this.rootEl.classList.toggle('is-hidden', !shouldShow);
       if (shouldShow) {
         this.syncCanvasResolution();
+        this.forceRedraw = true;
       }
     }
 
     if (!shouldShow) return;
 
-    this.pulseTime += Math.max(0, Math.min(0.1, dt));
+    const clampedDt = Math.max(0, Math.min(0.1, dt));
+    this.pulseTime += clampedDt;
 
     const zoneTitle = getMinimapZoneTitle(state);
     if (zoneTitle !== this.lastZoneTitle) {
       this.lastZoneTitle = zoneTitle;
       this.zoneEl.textContent = zoneTitle;
+      this.forceRedraw = true;
     }
 
     if (!this.ctx) return;
 
+    // 30 Hz max pour éviter la ré-upload GPU du canvas 2D 60 fois par seconde sans perte visuelle
+    this.redrawAccum += clampedDt;
+    if (!this.forceRedraw && this.redrawAccum < 0.033) {
+      return;
+    }
+    const drawDt = this.redrawAccum > 0 ? this.redrawAccum : clampedDt;
+    this.redrawAccum = 0;
+    this.forceRedraw = false;
+
     if (state.zoneId === 'overworld') {
-      this.renderOverworldMinimap(state, dt);
+      this.renderOverworldMinimap(state, drawDt);
     } else {
       this.renderDungeonMinimap(state);
     }
@@ -179,6 +202,7 @@ export class MinimapController {
     this.lastDpr = dpr;
     this.canvasEl.width = Math.round(cssW * dpr);
     this.canvasEl.height = Math.round(cssH * dpr);
+    this.forceRedraw = true;
   }
 
   private renderOverworldMinimap(state: GameState, dt: number): void {
@@ -253,12 +277,14 @@ export class MinimapController {
       );
     }
 
-    const toMiniX = (wx: number): number => ((wx - focusX) / viewHalfX) * (w * 0.5) + w * 0.5;
-    const toMiniY = (wz: number): number => ((wz - focusZ) / viewHalfZ) * (h * 0.5) + h * 0.5;
+    const halfW = w * 0.5;
+    const halfH = h * 0.5;
+    const scaleX = halfW / viewHalfX;
+    const scaleY = halfH / viewHalfZ;
 
     // 1. Marqueur Village Miaou-bourg
-    const vx = toMiniX(0);
-    const vy = toMiniY(22);
+    const vx = (0 - focusX) * scaleX + halfW;
+    const vy = (22 - focusZ) * scaleY + halfH;
     if (vx >= -8 && vx <= w + 8 && vy >= -8 && vy <= h + 8) {
       ctx.fillStyle = '#f5c95d';
       ctx.strokeStyle = '#2b1e16';
@@ -270,13 +296,10 @@ export class MinimapController {
     }
 
     // 2. Portails de tous les donjons (6 donjons sur l'archipel)
-    const allPortals = [
-      ...OVERWORLD_DATA.dungeonPortals,
-      ...ALL_NEW_ISLANDS.flatMap((id) => NEW_ISLANDS[id].dungeonPortals ?? []),
-    ];
-    for (const portal of allPortals) {
-      const px = toMiniX(portal.x);
-      const py = toMiniY(portal.z);
+    for (let i = 0; i < ALL_OVERWORLD_DUNGEON_PORTALS.length; i++) {
+      const portal = ALL_OVERWORLD_DUNGEON_PORTALS[i];
+      const px = (portal.x - focusX) * scaleX + halfW;
+      const py = (portal.z - focusZ) * scaleY + halfH;
       if (px < -8 || px > w + 8 || py < -8 || py > h + 8) continue;
       const isDragon = portal.targetZoneId === 'dungeon_dragon_lair';
       ctx.save();
@@ -291,10 +314,11 @@ export class MinimapController {
     }
 
     // 3. Coffres non ouverts
-    for (const chest of state.chests) {
+    for (let i = 0; i < state.chests.length; i++) {
+      const chest = state.chests[i];
       if (chest.opened) continue;
-      const cx = toMiniX(chest.x);
-      const cy = toMiniY(chest.z);
+      const cx = (chest.x - focusX) * scaleX + halfW;
+      const cy = (chest.z - focusZ) * scaleY + halfH;
       if (cx < -6 || cx > w + 6 || cy < -6 || cy > h + 6) continue;
       ctx.fillStyle = '#ffd54a';
       ctx.strokeStyle = '#3b200d';
@@ -304,8 +328,8 @@ export class MinimapController {
     }
 
     // 4. Voilier (si non en train de naviguer directement sur le centre joueur)
-    const shipX = toMiniX(state.ship.position.x);
-    const shipY = toMiniY(state.ship.position.z);
+    const shipX = (state.ship.position.x - focusX) * scaleX + halfW;
+    const shipY = (state.ship.position.z - focusZ) * scaleY + halfH;
     if (!isSailing && shipX >= -8 && shipX <= w + 8 && shipY >= -8 && shipY <= h + 8) {
       ctx.save();
       ctx.translate(shipX, shipY);
@@ -323,10 +347,11 @@ export class MinimapController {
     }
 
     // 5. Ennemis vivants à portée de radar
-    for (const enemy of state.enemies) {
+    for (let i = 0; i < state.enemies.length; i++) {
+      const enemy = state.enemies[i];
       if (enemy.state === 'dead' || enemy.hp <= 0) continue;
-      const ex = toMiniX(enemy.x);
-      const ey = toMiniY(enemy.z);
+      const ex = (enemy.x - focusX) * scaleX + halfW;
+      const ey = (enemy.z - focusZ) * scaleY + halfH;
       if (ex < -6 || ex > w + 6 || ey < -6 || ey > h + 6) continue;
       ctx.fillStyle = enemy.isBoss ? '#ff334b' : '#e84848';
       ctx.strokeStyle = '#2b1010';
@@ -342,20 +367,27 @@ export class MinimapController {
       let qx = state.questTarget.x;
       let qz = state.questTarget.z;
       if (state.questTarget.zoneId !== 'overworld') {
-        const portal = allPortals.find(
-          (p) => p.targetZoneId === state.questTarget?.zoneId,
-        );
-        if (portal) {
-          qx = portal.x;
-          qz = portal.z;
+        for (let i = 0; i < ALL_OVERWORLD_DUNGEON_PORTALS.length; i++) {
+          const p = ALL_OVERWORLD_DUNGEON_PORTALS[i];
+          if (p.targetZoneId === state.questTarget.zoneId) {
+            qx = p.x;
+            qz = p.z;
+            break;
+          }
         }
       }
-      this.drawQuestIndicator(ctx, toMiniX(qx), toMiniY(qz), w, h);
+      this.drawQuestIndicator(
+        ctx,
+        (qx - focusX) * scaleX + halfW,
+        (qz - focusZ) * scaleY + halfH,
+        w,
+        h,
+      );
     }
 
     // 7. Flèche joueur orientée (ou cap du voilier en navigation)
     const headingAngle = isSailing ? state.ship.angle : state.player.aimAngle;
-    this.drawPlayerArrow(ctx, w * 0.5, h * 0.5, headingAngle, isSailing);
+    this.drawPlayerArrow(ctx, halfW, halfH, headingAngle, isSailing);
 
     // Vignette parchemin subtile sur les bords du radar
     this.drawEdgeVignette(ctx, w, h);
@@ -396,14 +428,15 @@ export class MinimapController {
 
     ctx.drawImage(src, ox, oy, drawW, drawH);
 
-    const toMiniX = (wx: number): number => ox + (wx + dungeon.width * 0.5) * scale;
-    const toMiniY = (wz: number): number => oy + (wz + dungeon.depth * 0.5) * scale;
+    const halfDungeonW = dungeon.width * 0.5;
+    const halfDungeonD = dungeon.depth * 0.5;
 
     // Coffres non ouverts
-    for (const chest of state.chests) {
+    for (let i = 0; i < state.chests.length; i++) {
+      const chest = state.chests[i];
       if (chest.opened) continue;
-      const cx = toMiniX(chest.x);
-      const cy = toMiniY(chest.z);
+      const cx = ox + (chest.x + halfDungeonW) * scale;
+      const cy = oy + (chest.z + halfDungeonD) * scale;
       ctx.fillStyle = '#ffd54a';
       ctx.strokeStyle = '#3b200d';
       ctx.lineWidth = 1.1;
@@ -412,10 +445,11 @@ export class MinimapController {
     }
 
     // Ennemis & Boss du donjon
-    for (const enemy of state.enemies) {
+    for (let i = 0; i < state.enemies.length; i++) {
+      const enemy = state.enemies[i];
       if (enemy.state === 'dead' || enemy.hp <= 0) continue;
-      const ex = toMiniX(enemy.x);
-      const ey = toMiniY(enemy.z);
+      const ex = ox + (enemy.x + halfDungeonW) * scale;
+      const ey = oy + (enemy.z + halfDungeonD) * scale;
       ctx.fillStyle = enemy.isBoss ? '#ff3a52' : '#e84848';
       ctx.strokeStyle = enemy.isBoss ? '#ffe680' : '#260b10';
       ctx.lineWidth = enemy.isBoss ? 1.5 : 1.0;
@@ -429,8 +463,8 @@ export class MinimapController {
     if (state.questTarget && state.questTarget.zoneId === state.zoneId) {
       this.drawQuestIndicator(
         ctx,
-        toMiniX(state.questTarget.x),
-        toMiniY(state.questTarget.z),
+        ox + (state.questTarget.x + halfDungeonW) * scale,
+        oy + (state.questTarget.z + halfDungeonD) * scale,
         w,
         h,
       );
@@ -439,8 +473,8 @@ export class MinimapController {
     // Joueur orienté
     this.drawPlayerArrow(
       ctx,
-      toMiniX(state.player.x),
-      toMiniY(state.player.z),
+      ox + (state.player.x + halfDungeonW) * scale,
+      oy + (state.player.z + halfDungeonD) * scale,
       state.player.aimAngle,
       false,
     );
@@ -552,17 +586,22 @@ export class MinimapController {
     w: number,
     h: number,
   ): void {
-    const grad = ctx.createRadialGradient(
-      w * 0.5,
-      h * 0.5,
-      Math.min(w, h) * 0.36,
-      w * 0.5,
-      h * 0.5,
-      Math.hypot(w, h) * 0.55,
-    );
-    grad.addColorStop(0, 'rgba(30, 18, 10, 0)');
-    grad.addColorStop(1, 'rgba(28, 16, 8, 0.38)');
-    ctx.fillStyle = grad;
+    if (!this.edgeVignetteGrad || this.edgeVignetteW !== w || this.edgeVignetteH !== h) {
+      const grad = ctx.createRadialGradient(
+        w * 0.5,
+        h * 0.5,
+        Math.min(w, h) * 0.36,
+        w * 0.5,
+        h * 0.5,
+        Math.hypot(w, h) * 0.55,
+      );
+      grad.addColorStop(0, 'rgba(30, 18, 10, 0)');
+      grad.addColorStop(1, 'rgba(28, 16, 8, 0.38)');
+      this.edgeVignetteGrad = grad;
+      this.edgeVignetteW = w;
+      this.edgeVignetteH = h;
+    }
+    ctx.fillStyle = this.edgeVignetteGrad;
     ctx.fillRect(0, 0, w, h);
   }
 }

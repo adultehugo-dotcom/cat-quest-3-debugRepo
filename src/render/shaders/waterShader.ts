@@ -163,6 +163,13 @@ void main() {
     vec4 island = uIslandCoasts[i];
     if (island.w < 0.5) continue;
     vec2 fromCenter = xz - island.xy;
+    // Borne supérieure exacte du rayon harmonique (2.2 + 1.5 + 1.0 = 4.7) :
+    // évite atan/sin/cos sur les îles lointaines sans aucune différence visuelle.
+    float maxCoastR = island.z + 4.75 + uCoastOffset;
+    if (distFromCoast < 1.0e5) {
+      float bound = maxCoastR + max(0.0, distFromCoast);
+      if (dot(fromCenter, fromCenter) > bound * bound) continue;
+    }
     float angle = atan(fromCenter.y, fromCenter.x);
     float coastRadius = getIslandRadius(angle, island.z, i == 0) + uCoastOffset;
     distFromCoast = min(distFromCoast, length(fromCenter) - coastRadius);
@@ -380,13 +387,18 @@ float computeCaustics(vec2 p, float t) {
 void main() {
   vec2 xz = vWorldPos.xz;
 
-  // 1. Distance exacte au rivage des 8 îles
+  // 1. Distance exacte au rivage des 8 îles (élagage mathématique exact par rayon englobant)
   float distCoast = 1.0e6;
   float nearestAngle = 0.0;
   for (int i = 0; i < 8; i++) {
     vec4 island = uIslandCoasts[i];
     if (island.w < 0.5) continue;
     vec2 fromCenter = xz - island.xy;
+    float maxCoastR = island.z + 4.75 + uCoastOffset;
+    if (distCoast < 1.0e5) {
+      float bound = maxCoastR + max(0.0, distCoast);
+      if (dot(fromCenter, fromCenter) > bound * bound) continue;
+    }
     float islAngle = atan(fromCenter.y, fromCenter.x);
     float coastRadius = getIslandRadius(islAngle, island.z, i == 0) + uCoastOffset;
     float d = length(fromCenter) - coastRadius;
@@ -518,11 +530,13 @@ void main() {
   vec3 aeratedTint = mix(uShallowColor, uFoamColor, 0.32);
   waterBody = mix(waterBody, aeratedTint, clamp(shipTurbulence * 0.45, 0.0, 0.55));
 
-  // 5. Caustiques solaires lumineuses dans les hauts-fonds clairs
+  // 5. Caustiques solaires lumineuses dans les hauts-fonds clairs (évaluées uniquement où shallowMask > 0)
   float shallowMask = (1.0 - smoothstep(0.4, 13.0, organicDist)) * smoothstep(-0.8, 0.35, distCoast);
-  float caustics = computeCaustics(xz, uTime);
-  vec3 causticColor = mix(vec3(0.24, 0.44, 0.40), uSunColor * 0.52, 0.42 + 0.35 * uSunsetFactor);
-  waterBody += causticColor * caustics * shallowMask * uCausticsIntensity * 0.54;
+  if (shallowMask > 0.001 && uCausticsIntensity > 0.001) {
+    float caustics = computeCaustics(xz, uTime);
+    vec3 causticColor = mix(vec3(0.24, 0.44, 0.40), uSunColor * 0.52, 0.42 + 0.35 * uSunsetFactor);
+    waterBody += causticColor * caustics * shallowMask * uCausticsIntensity * 0.54;
+  }
 
   // 6. Éclairage diffus fluide + Subsurface Scattering (translucidité émeraude/dorée dans les crêtes)
   float NdotL = max(dot(N, L), 0.0);
@@ -575,52 +589,74 @@ void main() {
   float broadSpec = pow(NdotH, roughPower) * mix(0.46, 0.16, uStormIntensity) * uSunGlintIntensity;
 
   // Étincelles fines et sélectives uniquement sur les facettes alignées avec le soleil/lune
-  float glintNoiseA = snoise(xz * 1.4 + vec2(uTime * 1.05, -uTime * 0.82));
-  float glintNoiseB = snoise(xz * 2.6 + vec2(-uTime * 1.25, uTime * 0.95));
-  float microMask = smoothstep(0.32, 0.84, glintNoiseA * 0.58 + glintNoiseB * 0.42);
-  float sharpGlint = pow(NdotH, 320.0) * microMask * 1.32 * uSunGlintIntensity;
+  // (pour NdotH <= 0.90, pow(NdotH, 320.0) < 2.3e-15 = strictement 0 en rendu)
+  float sharpGlint = 0.0;
+  if (NdotH > 0.90 && uSunGlintIntensity > 0.001) {
+    float glintNoiseA = snoise(xz * 1.4 + vec2(uTime * 1.05, -uTime * 0.82));
+    float glintNoiseB = snoise(xz * 2.6 + vec2(-uTime * 1.25, uTime * 0.95));
+    float microMask = smoothstep(0.32, 0.84, glintNoiseA * 0.58 + glintNoiseB * 0.42);
+    sharpGlint = pow(NdotH, 320.0) * microMask * 1.32 * uSunGlintIntensity;
+  }
 
   vec3 specContrib = min(uSunColor * (broadSpec + sharpGlint), vec3(0.88));
   color += specContrib;
 
   // 9. Écume organique filandreuse (rivage + crêtes cassées + sillons de vent tempête + bateau)
-  vec2 windPerp = vec2(-uWindDir.y, uWindDir.x);
-  vec2 windCoords = vec2(dot(xz, uWindDir), dot(xz, windPerp));
-
-  // Dentelle fine multi-échelle (filaments déchirés par le vent, 0 mur blanc uniforme)
-  float laceA = snoise(xz * 1.45 - uWindDir * (uTime * 0.35));
-  float laceB = snoise(xz * 3.4 + vec2(uTime * 0.28, -uTime * 0.24));
-  float laceC = snoise(vec2(windCoords.x * 0.55 - uTime * 0.22, windCoords.y * 2.1));
-  float wispyLace = clamp(0.45 + 0.30 * laceA + 0.22 * laceB + 0.28 * laceC, 0.0, 1.0);
-  float streakNoise = fbm(vec2(windCoords.x * 0.11 - uTime * 0.16, windCoords.y * 0.62));
-
-  // 9a. Déferlantes et liseré d'écume côtière (strictement côté mer, atténué sur la plage)
-  float seaSideMask = smoothstep(-0.2, 0.22, distCoast);
-  float tidePulse = sin(uTime * 1.8 + nearestAngle * 5.0 + shoreNoise * 2.4) * (0.26 + 0.20 * uStormIntensity);
-  float shoreContact = (1.0 - smoothstep(-0.12, 1.35 + tidePulse, distCoast + laceA * 0.38))
-    * seaSideMask
-    * smoothstep(0.20, 0.72, wispyLace + (1.0 - smoothstep(0.0, 0.85, distCoast)) * 0.55);
-
-  float swashPhase = distCoast * 1.95 - uTime * (2.25 + 0.75 * uStormIntensity) + shoreNoise * 2.8;
-  float swashCrest = smoothstep(0.70, 0.96, sin(swashPhase));
-  float swashEnv = smoothstep(0.25, 1.15, distCoast) * (1.0 - smoothstep(1.9, 5.2 + uStormIntensity * 1.4, distCoast));
-  float shoreSwash = swashCrest * swashEnv * smoothstep(0.32, 0.80, wispyLace) * (0.58 + 0.24 * uStormIntensity);
-
-  // 9b. Moutons / crêtes d'écume organiques (fragmentés sur les sommets raides uniquement !)
-  float offshoreMask = smoothstep(3.8, 13.0, distCoast);
-  float crestSignal = vCrestFactor * 0.62 + max(0.0, vWaveHeight) * 0.72 + (laceA * 0.12);
   float crestLo = mix(0.56, 0.44, uStormIntensity);
-  float crestHi = crestLo + mix(0.34, 0.46, uStormIntensity);
-  float whitecapBase = smoothstep(crestLo, crestHi, crestSignal);
-  // Perforation en filaments d'écume pour garder l'eau sombre visible entre les crêtes blanches
-  float filamentCut = smoothstep(0.46, 0.86, wispyLace) * smoothstep(-0.15, 0.55, laceC + 0.22);
-  float whitecaps = whitecapBase * filamentCut * offshoreMask * mix(0.52, 0.86, uStormIntensity);
+  float crestPotential = vCrestFactor * 0.62 + max(0.0, vWaveHeight) * 0.72 + 0.14;
+  bool needShoreFoam = distCoast < 7.2;
+  bool needWhitecaps = distCoast > 3.8 && crestPotential > crestLo;
+  bool needWindRows = uStormIntensity > 0.005 && uWindIntensity > 0.005 && distCoast > 5.4;
 
-  // 9c. Sillons fins d'écume poussés par le vent pendant les tempêtes (Langmuir windrows)
-  float windRow = smoothstep(0.46, 0.88, streakNoise)
-    * smoothstep(0.48, 0.86, wispyLace)
-    * smoothstep(5.5, 16.0, distCoast)
-    * uStormIntensity * uWindIntensity * 0.34;
+  float shoreContact = 0.0;
+  float shoreSwash = 0.0;
+  float whitecaps = 0.0;
+  float windRow = 0.0;
+
+  if (needShoreFoam || needWhitecaps || needWindRows) {
+    vec2 windPerp = vec2(-uWindDir.y, uWindDir.x);
+    vec2 windCoords = vec2(dot(xz, uWindDir), dot(xz, windPerp));
+
+    // Dentelle fine multi-échelle (filaments déchirés par le vent, 0 mur blanc uniforme)
+    float laceA = snoise(xz * 1.45 - uWindDir * (uTime * 0.35));
+    float laceB = snoise(xz * 3.4 + vec2(uTime * 0.28, -uTime * 0.24));
+    float laceC = snoise(vec2(windCoords.x * 0.55 - uTime * 0.22, windCoords.y * 2.1));
+    float wispyLace = clamp(0.45 + 0.30 * laceA + 0.22 * laceB + 0.28 * laceC, 0.0, 1.0);
+
+    // 9a. Déferlantes et liseré d'écume côtière (strictement côté mer, atténué sur la plage)
+    if (needShoreFoam) {
+      float seaSideMask = smoothstep(-0.2, 0.22, distCoast);
+      float tidePulse = sin(uTime * 1.8 + nearestAngle * 5.0 + shoreNoise * 2.4) * (0.26 + 0.20 * uStormIntensity);
+      shoreContact = (1.0 - smoothstep(-0.12, 1.35 + tidePulse, distCoast + laceA * 0.38))
+        * seaSideMask
+        * smoothstep(0.20, 0.72, wispyLace + (1.0 - smoothstep(0.0, 0.85, distCoast)) * 0.55);
+
+      float swashPhase = distCoast * 1.95 - uTime * (2.25 + 0.75 * uStormIntensity) + shoreNoise * 2.8;
+      float swashCrest = smoothstep(0.70, 0.96, sin(swashPhase));
+      float swashEnv = smoothstep(0.25, 1.15, distCoast) * (1.0 - smoothstep(1.9, 5.2 + uStormIntensity * 1.4, distCoast));
+      shoreSwash = swashCrest * swashEnv * smoothstep(0.32, 0.80, wispyLace) * (0.58 + 0.24 * uStormIntensity);
+    }
+
+    // 9b. Moutons / crêtes d'écume organiques (fragmentés sur les sommets raides uniquement !)
+    if (needWhitecaps) {
+      float offshoreMask = smoothstep(3.8, 13.0, distCoast);
+      float crestSignal = vCrestFactor * 0.62 + max(0.0, vWaveHeight) * 0.72 + (laceA * 0.12);
+      float crestHi = crestLo + mix(0.34, 0.46, uStormIntensity);
+      float whitecapBase = smoothstep(crestLo, crestHi, crestSignal);
+      // Perforation en filaments d'écume pour garder l'eau sombre visible entre les crêtes blanches
+      float filamentCut = smoothstep(0.46, 0.86, wispyLace) * smoothstep(-0.15, 0.55, laceC + 0.22);
+      whitecaps = whitecapBase * filamentCut * offshoreMask * mix(0.52, 0.86, uStormIntensity);
+    }
+
+    // 9c. Sillons fins d'écume poussés par le vent pendant les tempêtes (Langmuir windrows)
+    if (needWindRows) {
+      float streakNoise = fbm(vec2(windCoords.x * 0.11 - uTime * 0.16, windCoords.y * 0.62));
+      windRow = smoothstep(0.46, 0.88, streakNoise)
+        * smoothstep(0.48, 0.86, wispyLace)
+        * smoothstep(5.5, 16.0, distCoast)
+        * uStormIntensity * uWindIntensity * 0.34;
+    }
+  }
 
   float totalFoam = clamp(
     shoreContact * 0.86 + shoreSwash * 0.64 + whitecaps + windRow + shipWaterFoam * 0.80,

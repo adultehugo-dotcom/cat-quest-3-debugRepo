@@ -348,6 +348,9 @@ interface EnemyVisual {
   mimicLidBaseRotX?: number;
   iceCoreNode?: THREE.Object3D | null;
   ratSwarm?: RatKingSwarmVisual | null;
+  lastTintHex: number | null;
+  lastEmissiveHex: number;
+  lastEmissiveInt: number;
 }
 
 const ALL_HERO_ANIM_STATES: readonly HeroAnimState[] = [
@@ -422,15 +425,21 @@ function bindResolvedFrameToMaterial(
     applyUvRectToTexture(activeTex, uvRect);
 
     if (material.map !== activeTex) {
+      const needsCompile = !material.map || (syncEmissive && !material.emissiveMap);
       material.map = activeTex;
       if (syncEmissive) {
         material.emissiveMap = activeTex;
       }
-      material.needsUpdate = true;
+      if (needsCompile) {
+        material.needsUpdate = true;
+      }
     }
     if (fringeMat && fringeMat.map !== activeTex) {
+      const needsCompile = !fringeMat.map;
       fringeMat.map = activeTex;
-      fringeMat.needsUpdate = true;
+      if (needsCompile) {
+        fringeMat.needsUpdate = true;
+      }
     }
     return;
   }
@@ -449,15 +458,21 @@ function bindResolvedFrameToMaterial(
   uvRect.frameIndex = clamped;
 
   if (material.map !== nextTex) {
+    const needsCompile = !material.map || (syncEmissive && !material.emissiveMap);
     material.map = nextTex;
     if (syncEmissive) {
       material.emissiveMap = nextTex;
     }
-    material.needsUpdate = true;
+    if (needsCompile) {
+      material.needsUpdate = true;
+    }
   }
   if (fringeMat && fringeMat.map !== nextTex) {
+    const needsCompile = !fringeMat.map;
     fringeMat.map = nextTex;
-    fringeMat.needsUpdate = true;
+    if (needsCompile) {
+      fringeMat.needsUpdate = true;
+    }
   }
 }
 
@@ -551,6 +566,7 @@ export class EntityRenderer {
   private idleTwitchCooldown = 3.8;
   private idleTwitchProgress = -1;
   private idleCycleCounter = 0;
+  private heroBackPrewarmStep = 0;
 
   // État d'animation 30 FPS zéro-allocation du héros (4 slots corps suivis par référence)
   private heroClipsCache: Record<HeroAnimState, ResolvedSpriteClipSource> | null = null;
@@ -604,9 +620,11 @@ export class EntityRenderer {
   private hasPrevCompPos = false;
   private companionTeleportTimer = 0;
 
-  // Ennemis dynamiques par ID (Set réutilisé pour zéro allocation par frame)
+  // Ennemis dynamiques par ID (Set & scratch réutilisés pour zéro allocation par frame)
   private readonly enemies = new Map<string, EnemyVisual>();
   private readonly seenEnemyIds = new Set<string>();
+  private readonly pipColorsScratch: number[] = [];
+  private equipCutoutEntries: Array<[HeroEquipCutoutKey, HeroEquipCutoutEntry]> | null = null;
   private readonly statusPipGeo: THREE.CircleGeometry;
   private readonly prismaticColorScratch = new THREE.Color();
   private animTime = 0;
@@ -1301,6 +1319,9 @@ export class EntityRenderer {
       mimicLidBaseRotX,
       iceCoreNode,
       ratSwarm: null,
+      lastTintHex: -1,
+      lastEmissiveHex: -1,
+      lastEmissiveInt: -1,
     };
   }
 
@@ -1665,8 +1686,11 @@ export class EntityRenderer {
       const backFrame = Math.floor(this.walkSheetPhase) % 8;
       const backTex = this.textures.getHeroBackBodyTexture(heroState, backFrame);
       if (this.playerMat.map !== backTex) {
+        const needsCompile = !this.playerMat.map;
         this.playerMat.map = backTex;
-        this.playerMat.needsUpdate = true;
+        if (needsCompile) {
+          this.playerMat.needsUpdate = true;
+        }
       }
     } else {
       bindResolvedFrameToMaterial(
@@ -1678,6 +1702,12 @@ export class EntityRenderer {
         false,
         null,
       );
+      // Pré-génération incrémentale (1 frame/trame après démarrage) des 16 sprites de dos
+      // pour éviter tout micro-stutter lors de la première marche vers le Nord.
+      if (dt > 0 && this.animTime > 0.45 && this.heroBackPrewarmStep < 16) {
+        const step = this.heroBackPrewarmStep++;
+        this.textures.getHeroBackBodyTexture(step < 8 ? 'idle' : 'walk', step % 8);
+      }
     }
 
     // Position ancrée au sol, au pont du voilier (repère local transformé) ou sur l'arc de saut
@@ -1967,8 +1997,11 @@ export class EntityRenderer {
       );
       this.helmetBackPivot.rotation.z = helmEntry.calibration.baseRotZ;
       if (this.helmetBackMat.map !== helmEntry.material.map) {
+        const needsCompile = !this.helmetBackMat.map;
         this.helmetBackMat.map = helmEntry.material.map;
-        this.helmetBackMat.needsUpdate = true;
+        if (needsCompile) {
+          this.helmetBackMat.needsUpdate = true;
+        }
       }
       this.helmetBackMat.color.setHex(helmOcc.backTintHex);
       this.helmetBackMat.opacity = helmOcc.backLayerAlpha;
@@ -2214,7 +2247,13 @@ export class EntityRenderer {
     }
     const eqEmissiveHex = this.playerMat.emissive.getHex();
     const eqEmissiveInt = this.playerMat.emissiveIntensity;
-    for (const [slotKey, eq] of Object.entries(this.equipCutouts)) {
+    if (!this.equipCutoutEntries) {
+      this.equipCutoutEntries = Object.entries(this.equipCutouts) as Array<
+        [HeroEquipCutoutKey, HeroEquipCutoutEntry]
+      >;
+    }
+    for (let eIdx = 0; eIdx < this.equipCutoutEntries.length; eIdx++) {
+      const [slotKey, eq] = this.equipCutoutEntries[eIdx];
       if (!eq.pivot.visible) continue;
       if (eqEmissiveInt > 0.01) {
         eq.material.emissive.setHex(eqEmissiveHex);
@@ -2418,47 +2457,49 @@ export class EntityRenderer {
     }
 
     // Traînée d'étincelles 3D InstancedMesh du Petit Esprit (zéro allocation par frame)
-    this.companionSparkleAccum += dt;
-    const spawnInterval = compSpeed > 0.6 ? 0.055 : 0.11;
-    if (this.companionSparkleAccum >= spawnInterval) {
-      this.companionSparkleAccum = 0;
-      const idx = this.companionSparkleCursor;
-      this.companionSparkleCursor = (idx + 1) % COMPANION_SPARKLE_COUNT;
-      const jitterAngle = this.animTime * 5.3 + idx * 1.7;
-      this.companionSparklePos[idx * 3] =
-        this.companionRoot.position.x + Math.cos(jitterAngle) * 0.24;
-      this.companionSparklePos[idx * 3 + 1] =
-        this.companionRoot.position.y + bobY + 0.38 + Math.sin(jitterAngle * 1.3) * 0.14;
-      this.companionSparklePos[idx * 3 + 2] =
-        this.companionRoot.position.z + Math.sin(jitterAngle) * 0.24;
-      this.companionSparkleLife[idx] = 1.0;
-    }
-    for (let i = 0; i < COMPANION_SPARKLE_COUNT; i++) {
-      const life = this.companionSparkleLife[i];
-      if (life > 0) {
-        const nextLife = Math.max(0, life - dt * 1.45);
-        this.companionSparkleLife[i] = nextLife;
-        this.companionSparklePos[i * 3 + 1] += dt * 0.55;
-        const sc = Math.sin(nextLife * Math.PI) * 1.15;
-        _sparkleDummy.position.set(
-          this.companionSparklePos[i * 3],
-          this.companionSparklePos[i * 3 + 1],
-          this.companionSparklePos[i * 3 + 2],
-        );
-        _sparkleDummy.rotation.set(
-          this.animTime * 3.1 + i,
-          this.animTime * 4.2 + i,
-          0,
-        );
-        _sparkleDummy.scale.setScalar(Math.max(0.001, sc));
-      } else {
-        _sparkleDummy.position.set(0, -100, 0);
-        _sparkleDummy.scale.setScalar(0.001);
+    if (dt > 0) {
+      this.companionSparkleAccum += dt;
+      const spawnInterval = compSpeed > 0.6 ? 0.055 : 0.11;
+      if (this.companionSparkleAccum >= spawnInterval) {
+        this.companionSparkleAccum = 0;
+        const idx = this.companionSparkleCursor;
+        this.companionSparkleCursor = (idx + 1) % COMPANION_SPARKLE_COUNT;
+        const jitterAngle = this.animTime * 5.3 + idx * 1.7;
+        this.companionSparklePos[idx * 3] =
+          this.companionRoot.position.x + Math.cos(jitterAngle) * 0.24;
+        this.companionSparklePos[idx * 3 + 1] =
+          this.companionRoot.position.y + bobY + 0.38 + Math.sin(jitterAngle * 1.3) * 0.14;
+        this.companionSparklePos[idx * 3 + 2] =
+          this.companionRoot.position.z + Math.sin(jitterAngle) * 0.24;
+        this.companionSparkleLife[idx] = 1.0;
       }
-      _sparkleDummy.updateMatrix();
-      this.companionSparkles.setMatrixAt(i, _sparkleDummy.matrix);
+      for (let i = 0; i < COMPANION_SPARKLE_COUNT; i++) {
+        const life = this.companionSparkleLife[i];
+        if (life > 0) {
+          const nextLife = Math.max(0, life - dt * 1.45);
+          this.companionSparkleLife[i] = nextLife;
+          this.companionSparklePos[i * 3 + 1] += dt * 0.55;
+          const sc = Math.sin(nextLife * Math.PI) * 1.15;
+          _sparkleDummy.position.set(
+            this.companionSparklePos[i * 3],
+            this.companionSparklePos[i * 3 + 1],
+            this.companionSparklePos[i * 3 + 2],
+          );
+          _sparkleDummy.rotation.set(
+            this.animTime * 3.1 + i,
+            this.animTime * 4.2 + i,
+            0,
+          );
+          _sparkleDummy.scale.setScalar(Math.max(0.001, sc));
+        } else {
+          _sparkleDummy.position.set(0, -100, 0);
+          _sparkleDummy.scale.setScalar(0.001);
+        }
+        _sparkleDummy.updateMatrix();
+        this.companionSparkles.setMatrixAt(i, _sparkleDummy.matrix);
+      }
+      this.companionSparkles.instanceMatrix.needsUpdate = true;
     }
-    this.companionSparkles.instanceMatrix.needsUpdate = true;
 
     const talkScaleY = isCompanionSpeaking ? 1 + Math.sin(this.animTime * 12) * 0.06 : 1;
     const tpPop = tpRatio > 0 ? 1 + Math.sin((1 - tpRatio) * Math.PI) * 0.32 : 1;
@@ -2542,6 +2583,16 @@ export class EntityRenderer {
     let bestEnemyLightInt = 0;
     let bestEnemyLightRange = 10;
 
+    const focusX =
+      state.zoneId === 'overworld' && state.ship.mode === 'sailing'
+        ? state.ship.position.x
+        : state.player.x;
+    const focusZ =
+      state.zoneId === 'overworld' && state.ship.mode === 'sailing'
+        ? state.ship.position.z
+        : state.player.z;
+    const cin = state.cinematic;
+
     for (let idx = 0; idx < state.enemies.length; idx++) {
       const enemy = state.enemies[idx];
       seenIds.add(enemy.id);
@@ -2551,7 +2602,25 @@ export class EntityRenderer {
         this.enemies.set(enemy.id, vis);
       }
 
-      vis.mixer?.update(dt);
+      const isDead = enemy.state === 'dead' || enemy.hp <= 0;
+      const isBossInDeathCin =
+        isDead && cin && cin.kind === 'boss_death' && cin.bossId === enemy.id;
+      const isBossInIntroCin =
+        !isDead && cin && cin.kind === 'boss_intro' && cin.bossId === enemy.id;
+
+      // Ne met à jour le squelette AnimationMixer que dans le rayon visible (<= 60u) ou pour un boss/cinématique
+      if (dt > 0 && vis.mixer) {
+        const dxFocus = enemy.x - focusX;
+        const dzFocus = enemy.z - focusZ;
+        if (
+          enemy.isBoss ||
+          isBossInIntroCin ||
+          isBossInDeathCin ||
+          dxFocus * dxFocus + dzFocus * dzFocus <= 3600
+        ) {
+          vis.mixer.update(dt);
+        }
+      }
 
       if (vis.phase !== enemy.phase) {
         if (vis.phase === 1 && enemy.phase === 2 && enemy.typeId === 'boss_dragon_claw') {
@@ -2562,13 +2631,6 @@ export class EntityRenderer {
       if (vis.phase2TransitionTimer > 0) {
         vis.phase2TransitionTimer = Math.max(0, vis.phase2TransitionTimer - dt);
       }
-
-      const isDead = enemy.state === 'dead' || enemy.hp <= 0;
-      const cin = state.cinematic;
-      const isBossInDeathCin =
-        isDead && cin && cin.kind === 'boss_death' && cin.bossId === enemy.id;
-      const isBossInIntroCin =
-        !isDead && cin && cin.kind === 'boss_intro' && cin.bossId === enemy.id;
 
       // Nuée InstancedMesh de 3 variantes de souris (36 souris en 3 draw calls) + 3 variantes de Fromages 3D en cinématique
       if (enemy.typeId === 'boss_rat_king' && (!isDead || isBossInDeathCin)) {
@@ -2926,15 +2988,26 @@ export class EntityRenderer {
           baseGlow.intensity * (0.9 + Math.sin(this.animTime * 3.5 + vis.animSeed) * 0.12);
       }
 
-      for (let mIdx = 0; mIdx < vis.materials.length; mIdx++) {
-        const mat = vis.materials[mIdx];
-        mat.color.copy(vis.baseColors[mIdx]);
+      if (
+        tintHex !== vis.lastTintHex ||
+        emissiveHex !== vis.lastEmissiveHex ||
+        Math.abs(emissiveInt - vis.lastEmissiveInt) > 0.004
+      ) {
+        vis.lastTintHex = tintHex;
+        vis.lastEmissiveHex = emissiveHex;
+        vis.lastEmissiveInt = emissiveInt;
         if (tintHex !== null) {
           this.prismaticColorScratch.setHex(tintHex);
-          mat.color.lerp(this.prismaticColorScratch, 0.45);
         }
-        mat.emissive.setHex(emissiveHex);
-        mat.emissiveIntensity = emissiveInt;
+        for (let mIdx = 0; mIdx < vis.materials.length; mIdx++) {
+          const mat = vis.materials[mIdx];
+          mat.color.copy(vis.baseColors[mIdx]);
+          if (tintHex !== null) {
+            mat.color.lerp(this.prismaticColorScratch, 0.45);
+          }
+          mat.emissive.setHex(emissiveHex);
+          mat.emissiveIntensity = emissiveInt;
+        }
       }
 
       if (baseGlow || (enemy.isBoss && enemy.phase === 2)) {
@@ -2992,7 +3065,8 @@ export class EntityRenderer {
         vis.hpFillMesh.scale.x = ratio;
         vis.hpFillMat.color.setHex(ratio > 0.35 ? 0xe63946 : 0xff7b29);
 
-        const pipColors: number[] = [];
+        const pipColors = this.pipColorsScratch;
+        pipColors.length = 0;
         if (isStaggered) {
           pipColors.push(0xffc83d);
         }

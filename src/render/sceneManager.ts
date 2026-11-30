@@ -103,8 +103,10 @@ interface TorchSpec {
  * - Remappe l'occlusion de contact avec une force subtile et une teinte fraîche diorama pour
  *   sculpter le relief des murs/pierres sans jamais assombrir la scène.
  */
-class DioramaSSAOPass extends SSAOPass {
-  private readonly dioramaVisCache = new Map<THREE.Object3D, boolean>();
+export class DioramaSSAOPass extends SSAOPass {
+  public readonly resolutionScale: number;
+  private readonly hiddenDuringSsao: THREE.Object3D[] = [];
+  private readonly walkStack: THREE.Object3D[] = [];
 
   constructor(
     scene: THREE.Scene,
@@ -112,12 +114,24 @@ class DioramaSSAOPass extends SSAOPass {
     width: number,
     height: number,
     kernelSize = 16,
+    resolutionScale = 0.5,
   ) {
-    super(scene, camera, width, height, kernelSize);
+    const clampedScale = THREE.MathUtils.clamp(resolutionScale, 0.25, 1.0);
+    const scaledW = Math.max(1, Math.floor(width * clampedScale));
+    const scaledH = Math.max(1, Math.floor(height * clampedScale));
+    super(scene, camera, scaledW, scaledH, kernelSize);
+    this.resolutionScale = clampedScale;
 
     this.kernelRadius = 2.6;
     this.minDistance = 0.0018;
     this.maxDistance = 0.045;
+
+    // Filtrage bilinéaire lisse pour l'upscaling 50 % -> 100 % sans aliasing ni halo
+    if (this.blurRenderTarget?.texture) {
+      this.blurRenderTarget.texture.minFilter = THREE.LinearFilter;
+      this.blurRenderTarget.texture.magFilter = THREE.LinearFilter;
+      this.blurRenderTarget.texture.needsUpdate = true;
+    }
 
     // Remplace le shader de composition pour contrôler finement la force & le plancher d'AO
     this.copyMaterial.uniforms.uAoStrength = { value: 0.48 };
@@ -141,6 +155,24 @@ class DioramaSSAOPass extends SSAOPass {
     this.copyMaterial.needsUpdate = true;
   }
 
+  public override setSize(width: number, height: number): void {
+    const scaledW = Math.max(1, Math.floor(width * this.resolutionScale));
+    const scaledH = Math.max(1, Math.floor(height * this.resolutionScale));
+    super.setSize(scaledW, scaledH);
+    if (this.ssaoMaterial?.uniforms?.['cameraProjectionMatrix']) {
+      this.ssaoMaterial.uniforms['cameraProjectionMatrix'].value.copy(
+        (this.camera as THREE.PerspectiveCamera).projectionMatrix,
+      );
+      this.ssaoMaterial.uniforms['cameraInverseProjectionMatrix'].value.copy(
+        (this.camera as THREE.PerspectiveCamera).projectionMatrixInverse,
+      );
+    }
+  }
+
+  public getEffectiveResolution(): { width: number; height: number } {
+    return { width: this.width, height: this.height };
+  }
+
   public setAoStrength(strength: number): void {
     if (this.copyMaterial.uniforms.uAoStrength) {
       this.copyMaterial.uniforms.uAoStrength.value = THREE.MathUtils.clamp(strength, 0, 1);
@@ -159,33 +191,60 @@ class DioramaSSAOPass extends SSAOPass {
 
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh && mesh.material) {
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const mat of mats) {
-        if (mat.transparent || mat.alphaTest > 0 || mat.depthWrite === false) {
-          return true;
+      const material = mesh.material;
+      if (Array.isArray(material)) {
+        for (let i = 0; i < material.length; i++) {
+          const mat = material[i];
+          if (mat.transparent || mat.alphaTest > 0 || mat.depthWrite === false) {
+            return true;
+          }
         }
+      } else if (
+        material.transparent ||
+        material.alphaTest > 0 ||
+        material.depthWrite === false
+      ) {
+        return true;
       }
     }
     return false;
   }
 
-  // Appelé dynamiquement par SSAOPass.render()
+  // Appelé dynamiquement par SSAOPass.render() — parcours itératif sans allocation,
+  // coupe immédiatement les sous-arbres déjà invisibles ou exclus (skipSSAO).
   public overrideVisibility(): void {
-    this.dioramaVisCache.clear();
-    this.scene.traverse((object) => {
-      this.dioramaVisCache.set(object, object.visible);
-      if (this.shouldExclude(object)) {
-        object.visible = false;
+    const hidden = this.hiddenDuringSsao;
+    const stack = this.walkStack;
+    hidden.length = 0;
+    stack.length = 0;
+
+    if (!this.scene.visible) return;
+    stack.push(this.scene);
+
+    while (stack.length > 0) {
+      const obj = stack.pop()!;
+      if (!obj.visible) continue;
+      if (obj !== this.scene && this.shouldExclude(obj)) {
+        obj.visible = false;
+        hidden.push(obj);
+        continue;
       }
-    });
+      const children = obj.children;
+      for (let i = children.length - 1; i >= 0; i--) {
+        if (children[i].visible) {
+          stack.push(children[i]);
+        }
+      }
+    }
   }
 
   // Appelé dynamiquement par SSAOPass.render()
   public restoreVisibility(): void {
-    for (const [object, wasVisible] of this.dioramaVisCache.entries()) {
-      object.visible = wasVisible;
+    const hidden = this.hiddenDuringSsao;
+    for (let i = 0; i < hidden.length; i++) {
+      hidden[i].visible = true;
     }
-    this.dioramaVisCache.clear();
+    hidden.length = 0;
   }
 }
 
@@ -255,6 +314,20 @@ export class SceneManager {
   private cameraInitialized = false;
   private lastScreen: GameState['screen'] | null = null;
   private heatDistortionNormalMap: THREE.Texture | null = null;
+  private viewportWidth = 1;
+  private viewportHeight = 1;
+  private activePixelRatio = 1;
+  private lastShadowSnapX = Number.NaN;
+  private lastShadowSnapZ = Number.NaN;
+  private lastShadowOffX = Number.NaN;
+  private lastShadowOffY = Number.NaN;
+  private lastShadowOffZ = Number.NaN;
+
+  // File d'attente de pré-upload GPU progressif (`renderer.initTexture`) pour éliminer les micro-freezes
+  private readonly warmedTextures = new WeakSet<THREE.Texture>();
+  private readonly queuedTextures = new WeakSet<THREE.Texture>();
+  private readonly textureWarmupQueue: THREE.Texture[] = [];
+  private warmedTextureCount = 0;
 
   private readonly boundResize: () => void;
 
@@ -263,6 +336,8 @@ export class SceneManager {
 
     const width = Math.max(1, container.clientWidth || window.innerWidth);
     const height = Math.max(1, container.clientHeight || window.innerHeight);
+    this.viewportWidth = width;
+    this.viewportHeight = height;
 
     this.scene = new THREE.Scene();
 
@@ -296,6 +371,7 @@ export class SceneManager {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const pixelRatio = this.getPixelRatio();
+    this.activePixelRatio = pixelRatio;
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
 
@@ -392,10 +468,10 @@ export class SceneManager {
       composer.addPass(renderPass);
       this.renderPass = renderPass;
 
-      // 2. SSAOPass calibré diorama (WebGL2 uniquement, fallback gracieux si extension absente)
+      // 2. SSAOPass calibré diorama à 50 % de résolution (4× moins de pixels + upscaling bilinéaire lisse)
       if (isWebGL2) {
         try {
-          const ssaoPass = new DioramaSSAOPass(this.scene, this.camera, effW, effH, 16);
+          const ssaoPass = new DioramaSSAOPass(this.scene, this.camera, effW, effH, 16, 0.5);
           ssaoPass.output = SSAOPass.OUTPUT.Default;
           composer.addPass(ssaoPass);
           this.ssaoPass = ssaoPass;
@@ -615,13 +691,22 @@ export class SceneManager {
   }
 
   /**
-   * Pré-compile les shaders de la scène active pour éviter tout micro-stutter PC.
-   * Ignoré sur rasterizer logiciel où la compilation synchrone bloquerait la frame initiale.
+   * Pré-compile les shaders de la scène active via `compileAsync` (KHR_parallel_shader_compile)
+   * si disponible afin d'éviter tout freeze PC. Ignoré sur rasterizer logiciel.
    */
   public compileShadersAsync(): void {
     if (this.isSoftwareRenderer) return;
     try {
-      this.renderer.compile(this.scene, this.camera);
+      const rendererAny = this.renderer as THREE.WebGLRenderer & {
+        compileAsync?: (scene: THREE.Object3D, camera: THREE.Camera) => Promise<THREE.Object3D>;
+      };
+      if (typeof rendererAny.compileAsync === 'function') {
+        void rendererAny.compileAsync(this.scene, this.camera).catch(() => {
+          // Ignore en environnement headless
+        });
+      } else {
+        this.renderer.compile(this.scene, this.camera);
+      }
     } catch {
       // Silencieux en environnement headless
     }
@@ -646,7 +731,11 @@ export class SceneManager {
             : preset === 'medium'
               ? Math.min(dpr, 1.25)
               : 1.0;
-      this.renderer.setPixelRatio(targetPixelRatio);
+      const ratioChanged = Math.abs(targetPixelRatio - this.activePixelRatio) > 0.001;
+      if (ratioChanged) {
+        this.activePixelRatio = targetPixelRatio;
+        this.renderer.setPixelRatio(targetPixelRatio);
+      }
       this.renderer.shadowMap.enabled = preset !== 'performance';
       this.dirLight.castShadow = preset !== 'performance';
 
@@ -668,7 +757,9 @@ export class SceneManager {
       if (this.tiltShiftPass) {
         this.tiltShiftPass.enabled = wantTiltShift;
       }
-      this.resize();
+      if (ratioChanged) {
+        this.resize();
+      }
     } else {
       // Sur rasterizer logiciel, on conserve les passes coûteuses désactivées
       if (this.bloomPass) this.bloomPass.enabled = false;
@@ -867,6 +958,7 @@ export class SceneManager {
    */
   private updateShadowFollow(targetX: number, targetZ: number, desiredExtent: number): void {
     const cam = this.dirLight.shadow.camera;
+    let extentChanged = false;
     if (Math.abs(this.currentShadowExtent - desiredExtent) > 0.5) {
       this.currentShadowExtent = desiredExtent;
       cam.left = -desiredExtent;
@@ -874,19 +966,36 @@ export class SceneManager {
       cam.top = desiredExtent;
       cam.bottom = -desiredExtent;
       cam.updateProjectionMatrix();
+      extentChanged = true;
     }
 
     // Alignement sur la grille des texels d'ombre pour des ombres 100 % stables en mouvement
     const worldUnitsPerTexel = (this.currentShadowExtent * 2) / SHADOW_MAP_SIZE;
     const snappedX = Math.round(targetX / worldUnitsPerTexel) * worldUnitsPerTexel;
     const snappedZ = Math.round(targetZ / worldUnitsPerTexel) * worldUnitsPerTexel;
+    const ox = this.dirLightOffset.x;
+    const oy = this.dirLightOffset.y;
+    const oz = this.dirLightOffset.z;
+
+    if (
+      !extentChanged &&
+      snappedX === this.lastShadowSnapX &&
+      snappedZ === this.lastShadowSnapZ &&
+      Math.abs(ox - this.lastShadowOffX) < 1e-4 &&
+      Math.abs(oy - this.lastShadowOffY) < 1e-4 &&
+      Math.abs(oz - this.lastShadowOffZ) < 1e-4
+    ) {
+      return;
+    }
+
+    this.lastShadowSnapX = snappedX;
+    this.lastShadowSnapZ = snappedZ;
+    this.lastShadowOffX = ox;
+    this.lastShadowOffY = oy;
+    this.lastShadowOffZ = oz;
 
     this.dirLight.target.position.set(snappedX, 0, snappedZ);
-    this.dirLight.position.set(
-      snappedX + this.dirLightOffset.x,
-      this.dirLightOffset.y,
-      snappedZ + this.dirLightOffset.z,
-    );
+    this.dirLight.position.set(snappedX + ox, oy, snappedZ + oz);
     this.dirLight.target.updateMatrixWorld();
   }
 
@@ -1316,20 +1425,105 @@ export class SceneManager {
   }
 
   /**
-   * Projette un point 3D du monde vers des coordonnées 2D en pixels dans le conteneur.
+   * Projette un point 3D du monde vers `out` sans allocation ni reflow DOM.
    */
-  public worldToScreen(x: number, y: number, z: number): ProjectedPoint {
+  public worldToScreenInto(
+    x: number,
+    y: number,
+    z: number,
+    out: ProjectedPoint,
+  ): ProjectedPoint {
     this.projVec.set(x, y, z);
     this.projVec.project(this.camera);
 
-    const width = this.container.clientWidth || window.innerWidth;
-    const height = this.container.clientHeight || window.innerHeight;
-    const visible = this.projVec.z >= -1 && this.projVec.z <= 1;
+    out.x = (this.projVec.x * 0.5 + 0.5) * this.viewportWidth;
+    out.y = (-this.projVec.y * 0.5 + 0.5) * this.viewportHeight;
+    out.visible = this.projVec.z >= -1 && this.projVec.z <= 1;
+    return out;
+  }
 
+  /**
+   * Projette un point 3D du monde vers des coordonnées 2D en pixels dans le conteneur.
+   */
+  public worldToScreen(x: number, y: number, z: number): ProjectedPoint {
+    return this.worldToScreenInto(x, y, z, { x: 0, y: 0, visible: false });
+  }
+
+  /**
+   * Ajoute une ou plusieurs textures dans la file de pré-upload GPU progressif (`renderer.initTexture`).
+   * Évite les gels `gl.texImage2D` lors de la première apparition d'un ennemi, boss, sort ou île.
+   */
+  public enqueueTextureWarmup(
+    textures: THREE.Texture | readonly THREE.Texture[],
+    highPriority = false,
+  ): number {
+    const list = Array.isArray(textures) ? textures : [textures];
+    let added = 0;
+    for (let i = 0; i < list.length; i++) {
+      const tex = list[i];
+      if (!tex || this.warmedTextures.has(tex) || this.queuedTextures.has(tex)) {
+        continue;
+      }
+      this.queuedTextures.add(tex);
+      if (highPriority) {
+        this.textureWarmupQueue.unshift(tex);
+      } else {
+        this.textureWarmupQueue.push(tex);
+      }
+      added += 1;
+    }
+    return added;
+  }
+
+  /**
+   * Pré-uploade un petit lot de textures vers le GPU dans un budget CPU strict par frame.
+   */
+  public stepTextureWarmup(budgetMs = 2.2, maxPerFrame = 4): number {
+    if (this.textureWarmupQueue.length === 0) return 0;
+    const initTex = this.renderer.initTexture;
+    if (typeof initTex !== 'function') {
+      this.textureWarmupQueue.length = 0;
+      return 0;
+    }
+
+    const limit = this.isSoftwareRenderer ? Math.min(2, maxPerFrame) : maxPerFrame;
+    const start = typeof performance !== 'undefined' ? performance.now() : 0;
+    let uploaded = 0;
+
+    while (this.textureWarmupQueue.length > 0 && uploaded < limit) {
+      const tex = this.textureWarmupQueue.shift()!;
+      this.queuedTextures.delete(tex);
+      if (this.warmedTextures.has(tex)) continue;
+
+      const img = tex.image as { width?: number; height?: number; complete?: boolean } | null | undefined;
+      // Ignore les images HTML non encore décodées (elles seront pré-uploadées quand prêtes)
+      if (!img) continue;
+      if ('complete' in img && img.complete === false) continue;
+
+      try {
+        initTex.call(this.renderer, tex);
+        this.warmedTextures.add(tex);
+        this.warmedTextureCount += 1;
+        uploaded += 1;
+      } catch {
+        this.warmedTextures.add(tex);
+      }
+
+      if (
+        start > 0 &&
+        typeof performance !== 'undefined' &&
+        performance.now() - start >= budgetMs
+      ) {
+        break;
+      }
+    }
+    return uploaded;
+  }
+
+  public getTextureWarmupStats(): { queued: number; warmed: number } {
     return {
-      x: (this.projVec.x * 0.5 + 0.5) * width,
-      y: (-this.projVec.y * 0.5 + 0.5) * height,
-      visible,
+      queued: this.textureWarmupQueue.length,
+      warmed: this.warmedTextureCount,
     };
   }
 
@@ -1344,6 +1538,9 @@ export class SceneManager {
     }
     this.updatedSinceLastRender = false;
 
+    // Pré-upload progressif GPU de 2 à 4 textures en attente (budget <= 2.2 ms/frame)
+    this.stepTextureWarmup(2.2, 4);
+
     if (this.postProcessingActive && this.composer) {
       this.composer.render(stepDt);
     } else {
@@ -1354,7 +1551,11 @@ export class SceneManager {
   public resize(): void {
     const width = Math.max(1, this.container.clientWidth || window.innerWidth);
     const height = Math.max(1, this.container.clientHeight || window.innerHeight);
-    const pixelRatio = this.getPixelRatio();
+    this.viewportWidth = width;
+    this.viewportHeight = height;
+    const pixelRatio = this.isSoftwareRenderer
+      ? this.getPixelRatio()
+      : Math.min(this.activePixelRatio || this.getPixelRatio(), MAX_HARDWARE_PIXEL_RATIO);
 
     const aspect = width / height;
     this.camera.aspect = aspect;

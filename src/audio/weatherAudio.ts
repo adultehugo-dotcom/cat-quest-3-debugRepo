@@ -210,6 +210,10 @@ interface LoopChannelNodes {
   filter: BiquadFilterNode;
   gain: GainNode;
   source: AudioBufferSourceNode | null;
+  lastGain: number;
+  lastCutoffHz: number;
+  lastRate: number;
+  lastAppliedSource: AudioBufferSourceNode | null;
 }
 
 export interface ComputedWeatherMix {
@@ -227,22 +231,24 @@ export interface ComputedWeatherMix {
   birdsRate: number;
 }
 
-export function computeWeatherMix(state: WeatherAudioState): ComputedWeatherMix {
+function computeWeatherMixInto(
+  state: WeatherAudioState,
+  out: ComputedWeatherMix,
+): ComputedWeatherMix {
   if (!state.inOverworld) {
-    return {
-      oceanGain: 0,
-      windGain: 0,
-      rainGain: 0,
-      birdsGain: 0,
-      oceanCutoffHz: 900,
-      windCutoffHz: 900,
-      rainCutoffHz: 2400,
-      birdsCutoffHz: 3200,
-      oceanRate: 1.0,
-      windRate: 1.0,
-      rainRate: 1.0,
-      birdsRate: 1.0,
-    };
+    out.oceanGain = 0;
+    out.windGain = 0;
+    out.rainGain = 0;
+    out.birdsGain = 0;
+    out.oceanCutoffHz = 900;
+    out.windCutoffHz = 900;
+    out.rainCutoffHz = 2400;
+    out.birdsCutoffHz = 3200;
+    out.oceanRate = 1.0;
+    out.windRate = 1.0;
+    out.rainRate = 1.0;
+    out.birdsRate = 1.0;
+    return out;
   }
 
   const storm = clamp01(state.stormIntensity);
@@ -259,7 +265,7 @@ export function computeWeatherMix(state: WeatherAudioState): ComputedWeatherMix 
   // Mer : toujours perceptible au centre d'île (~0.35), ample sur plage et en mer (1.0)
   const proximityScale = 0.22 + 0.78 * proximity;
   const fogOceanAtten = 1 - 0.18 * fog * (1 - storm);
-  const oceanGain = clamp(
+  out.oceanGain = clamp(
     (0.32 + 0.36 * agitation + 0.14 * storm + 0.12 * shipSpeed * proximity) *
       proximityScale *
       fogOceanAtten *
@@ -271,7 +277,7 @@ export function computeWeatherMix(state: WeatherAudioState): ComputedWeatherMix 
   // Vent : légère brise calme, souffle feutré dans le brouillard, rafales soutenues en tempête / navigation
   const windActive =
     wind > 0.01 || storm > 0.01 || fog > 0.01 || shipSpeed > 0.01;
-  const windGain = windActive
+  out.windGain = windActive
     ? clamp(
         (0.05 +
           0.46 * wind +
@@ -285,7 +291,7 @@ export function computeWeatherMix(state: WeatherAudioState): ComputedWeatherMix 
     : 0;
 
   // Pluie : silencieuse hors averse, montée progressive et naturelle vers pluie dense
-  const rainGain =
+  out.rainGain =
     rain <= 0.01
       ? 0
       : clamp(Math.pow(rain, 0.85) * (0.64 + 0.08 * storm) * combatDuck, 0, 0.74);
@@ -296,52 +302,56 @@ export function computeWeatherMix(state: WeatherAudioState): ComputedWeatherMix 
   const landFactor = isSailing ? 0 : clamp01(1.15 - proximity * 0.65);
   const fogAtten = 1 - fog * 0.65;
   const rawBirds = 0.26 * stormSilence * dayFactor * landFactor * fogAtten * combatDuck;
-  const birdsGain = rawBirds < 0.005 ? 0 : clamp(rawBirds, 0, 0.28);
+  out.birdsGain = rawBirds < 0.005 ? 0 : clamp(rawBirds, 0, 0.28);
 
   // Filtrage fréquentiel dynamique : mer sourde en brouillard, spectre ouvert en tempête
   const fogOceanMuffle = 1 - 0.72 * fog * (1 - 0.65 * storm);
-  const oceanCutoffHz = clamp(
+  out.oceanCutoffHz = clamp(
     (1400 + 2600 * proximity + 4800 * Math.max(agitation, storm)) * fogOceanMuffle,
     550,
     11000,
   );
 
   const fogWindMuffle = 1 - 0.45 * fog * (1 - 0.7 * storm);
-  const windCutoffHz = clamp(
+  out.windCutoffHz = clamp(
     (1100 + 3800 * wind + 1400 * storm + 600 * shipSpeed) * fogWindMuffle,
     650,
     8500,
   );
 
   const fogRainMuffle = 1 - 0.22 * fog;
-  const rainCutoffHz = clamp(
+  out.rainCutoffHz = clamp(
     (3400 + 5000 * rain + 800 * storm) * fogRainMuffle,
     2200,
     11000,
   );
 
-  const birdsCutoffHz = clamp(7800 - fog * 2800, 3200, 9500);
+  out.birdsCutoffHz = clamp(7800 - fog * 2800, 3200, 9500);
 
   // Légère modulation de vitesse de lecture pour renforcer la nervosité en tempête / navigation
-  const oceanRate = clamp(0.96 + 0.11 * agitation + 0.04 * shipSpeed, 0.9, 1.14);
-  const windRate = clamp(0.94 + 0.14 * wind + 0.06 * shipSpeed, 0.9, 1.16);
-  const rainRate = clamp(0.96 + 0.08 * storm, 0.92, 1.08);
-  const birdsRate = 1.0;
+  out.oceanRate = clamp(0.96 + 0.11 * agitation + 0.04 * shipSpeed, 0.9, 1.14);
+  out.windRate = clamp(0.94 + 0.14 * wind + 0.06 * shipSpeed, 0.9, 1.16);
+  out.rainRate = clamp(0.96 + 0.08 * storm, 0.92, 1.08);
+  out.birdsRate = 1.0;
 
-  return {
-    oceanGain,
-    windGain,
-    rainGain,
-    birdsGain,
-    oceanCutoffHz,
-    windCutoffHz,
-    rainCutoffHz,
-    birdsCutoffHz,
-    oceanRate,
-    windRate,
-    rainRate,
-    birdsRate,
-  };
+  return out;
+}
+
+export function computeWeatherMix(state: WeatherAudioState): ComputedWeatherMix {
+  return computeWeatherMixInto(state, {
+    oceanGain: 0,
+    windGain: 0,
+    rainGain: 0,
+    birdsGain: 0,
+    oceanCutoffHz: 900,
+    windCutoffHz: 900,
+    rainCutoffHz: 2400,
+    birdsCutoffHz: 3200,
+    oceanRate: 1.0,
+    windRate: 1.0,
+    rainRate: 1.0,
+    birdsRate: 1.0,
+  });
 }
 
 /**
@@ -425,9 +435,22 @@ export class WeatherAudioController {
   public update(state: WeatherAudioState, dt: number): void {
     if (this.disposed) return;
 
-    this.lastState = { ...state };
-    const mix = computeWeatherMix(state);
-    this.currentMix = mix;
+    if (!this.lastState) {
+      this.lastState = { ...state };
+    } else if (this.lastState !== state) {
+      this.lastState.inOverworld = state.inOverworld;
+      this.lastState.stormIntensity = state.stormIntensity;
+      this.lastState.fogIntensity = state.fogIntensity;
+      this.lastState.rainIntensity = state.rainIntensity;
+      this.lastState.windIntensity = state.windIntensity;
+      this.lastState.seaAgitation = state.seaAgitation;
+      this.lastState.seaProximity = state.seaProximity;
+      this.lastState.shipSpeedRatio = state.shipSpeedRatio;
+      this.lastState.nightFactor = state.nightFactor;
+      this.lastState.isSailing = state.isSailing;
+      this.lastState.inCombat = state.inCombat;
+    }
+    const mix = computeWeatherMixInto(state, this.currentMix);
 
     const tau = state.inOverworld ? GAIN_TAU_WEATHER_SEC : GAIN_TAU_FADE_OUT_SEC;
     const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 1.0) : 0.016;
@@ -605,7 +628,15 @@ export class WeatherAudioController {
     filter.connect(gain);
     gain.connect(this.outputNode);
 
-    return { filter, gain, source: null };
+    return {
+      filter,
+      gain,
+      source: null,
+      lastGain: -1,
+      lastCutoffHz: -1,
+      lastRate: -1,
+      lastAppliedSource: null,
+    };
   }
 
   private async loadTrackSafe(track: WeatherTrackId): Promise<void> {
@@ -772,11 +803,28 @@ export class WeatherAudioController {
     now: number,
   ): void {
     const ch = this.channels[track];
+    const sourceChanged = ch.source !== ch.lastAppliedSource;
+    const cutoffChanged = sourceChanged || Math.abs(targetCutoffHz - ch.lastCutoffHz) > 2.0;
+    const gainChanged = sourceChanged || Math.abs(targetGain - ch.lastGain) > 0.0008;
+    const rateChanged = sourceChanged || Math.abs(targetRate - ch.lastRate) > 0.002;
+    if (!cutoffChanged && !gainChanged && !rateChanged) {
+      return;
+    }
     try {
-      ch.filter.frequency.setTargetAtTime(targetCutoffHz, now, FILTER_TAU_SEC);
+      if (cutoffChanged) {
+        ch.filter.frequency.setTargetAtTime(targetCutoffHz, now, FILTER_TAU_SEC);
+        ch.lastCutoffHz = targetCutoffHz;
+      }
       if (ch.source) {
-        ch.gain.gain.setTargetAtTime(targetGain, now, gainTau);
-        ch.source.playbackRate.setTargetAtTime(targetRate, now, RATE_TAU_SEC);
+        if (gainChanged) {
+          ch.gain.gain.setTargetAtTime(targetGain, now, gainTau);
+          ch.lastGain = targetGain;
+        }
+        if (rateChanged) {
+          ch.source.playbackRate.setTargetAtTime(targetRate, now, RATE_TAU_SEC);
+          ch.lastRate = targetRate;
+        }
+        ch.lastAppliedSource = ch.source;
       }
     } catch {
       // Ignore si un nœud a été déconnecté pendant dispose()

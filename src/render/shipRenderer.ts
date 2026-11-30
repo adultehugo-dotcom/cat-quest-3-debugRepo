@@ -1901,6 +1901,7 @@ export class ShipRenderer {
   private readonly wakeStrength = new Float32Array(WAKE_SEGMENTS);
   private wakeInitialized = false;
   private wakeSampleTimer = 0;
+  private wakeHasEnergy = false;
 
   // Pool pré-alloué d'éclaboussures d'étrave (InstancedMesh, 1 draw call, 0 alloc/frame)
   private readonly sprayMesh: THREE.InstancedMesh;
@@ -1916,6 +1917,7 @@ export class ShipRenderer {
   private sprayCursor = 0;
   private sprayEmitAccum = 0;
   private sprayRandState = 1337;
+  private activeSprayCount = 0;
 
   // Objets temporaires réutilisés (0 GC dans update)
   private readonly dummyObj = new THREE.Object3D();
@@ -2301,6 +2303,8 @@ export class ShipRenderer {
       this.sprayMesh.setMatrixAt(i, this.dummyObj.matrix);
     }
     this.sprayMesh.instanceMatrix.needsUpdate = true;
+    this.sprayMesh.visible = false;
+    this.wakeMesh.visible = false;
     this.rootGroup.add(this.sprayMesh);
 
     // 9e. Filets de vent stylisés discrets (apparaissent > 35 % vitesse)
@@ -2332,16 +2336,19 @@ export class ShipRenderer {
   public resetWake(): void {
     this.wakeInitialized = false;
     this.wakeSampleTimer = 0;
+    this.wakeHasEnergy = false;
     this.hasPrevPos = false;
     this.smoothWakeIntensity = 0;
     this.smoothReverseMode = 0;
     this.smoothTurnBias = 0;
     this.smoothBowFoamSpeed = 0;
     this.lastTravelSign = 1;
+    this.wakeMesh.visible = false;
     this.wakeMat.uniforms.uIntensity.value = 0;
     this.wakeMat.uniforms.uReverseMode.value = 0;
     this.wakeMat.uniforms.uTurnBias.value = 0;
     this.bowFoamMat.uniforms.uSpeedRatio.value = 0;
+    this.bowFoamMesh.visible = false;
 
     const strengthArr = this.wakeStrengthAttr.array as Float32Array;
     for (let i = 0; i < WAKE_SEGMENTS; i++) {
@@ -2369,6 +2376,9 @@ export class ShipRenderer {
       this.sprayAge[i] = 1;
       this.sprayMesh.setMatrixAt(i, this.dummyObj.matrix);
     }
+    this.activeSprayCount = 0;
+    this.sprayEmitAccum = 0;
+    this.sprayMesh.visible = false;
     this.sprayMesh.instanceMatrix.needsUpdate = true;
   }
 
@@ -2394,6 +2404,17 @@ export class ShipRenderer {
     stormIntensity: number,
     dt: number,
   ): void {
+    // Saut O(1) lorsque le voilier est à l'arrêt et le sillage entièrement dissipé (0 calcul Gerstner / 0 upload GPU)
+    if (targetIntensity <= 0.001 && !this.wakeHasEnergy && this.smoothWakeIntensity <= 0.002) {
+      if (this.wakeMesh.visible) {
+        this.wakeMesh.visible = false;
+        this.smoothWakeIntensity = 0;
+        this.wakeMat.uniforms.uIntensity.value = 0;
+      }
+      return;
+    }
+    this.wakeMesh.visible = true;
+
     // Vecteurs monde canoniques : forward = (-sin(angle), -cos(angle)), right = (cos(angle), -sin(angle))
     const sinA = Math.sin(angle);
     const cosA = Math.cos(angle);
@@ -2436,9 +2457,12 @@ export class ShipRenderer {
     // Vieillissement et dissipation progressive de tous les segments de sillage
     const ageRate = 0.48 + speedRatio * 0.36;
     const decayRate = targetIntensity < 0.05 ? 0.92 : 0.22;
+    let maxWakeStrength = targetIntensity;
     for (let i = 0; i < WAKE_SEGMENTS; i++) {
       this.wakeAge[i] = Math.min(1, this.wakeAge[i] + dt * ageRate);
-      this.wakeStrength[i] = Math.max(0, this.wakeStrength[i] - dt * decayRate);
+      const nextStr = Math.max(0, this.wakeStrength[i] - dt * decayRate);
+      this.wakeStrength[i] = nextStr;
+      if (nextStr > maxWakeStrength) maxWakeStrength = nextStr;
     }
 
     // Échantillonne un nouveau nœud de sillage dès que le bateau bouge (courbure fidèle en virage)
@@ -2546,6 +2570,12 @@ export class ShipRenderer {
     this.smoothReverseMode += (reverseTarget - this.smoothReverseMode) * wakeAlpha;
     this.smoothTurnBias += (turnBias - this.smoothTurnBias) * wakeAlpha;
 
+    this.wakeHasEnergy = maxWakeStrength > 0.002;
+    if (!this.wakeHasEnergy && this.smoothWakeIntensity <= 0.002) {
+      this.smoothWakeIntensity = 0;
+      this.wakeMesh.visible = false;
+    }
+
     this.wakeMat.uniforms.uTime.value = oceanTime;
     this.wakeMat.uniforms.uIntensity.value = this.smoothWakeIntensity;
     this.wakeMat.uniforms.uReverseMode.value = this.smoothReverseMode;
@@ -2597,6 +2627,9 @@ export class ShipRenderer {
           this.sprayEmitAccum -= 1.0;
           const slot = this.sprayCursor;
           this.sprayCursor = (this.sprayCursor + 1) % SPRAY_POOL_SIZE;
+          if (this.sprayLife[slot] <= 0) {
+            this.activeSprayCount += 1;
+          }
 
           if (isReverseSpray) {
             // Éclaboussures de remous autour du gouvernail en marche arrière
@@ -2639,6 +2672,11 @@ export class ShipRenderer {
       }
     }
 
+    if (this.activeSprayCount <= 0) {
+      this.sprayMesh.visible = false;
+      return;
+    }
+
     // Intégration balistique des 48 instances (0 allocation)
     let dirty = false;
     for (let i = 0; i < SPRAY_POOL_SIZE; i++) {
@@ -2649,6 +2687,7 @@ export class ShipRenderer {
       const age = this.sprayAge[i];
       if (age >= life) {
         this.sprayLife[i] = 0;
+        this.activeSprayCount = Math.max(0, this.activeSprayCount - 1);
         this.dummyObj.position.set(0, -10, 0);
         this.dummyObj.scale.set(0, 0, 0);
         this.dummyObj.updateMatrix();
@@ -2673,6 +2712,7 @@ export class ShipRenderer {
       dirty = true;
     }
 
+    this.sprayMesh.visible = this.activeSprayCount > 0;
     if (dirty) {
       this.sprayMesh.instanceMatrix.needsUpdate = true;
     }
@@ -2894,12 +2934,16 @@ export class ShipRenderer {
     this.bowLanternLight.visible = bowBoost > 0.04;
 
     // 6. Mise à jour des matrices monde et export des ancres de pont pour EntityRenderer
-    this.shipYawGroup.updateMatrixWorld(true);
-    this.heroSeatAnchor.getWorldPosition(this.deckAnchors.heroWorldPos);
-    this.companionSeatAnchor.getWorldPosition(this.deckAnchors.companionWorldPos);
-    this.deckAnchors.deckRoll = this.smoothRoll;
-    this.deckAnchors.deckPitch = this.smoothPitch;
-    this.deckAnchors.waterY = this.smoothWaterY;
+    const dxPlayer = sx - state.player.x;
+    const dzPlayer = sz - state.player.z;
+    if (ship.mode !== 'parked' || dxPlayer * dxPlayer + dzPlayer * dzPlayer < 3025) {
+      this.shipYawGroup.updateMatrixWorld(true);
+      this.heroSeatAnchor.getWorldPosition(this.deckAnchors.heroWorldPos);
+      this.companionSeatAnchor.getWorldPosition(this.deckAnchors.companionWorldPos);
+      this.deckAnchors.deckRoll = this.smoothRoll;
+      this.deckAnchors.deckPitch = this.smoothPitch;
+      this.deckAnchors.waterY = this.smoothWaterY;
+    }
 
     // 7. Mise à jour des teintes météo & brouillard des effets maritimes (0 allocation/frame)
     if (weather) {
@@ -2954,11 +2998,14 @@ export class ShipRenderer {
         ? clamp(signedSpeedRatio + Math.max(0, accel) * 0.25 + storm * 0.12, 0, 1)
         : 0;
     this.smoothBowFoamSpeed += (targetBowFoam - this.smoothBowFoamSpeed) * safeExpAlpha(8.0, safeDt);
-    this.bowFoamMat.uniforms.uTime.value = oceanTime;
-    this.bowFoamMat.uniforms.uSpeedRatio.value = this.smoothBowFoamSpeed;
-    this.bowFoamMat.uniforms.uTurnBias.value = this.smoothTurnBias;
-    this.bowFoamMat.uniforms.uShoreFade.value = bowShoreFade;
-    this.bowFoamMat.uniforms.uStormBoost.value = storm;
+    this.bowFoamMesh.visible = this.smoothBowFoamSpeed > 0.005;
+    if (this.bowFoamMesh.visible) {
+      this.bowFoamMat.uniforms.uTime.value = oceanTime;
+      this.bowFoamMat.uniforms.uSpeedRatio.value = this.smoothBowFoamSpeed;
+      this.bowFoamMat.uniforms.uTurnBias.value = this.smoothTurnBias;
+      this.bowFoamMat.uniforms.uShoreFade.value = bowShoreFade;
+      this.bowFoamMat.uniforms.uStormBoost.value = storm;
+    }
 
     // Ondulations autour de la coque : discrètes à l'arrêt, actives en tempête & remous poupe en marche arrière
     const rippleActivity = isActivelyMoving

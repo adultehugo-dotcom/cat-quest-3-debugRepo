@@ -976,7 +976,7 @@ export class ScreensController {
     }
 
     const opts = state.options;
-    if (opts) {
+    if (opts && (pauseVisible || this.lastOptionsKey === '')) {
       const shakePct = Math.round(Math.max(0, Math.min(1, opts.screenShakeIntensity ?? 1)) * 100);
       const particlePct = Math.round(Math.max(0.5, Math.min(1.5, opts.particleDensity ?? 1)) * 100);
       const gQual = opts.graphicsQuality ?? 'ultra';

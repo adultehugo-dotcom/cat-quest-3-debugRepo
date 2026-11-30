@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 // ============================================================================
@@ -465,6 +466,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
     accentColor: 0x72b354,
     roughness: 0.86,
     metalness: 0.02,
+    castShadow: false,
   },
   nature_flowers: {
     path: './assets/models/nature/flowers.glb',
@@ -728,6 +730,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
     accentColor: 0xdba022,
     roughness: 0.65,
     metalness: 0.05,
+    castShadow: false,
   },
   prop_cheese_2: {
     path: './assets/models/props/cheese_2.glb',
@@ -737,6 +740,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
     accentColor: 0xd99b26,
     roughness: 0.65,
     metalness: 0.05,
+    castShadow: false,
   },
   prop_cheese_3: {
     path: './assets/models/props/cheese_3.glb',
@@ -746,6 +750,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
     accentColor: 0xe3a82b,
     roughness: 0.62,
     metalness: 0.05,
+    castShadow: false,
   },
 
   // Dungeon
@@ -1780,6 +1785,21 @@ export class ModelRegistry {
   private externalManifestPromise: Promise<Set<string>> | null = null;
   private maxAnisotropy = 4;
   private loadedCount = 0;
+  private meshoptEnabled = false;
+
+  constructor() {
+    // Active le décodeur Meshopt embarqué dans Three.js (zéro CDN externe, compatible GLB compressés)
+    try {
+      this.loader.setMeshoptDecoder(MeshoptDecoder);
+      this.meshoptEnabled = true;
+    } catch {
+      this.meshoptEnabled = false;
+    }
+  }
+
+  public get hasMeshoptDecoder(): boolean {
+    return this.meshoptEnabled;
+  }
 
   public setMaxAnisotropy(value: number): void {
     this.maxAnisotropy = Math.max(1, Math.min(16, Math.floor(value || 1)));
@@ -1823,13 +1843,115 @@ export class ModelRegistry {
     };
   }
 
-  public preload(keys: readonly ModelKey[]): Promise<void> {
-    return Promise.all(keys.map((k) => this.load(k))).then(() => undefined);
+  public async preload(keys: readonly ModelKey[], concurrency = 5): Promise<void> {
+    if (keys.length === 0) return;
+    if (!this.canFetchInEnvironment()) {
+      await Promise.all(keys.map((k) => this.load(k)));
+      return;
+    }
+
+    await this.ensureExternalManifest();
+    const limit = Math.max(1, Math.min(concurrency, keys.length));
+    let cursor = 0;
+
+    const yieldToBrowser = (): Promise<void> =>
+      new Promise((resolve) => {
+        if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+          window.setTimeout(resolve, 0);
+        } else {
+          resolve();
+        }
+      });
+
+    const workers: Promise<void>[] = [];
+    for (let w = 0; w < limit; w++) {
+      workers.push(
+        (async () => {
+          while (cursor < keys.length) {
+            const key = keys[cursor++];
+            await this.load(key);
+            // Cède brièvement le thread principal entre les parsages GLB pour éviter tout freeze
+            await yieldToBrowser();
+          }
+        })(),
+      );
+    }
+    await Promise.all(workers);
   }
 
   public preloadAll(): Promise<void> {
     const allKeys = Object.keys(MODEL_CATALOG) as ModelKey[];
-    return this.preload(allKeys);
+    return this.preload(allKeys, 5);
+  }
+
+  /**
+   * Précharge en priorité les modèles immédiatement visibles (village & zone active),
+   * puis le reste du catalogue en arrière-plan sans bloquer le thread principal.
+   */
+  public preloadPrioritized(
+    priorityKeys: readonly ModelKey[],
+    concurrency = 5,
+  ): Promise<void> {
+    const ordered: ModelKey[] = [];
+    const seen = new Set<ModelKey>();
+    for (const k of priorityKeys) {
+      if (k in MODEL_CATALOG && !seen.has(k)) {
+        seen.add(k);
+        ordered.push(k);
+      }
+    }
+    for (const k of Object.keys(MODEL_CATALOG) as ModelKey[]) {
+      if (!seen.has(k)) {
+        seen.add(k);
+        ordered.push(k);
+      }
+    }
+    return this.preload(ordered, concurrency);
+  }
+
+  /**
+   * Collecte les textures PBR embarquées dans un modèle `.glb` chargé (ou tous les modèles chargés)
+   * pour le pré-upload GPU progressif via `renderer.initTexture()`.
+   */
+  public collectModelTextures(key?: ModelKey): THREE.Texture[] {
+    const out: THREE.Texture[] = [];
+    const seen = new Set<THREE.Texture>();
+    const collectFromTemplate = (tpl: LoadedModelTemplate | undefined): void => {
+      if (!tpl || tpl.isFallback) return;
+      tpl.scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.material) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (let i = 0; i < mats.length; i++) {
+          const mat = mats[i] as THREE.MeshStandardMaterial;
+          if (!mat) continue;
+          const maps = [
+            mat.map,
+            mat.normalMap,
+            mat.roughnessMap,
+            mat.metalnessMap,
+            mat.emissiveMap,
+            mat.aoMap,
+          ];
+          for (let j = 0; j < maps.length; j++) {
+            const tex = maps[j];
+            if (tex && !seen.has(tex)) {
+              seen.add(tex);
+              out.push(tex);
+            }
+          }
+        }
+      });
+    };
+
+    if (key) {
+      collectFromTemplate(this.templates.get(key));
+    } else {
+      for (const tpl of this.templates.values()) {
+        collectFromTemplate(tpl);
+      }
+    }
+    return out;
   }
 
   private canFetchInEnvironment(): boolean {
