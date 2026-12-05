@@ -25,6 +25,15 @@ function Write-Step([string]$msg) {
     Write-Host "[Felingard] $msg" -ForegroundColor Cyan
 }
 
+function Expand-ZipFast([string]$zipPath, [string]$destDir) {
+    if (Test-Path $destDir) {
+        Remove-Item -Recurse -Force $destDir
+    }
+    New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destDir)
+}
+
 function Get-SourceFingerprint {
     $sb = New-Object System.Text.StringBuilder
     $paths = @(
@@ -58,8 +67,10 @@ function Get-SourceFingerprint {
     $assetsSrc = Join-Path $RepoRoot 'public\assets'
     if (Test-Path $assetsSrc) {
         $assetFiles = Get-ChildItem -Path $assetsSrc -Recurse -File
-        $totalBytes = ($assetFiles | Measure-Object -Property Length -Sum).Sum
-        [void]$sb.AppendLine("assets|$($assetFiles.Count)|$totalBytes")
+        if ($assetFiles) {
+            $totalBytes = ($assetFiles | Measure-Object -Property Length -Sum).Sum
+            [void]$sb.AppendLine("assets|$($assetFiles.Count)|$totalBytes")
+        }
     }
 
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -72,13 +83,13 @@ $previousHash = if (Test-Path $HashFile) { (Get-Content $HashFile -Raw).Trim() }
 
 if (-not $ForceRebuild -and (Test-Path $ExePath) -and ($currentHash -eq $previousHash)) {
     if (-not $SkipLaunch) {
-        Write-Step "Aucune modification détectée — lancement immédiat du jeu..."
+        Write-Step "Aucune modification detectee - lancement immediat du jeu..."
         Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
     }
     exit 0
 }
 
-Write-Step "Mise à jour détectée — préparation de l'application native Windows..."
+Write-Step "Mise a jour detectee - preparation de l'application native Windows..."
 New-Item -ItemType Directory -Force -Path $ToolchainRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 
@@ -94,7 +105,7 @@ if ($sysDotnet) {
 if (-not $dotnetExe) {
     $portableDotnet = Join-Path $DotnetDir 'dotnet.exe'
     if (-not (Test-Path $portableDotnet)) {
-        Write-Step "Téléchargement unique du SDK .NET 8 portable (aucune installation système requise)..."
+        Write-Step "Telechargement unique du SDK .NET 8 portable (aucune installation requise)..."
         $installScript = Join-Path $ToolchainRoot 'dotnet-install.ps1'
         Invoke-WebRequest -Uri 'https://dot.net/v1/dotnet-install.ps1' -OutFile $installScript
         & powershell -NoProfile -ExecutionPolicy Bypass -File $installScript -Channel 8.0 -InstallDir $DotnetDir | Out-Null
@@ -103,7 +114,7 @@ if (-not $dotnetExe) {
     $env:DOTNET_ROOT = $DotnetDir
     $env:PATH = "$DotnetDir;$env:PATH"
 }
-Write-Step ".NET 8 prêt : $dotnetExe"
+Write-Step ".NET 8 pret : $dotnetExe"
 
 # 2. Ensure portable Godot 4.4.1-stable (.NET)
 $godotConsole = $null
@@ -111,30 +122,30 @@ if (Test-Path $GodotDir) {
     $godotConsole = Get-ChildItem -Path $GodotDir -Recurse -Filter '*console.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 }
 if (-not $godotConsole) {
-    Write-Step "Téléchargement unique du moteur portable Godot $GodotVersion (.NET)..."
-    $godotZip = Join-Path $ToolchainRoot "Godot_v$GodotVersion`_mono_win64.zip"
-    $godotUrl = "https://github.com/godotengine/godot/releases/download/$GodotVersion/Godot_v$GodotVersion`_mono_win64.zip"
+    Write-Step "Telechargement unique du moteur portable Godot $GodotVersion (.NET)..."
+    $godotZip = Join-Path $ToolchainRoot "Godot_v${GodotVersion}_mono_win64.zip"
+    $godotUrl = "https://github.com/godotengine/godot/releases/download/${GodotVersion}/Godot_v${GodotVersion}_mono_win64.zip"
     Invoke-WebRequest -Uri $godotUrl -OutFile $godotZip
-    if (Test-Path $GodotDir) { Remove-Item -Recurse -Force $GodotDir }
-    Expand-Archive -Path $godotZip -DestinationPath $GodotDir -Force
+    Write-Step "Extraction du moteur portable Godot..."
+    Expand-ZipFast -zipPath $godotZip -destDir $GodotDir
     Remove-Item $godotZip -Force -ErrorAction SilentlyContinue
     $godotConsole = Get-ChildItem -Path $GodotDir -Recurse -Filter '*console.exe' | Select-Object -First 1
 }
 if (-not $godotConsole) {
-    throw "Impossible de localiser l'exécutable Godot dans $GodotDir"
+    throw "Impossible de localiser l'executable Godot dans $GodotDir"
 }
-Write-Step "Moteur portable prêt : $($godotConsole.Name)"
+Write-Step "Moteur portable pret : $($godotConsole.Name)"
 
 # 3. Ensure Godot 4.4.1-stable Mono export templates
 $windowsTemplate = Join-Path $TemplatesTargetDir 'windows_release_x86_64.exe'
 if (-not (Test-Path $windowsTemplate)) {
-    Write-Step "Téléchargement unique des modèles d'export Windows (Godot $GodotVersion)..."
-    $tplZip = Join-Path $ToolchainRoot "godot_templates_$GodotVersion.zip"
+    Write-Step "Telechargement unique des modeles d'export Windows (Godot $GodotVersion, ~900 Mo)..."
+    $tplZip = Join-Path $ToolchainRoot "godot_templates_${GodotVersion}.zip"
     $tplExtract = Join-Path $ToolchainRoot "godot_templates_extract"
-    $tplUrl = "https://github.com/godotengine/godot/releases/download/$GodotVersion/Godot_v$GodotVersion`_mono_export_templates.tpz"
+    $tplUrl = "https://github.com/godotengine/godot/releases/download/${GodotVersion}/Godot_v${GodotVersion}_mono_export_templates.tpz"
     Invoke-WebRequest -Uri $tplUrl -OutFile $tplZip
-    if (Test-Path $tplExtract) { Remove-Item -Recurse -Force $tplExtract }
-    Expand-Archive -Path $tplZip -DestinationPath $tplExtract -Force
+    Write-Step "Extraction des modeles d'export Windows..."
+    Expand-ZipFast -zipPath $tplZip -destDir $tplExtract
     New-Item -ItemType Directory -Force -Path $TemplatesTargetDir | Out-Null
     $inner = Join-Path $tplExtract 'templates'
     if (Test-Path $inner) {
@@ -150,10 +161,10 @@ if (-not (Test-Path $windowsTemplate)) {
 $assetsSrc = Join-Path $RepoRoot 'public\assets'
 $assetsDst = Join-Path $GodotProjectDir 'assets'
 if (Test-Path $assetsSrc) {
-    Write-Step "Synchronisation incrémentale des assets (audio, 3D, sprites)..."
+    Write-Step "Synchronisation incrementale des assets (audio, 3D, sprites)..."
     & robocopy $assetsSrc $assetsDst /MIR /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) {
-        throw "Échec de la synchronisation des assets (robocopy exit code $LASTEXITCODE)"
+        throw "Echec de la synchronisation des assets (robocopy exit code $LASTEXITCODE)"
     }
 }
 
@@ -161,27 +172,28 @@ if (Test-Path $assetsSrc) {
 Write-Step "Compilation du moteur C# (Felingard.Core + Felingard.Godot)..."
 & $dotnetExe build (Join-Path $GodotProjectDir 'Felingard.Godot.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) {
-    throw "Échec de la compilation C# (exit code $LASTEXITCODE)"
+    throw "Echec de la compilation C# (exit code $LASTEXITCODE)"
 }
 
 # 6. Import resources headlessly
 Write-Step "Importation des ressources du jeu..."
 & $godotConsole.FullName --headless --path $GodotProjectDir --import --quit
 if ($LASTEXITCODE -ne 0) {
-    Write-Warning "Godot --import a retourné le code $LASTEXITCODE (poursuite de l'export)..."
+    Write-Warning "Godot --import a retourne le code $LASTEXITCODE (poursuite de l'export)..."
 }
 
 # 7. Export standalone Windows executable
-Write-Step "Création de l'application autonome LesChroniquesDeFelingard.exe..."
+Write-Step "Creation de l'application autonome LesChroniquesDeFelingard.exe..."
 & $godotConsole.FullName --headless --path $GodotProjectDir --export-release "Windows Desktop" $ExePath
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ExePath)) {
-    throw "Échec de l'export de l'application Windows."
+    throw "Echec de l'export de l'application Windows."
 }
 
 Set-Content -Path $HashFile -Value $currentHash -NoNewline
-Write-Step "Application prête : $ExePath"
+Write-Step "Application prete : $ExePath"
 
 if (-not $SkipLaunch) {
-    Write-Step "Lancement de Les Chroniques de Félingard..."
+    Write-Step "Lancement de Les Chroniques de Felingard..."
     Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
 }
+
