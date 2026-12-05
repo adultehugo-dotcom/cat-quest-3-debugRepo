@@ -4,7 +4,7 @@ using Godot;
 
 namespace Felingard.Godot;
 
-public sealed partial class EntityRenderer : Node3D
+public partial class EntityRenderer : Node3D
 {
     private Node3D _heroRoot = null!;
     private MeshInstance3D _heroQuad = null!;
@@ -20,20 +20,35 @@ public sealed partial class EntityRenderer : Node3D
 
     private readonly Dictionary<string, EnemyVisual> _enemyVisuals = new();
     private readonly List<Node3D> _npcVisuals = new();
+    private StandardMaterial3D _hitFlashOverlay = null!;
     private string _syncedZoneId = "";
     private string _syncedIslandId = "";
 
     private sealed class EnemyVisual
     {
         public required Node3D Root { get; init; }
+        public required Node3D ModelPivot { get; init; }
         public required MeshInstance3D HpBarFill { get; init; }
         public ShaderMaterial? SpriteMat { get; init; }
         public StandardMaterial3D? FallbackMat { get; init; }
+        public AnimationPlayer? AnimPlayer { get; init; }
+        public List<MeshInstance3D> GlbMeshes { get; init; } = new();
         public Color BaseColor { get; init; }
+        public bool Is3DModel { get; init; }
     }
 
     public void Initialize(GameDatabase db)
     {
+        _hitFlashOverlay = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(1f, 0.92f, 0.85f, 0.8f),
+            EmissionEnabled = true,
+            Emission = Colors.White,
+            EmissionEnergyMultiplier = 1.6f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+
         _texIdle = LoadTex("res://assets/characters/hero_base_idle.png");
         _texWalk1 = LoadTex("res://assets/characters/hero_base_walk1.png");
         _texWalk2 = LoadTex("res://assets/characters/hero_base_walk2.png");
@@ -65,9 +80,9 @@ public sealed partial class EntityRenderer : Node3D
 
         _heroQuad = new MeshInstance3D
         {
-            Mesh = new QuadMesh { Size = new Vector2(1.9f, 1.9f) },
-            Position = new Vector3(0, 0.98f, 0),
-            RotationDegrees = new Vector3(-28f, 0, 0),
+            Mesh = new QuadMesh { Size = new Vector2(2.05f, 2.05f) },
+            Position = new Vector3(0, 1.05f, 0),
+            RotationDegrees = new Vector3(-40f, 0, 0),
         };
 
         var shader = ResourceLoader.Load<Shader>("res://shaders/hero_lit_sprite.gdshader");
@@ -110,8 +125,8 @@ public sealed partial class EntityRenderer : Node3D
         {
             var quad = new MeshInstance3D
             {
-                Mesh = new QuadMesh { Size = new Vector2(0.95f, 0.95f) },
-                RotationDegrees = new Vector3(-28f, 0, 0),
+                Mesh = new QuadMesh { Size = new Vector2(1.0f, 1.0f) },
+                RotationDegrees = new Vector3(-40f, 0, 0),
                 MaterialOverride = new StandardMaterial3D
                 {
                     AlbedoTexture = spriteTex,
@@ -149,18 +164,53 @@ public sealed partial class EntityRenderer : Node3D
 
         foreach (var npc in db.Overworld.Npcs)
         {
-            string? glb = npc.Id.Contains("mayor") ? "res://assets/models/characters/npc_mayor.glb"
-                : npc.Id.Contains("forge") ? "res://assets/models/characters/npc_forge.glb"
-                : "res://assets/models/characters/npc_innkeeper.glb";
+            string texPath = $"res://assets/characters/{npc.Id}.png";
+            Texture2D? tex = LoadTex(texPath);
+            Node3D node;
 
-            Node3D node = WorldRenderer.TryInstantiateGlb(glb, 1.0f) ?? BuildNpcSpriteFallback(npc);
+            if (tex != null)
+            {
+                node = new Node3D();
+                var quad = new MeshInstance3D
+                {
+                    Mesh = new QuadMesh { Size = new Vector2(1.85f, 1.85f) },
+                    Position = new Vector3(0, 0.95f, 0),
+                    RotationDegrees = new Vector3(-40f, 0, 0),
+                    MaterialOverride = new StandardMaterial3D
+                    {
+                        AlbedoTexture = tex,
+                        Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor,
+                        CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                    },
+                };
+                node.AddChild(quad);
+            }
+            else
+            {
+                string glb = npc.Id.Contains("mayor") ? "res://assets/models/characters/npc_mayor.glb"
+                    : npc.Id.Contains("forge") ? "res://assets/models/characters/npc_forge.glb"
+                    : "res://assets/models/characters/npc_innkeeper.glb";
+                var norm = GlbHelper.InstantiateNormalized(glb, 1.75f);
+                node = norm?.Wrapper ?? BuildNpcFallback();
+            }
+
+            var nameTag = new Label3D
+            {
+                Text = npc.Name,
+                Position = new Vector3(0f, 2.25f, 0f),
+                Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+                FontSize = 36,
+                Modulate = Color.FromHtml("#fde68a"),
+                OutlineSize = 8,
+            };
+            node.AddChild(nameTag);
             node.Position = new Vector3((float)npc.X, 0f, (float)npc.Z);
             AddChild(node);
             _npcVisuals.Add(node);
         }
     }
 
-    private static Node3D BuildNpcSpriteFallback(NpcDef npc)
+    private static Node3D BuildNpcFallback()
     {
         var root = new Node3D();
         var body = new MeshInstance3D
@@ -175,13 +225,13 @@ public sealed partial class EntityRenderer : Node3D
 
     public void Sync(GameState state, GameDatabase db)
     {
-        // Sync NPC visibility (Felingard village only)
         bool showNpcs = state.ZoneId == "overworld" && state.IslandId == "felingard";
         foreach (var n in _npcVisuals) n.Visible = showNpcs;
 
-        // Sync Hero
         var p = state.Player;
-        _heroRoot.Position = new Vector3((float)p.X, (float)p.ElevationY, (float)p.Z);
+        bool moving = p.Vx * p.Vx + p.Vz * p.Vz > 0.25 && !p.OnShipDeck;
+        float heroHop = moving ? Mathf.Abs(Mathf.Sin((float)state.ElapsedTime * 11f)) * 0.14f : 0f;
+        _heroRoot.Position = new Vector3((float)p.X, (float)p.ElevationY + heroHop, (float)p.Z);
         _heroShieldBubble.Visible = p.ShieldHp > 0 && p.ShieldTimer > 0;
 
         if (_heroMat != null)
@@ -189,7 +239,7 @@ public sealed partial class EntityRenderer : Node3D
             Texture2D? activeTex = _texIdle;
             if (p.DodgeTimer > 0 && _texRoll != null) activeTex = _texRoll;
             else if (p.AttackAnimTimer > 0 && _texAttack != null) activeTex = _texAttack;
-            else if (p.Vx * p.Vx + p.Vz * p.Vz > 0.2)
+            else if (moving)
             {
                 bool stepA = ((int)(state.ElapsedTime * 8.0) % 2) == 0;
                 activeTex = stepA ? (_texWalk1 ?? _texIdle) : (_texWalk2 ?? _texIdle);
@@ -199,11 +249,9 @@ public sealed partial class EntityRenderer : Node3D
             _heroMat.SetShaderParameter("u_hit_flash", p.HitFlashTimer > 0 ? 0.85f : 0f);
         }
 
-        // Sync Companion
         var c = state.Companion;
         _companionNode.Position = new Vector3((float)c.X, (float)c.Y, (float)c.Z);
 
-        // Rebuild enemy visuals on zone/island change
         if (_syncedZoneId != state.ZoneId || _syncedIslandId != state.IslandId)
         {
             _syncedZoneId = state.ZoneId;
@@ -212,7 +260,6 @@ public sealed partial class EntityRenderer : Node3D
             _enemyVisuals.Clear();
         }
 
-        // Sync active enemies
         foreach (var e in state.Enemies)
         {
             if (!_enemyVisuals.TryGetValue(e.Id, out var vis))
@@ -224,6 +271,7 @@ public sealed partial class EntityRenderer : Node3D
 
             if (e.State == "dead")
             {
+                if (vis.AnimPlayer != null) GlbHelper.PlayBestAnimation(vis.AnimPlayer, "death");
                 vis.Root.Visible = e.DeathTimer < e.DeathDuration;
                 float shrink = (float)System.Math.Max(0.05, 1.0 - e.DeathTimer / System.Math.Max(0.1, e.DeathDuration));
                 vis.Root.Scale = Vector3.One * shrink;
@@ -232,8 +280,35 @@ public sealed partial class EntityRenderer : Node3D
 
             vis.Root.Visible = true;
             vis.Root.Scale = Vector3.One;
-            float bob = (float)System.Math.Sin(state.ElapsedTime * 4.5 + e.SeedPhase) * 0.06f;
+            float bob = vis.Is3DModel ? 0f : (float)System.Math.Sin(state.ElapsedTime * 4.5 + e.SeedPhase) * 0.06f;
             vis.Root.Position = new Vector3((float)e.X, bob, (float)e.Z);
+
+            // Rotate 3D enemies smoothly toward movement or player
+            if (vis.Is3DModel)
+            {
+                double dx = e.State == "windup" || e.Aggroed ? (p.X - e.X) : e.Vx;
+                double dz = e.State == "windup" || e.Aggroed ? (p.Z - e.Z) : e.Vz;
+                if (dx * dx + dz * dz > 0.02)
+                {
+                    float targetYaw = (float)System.Math.Atan2(dx, dz);
+                    vis.ModelPivot.Rotation = new Vector3(0f, targetYaw, 0f);
+                }
+
+                if (vis.AnimPlayer != null)
+                {
+                    string clip = e.State switch
+                    {
+                        "windup" => "attack",
+                        "chase" => "walk",
+                        _ => "idle",
+                    };
+                    GlbHelper.PlayBestAnimation(vis.AnimPlayer, clip);
+                }
+
+                bool flash = e.HitFlashTimer > 0;
+                foreach (var m in vis.GlbMeshes)
+                    m.MaterialOverlay = flash ? _hitFlashOverlay : null;
+            }
 
             float hpFrac = (float)System.Math.Clamp(e.Hp / (double)System.Math.Max(1, e.MaxHp), 0.0, 1.0);
             vis.HpBarFill.Scale = new Vector3(Mathf.Max(0.01f, hpFrac), 1f, 1f);
@@ -254,19 +329,29 @@ public sealed partial class EntityRenderer : Node3D
     {
         var def = db.Enemies.GetValueOrDefault(e.TypeId);
         float scale = (float)(def?.SpriteScale ?? (e.IsBoss ? 1.85 : 1.0));
+        float targetHeight = e.IsBoss ? Mathf.Max(2.8f, 1.8f * scale) : Mathf.Clamp(1.45f * scale, 1.15f, 2.4f);
         Color baseCol = Color.FromHtml(def?.PrimaryColor ?? "#ef4444");
 
         var root = new Node3D { Name = $"Enemy_{e.Id}" };
+        var modelPivot = new Node3D { Name = "ModelPivot" };
+        root.AddChild(modelPivot);
+
         ShaderMaterial? spriteMat = null;
         StandardMaterial3D? fallbackMat = null;
+        AnimationPlayer? animPlayer = null;
+        var glbMeshes = new List<MeshInstance3D>();
+        bool is3D = false;
 
         string? glbPath = ResolveEnemyGlb(e.TypeId);
-        Node3D? glbNode = glbPath != null ? WorldRenderer.TryInstantiateGlb(glbPath, scale * 0.9f) : null;
+        var norm = glbPath != null ? GlbHelper.InstantiateNormalized(glbPath, targetHeight) : null;
         Texture2D? spriteTex = LoadTex($"res://assets/characters/{e.TypeId}.png");
 
-        if (glbNode != null)
+        if (norm != null)
         {
-            root.AddChild(glbNode);
+            modelPivot.AddChild(norm.Wrapper);
+            animPlayer = norm.AnimPlayer;
+            glbMeshes = norm.Meshes;
+            is3D = true;
         }
         else if (spriteTex != null)
         {
@@ -278,9 +363,9 @@ public sealed partial class EntityRenderer : Node3D
             }
             var quad = new MeshInstance3D
             {
-                Mesh = new QuadMesh { Size = new Vector2(1.7f * scale, 1.7f * scale) },
-                Position = new Vector3(0, 0.85f * scale, 0),
-                RotationDegrees = new Vector3(-28f, 0, 0),
+                Mesh = new QuadMesh { Size = new Vector2(targetHeight * 1.1f, targetHeight * 1.1f) },
+                Position = new Vector3(0, targetHeight * 0.55f, 0),
+                RotationDegrees = new Vector3(-40f, 0, 0),
                 MaterialOverride = (Material?)spriteMat ?? new StandardMaterial3D
                 {
                     AlbedoTexture = spriteTex,
@@ -288,31 +373,45 @@ public sealed partial class EntityRenderer : Node3D
                     CullMode = BaseMaterial3D.CullModeEnum.Disabled,
                 },
             };
-            root.AddChild(quad);
+            modelPivot.AddChild(quad);
         }
         else
         {
             fallbackMat = new StandardMaterial3D { AlbedoColor = baseCol, Roughness = 0.65f };
             var mesh = new MeshInstance3D
             {
-                Mesh = new CapsuleMesh { Radius = (float)e.Radius * 0.72f, Height = 1.2f * scale },
-                Position = new Vector3(0, 0.75f * scale, 0),
+                Mesh = new CapsuleMesh { Radius = (float)e.Radius * 0.72f, Height = targetHeight },
+                Position = new Vector3(0, targetHeight * 0.5f, 0),
                 MaterialOverride = fallbackMat,
             };
-            root.AddChild(mesh);
+            modelPivot.AddChild(mesh);
         }
 
-        // Overhead HP bar
-        float barW = e.IsBoss ? 2.4f : 1.15f;
+        // Ground shadow disc
+        var shadow = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = (float)e.Radius * 0.9f, BottomRadius = (float)e.Radius * 0.9f, Height = 0.03f },
+            Position = new Vector3(0, 0.02f, 0),
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0f, 0f, 0f, 0.32f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            },
+        };
+        root.AddChild(shadow);
+
+        // Overhead HP bar (billboarded)
+        float barW = e.IsBoss ? 2.6f : 1.25f;
         var hpFill = new MeshInstance3D
         {
-            Mesh = new QuadMesh { Size = new Vector2(barW, 0.14f) },
-            Position = new Vector3(0, 1.85f * scale, 0),
-            RotationDegrees = new Vector3(-28f, 0, 0),
+            Mesh = new QuadMesh { Size = new Vector2(barW, 0.16f) },
+            Position = new Vector3(0, targetHeight + 0.45f, 0),
             MaterialOverride = new StandardMaterial3D
             {
                 AlbedoColor = e.IsBoss ? Color.FromHtml("#f97316") : Color.FromHtml("#ef4444"),
                 ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                BillboardMode = BaseMaterial3D.BillboardModeEnum.Enabled,
                 CullMode = BaseMaterial3D.CullModeEnum.Disabled,
             },
         };
@@ -321,10 +420,14 @@ public sealed partial class EntityRenderer : Node3D
         return new EnemyVisual
         {
             Root = root,
+            ModelPivot = modelPivot,
             HpBarFill = hpFill,
             SpriteMat = spriteMat,
             FallbackMat = fallbackMat,
+            AnimPlayer = animPlayer,
+            GlbMeshes = glbMeshes,
             BaseColor = baseCol,
+            Is3DModel = is3D,
         };
     }
 
@@ -336,6 +439,10 @@ public sealed partial class EntityRenderer : Node3D
         "thorn_wolf" => "res://assets/models/characters/enemy_wolf.glb",
         "fishbone_skeleton" => "res://assets/models/characters/enemy_skeleton_crossbow.glb",
         "frost_golem" => "res://assets/models/characters/enemy_knight.glb",
+        "sand_crab" or "coral_crab" => "res://assets/models/characters/enemy_crab.glb",
+        "reef_shark" => "res://assets/models/characters/enemy_shark.glb",
+        "dune_viper" => "res://assets/models/characters/enemy_snake.glb",
+        "crypt_spider" => "res://assets/models/characters/enemy_spider.glb",
         _ => null,
     };
 

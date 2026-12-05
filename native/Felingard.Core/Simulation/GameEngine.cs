@@ -581,7 +581,10 @@ public sealed class GameEngine
         foreach (string spellId in GameConstants.AllSpellIds)
         {
             if (input.SpellPressed.TryGetValue(spellId, out bool pressed) && pressed)
-                CombatSystem.CastSpell(State, Db, spellId, _events, _rng);
+            {
+                if (CombatSystem.CastSpell(State, Db, spellId, _events, _rng))
+                    ResolvePlayerCollisions();
+            }
         }
 
         if (input.AttackPressed || input.AttackHeld)
@@ -630,6 +633,25 @@ public sealed class GameEngine
                 foreach (var b in Db.Overworld.Buildings)
                 {
                     var sep = Math2D.ResolveCircleCircle(p.X, p.Z, GameConstants.PlayerRadius, b.X, b.Z, b.ColliderRadius);
+                    p.X += sep.X;
+                    p.Z += sep.Z;
+                }
+                foreach (var prop in Db.Overworld.Props)
+                {
+                    if (!prop.Collidable) continue;
+                    double r = prop.ColliderRadius ?? 0.65;
+                    var sep = Math2D.ResolveCircleCircle(p.X, p.Z, GameConstants.PlayerRadius, prop.X, prop.Z, r);
+                    p.X += sep.X;
+                    p.Z += sep.Z;
+                }
+            }
+            else if (Db.IslandsFile.NewIslands.TryGetValue(State.IslandId, out var isl))
+            {
+                foreach (var prop in isl.Props)
+                {
+                    if (!prop.Collidable) continue;
+                    double r = prop.ColliderRadius ?? 0.65;
+                    var sep = Math2D.ResolveCircleCircle(p.X, p.Z, GameConstants.PlayerRadius, prop.X, prop.Z, r);
                     p.X += sep.X;
                     p.Z += sep.Z;
                 }

@@ -4,7 +4,7 @@ using Godot;
 
 namespace Felingard.Godot;
 
-public sealed partial class EffectsRenderer : Node3D
+public partial class EffectsRenderer : Node3D
 {
     private Shader? _telegraphShader;
     private Shader? _spellShader;
@@ -13,6 +13,19 @@ public sealed partial class EffectsRenderer : Node3D
     private readonly Dictionary<string, MeshInstance3D> _projNodes = new();
     private readonly Dictionary<string, MeshInstance3D> _hazardNodes = new();
     private readonly Dictionary<string, MeshInstance3D> _lootNodes = new();
+    private readonly List<SlashFx> _slashes = new();
+
+    private sealed class SlashFx
+    {
+        public required MeshInstance3D Mesh { get; init; }
+        public required StandardMaterial3D Mat { get; init; }
+        public float Elapsed { get; set; }
+        public float Duration { get; init; } = 0.2f;
+        public float BaseYaw { get; init; }
+        public float SweepDir { get; init; }
+    }
+
+    private static Color WithAlpha(Color c, float a) => new(c.R, c.G, c.B, a);
 
     public void Initialize()
     {
@@ -20,13 +33,71 @@ public sealed partial class EffectsRenderer : Node3D
         _spellShader = ResourceLoader.Load<Shader>("res://shaders/spell_vfx.gdshader");
     }
 
-    public void Sync(GameState state, GameDatabase db)
+    public void SpawnEventVfx(List<GameEvent> events)
+    {
+        foreach (var ev in events)
+        {
+            if (ev.Type == "player_attack" && ev.Radius > 0.1)
+            {
+                Color col = Color.FromHtml(ev.Color ?? "#ffe0a3");
+                float reach = (float)System.Math.Clamp(ev.Radius, 1.8, 4.5);
+                var mat = new StandardMaterial3D
+                {
+                    AlbedoColor = WithAlpha(col, 0.85f),
+                    EmissionEnabled = true,
+                    Emission = col,
+                    EmissionEnergyMultiplier = 2.0f,
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                };
+                var mesh = new MeshInstance3D
+                {
+                    Mesh = new TorusMesh { InnerRadius = reach * 0.55f, OuterRadius = reach * 0.88f },
+                    Position = new Vector3((float)ev.X, 0.72f, (float)ev.Z),
+                    Scale = new Vector3(1f, 0.08f, 0.65f),
+                    MaterialOverride = mat,
+                };
+                AddChild(mesh);
+                _slashes.Add(new SlashFx
+                {
+                    Mesh = mesh,
+                    Mat = mat,
+                    BaseYaw = -(float)ev.Angle,
+                    SweepDir = (ev.ComboStep % 2 == 0) ? -1f : 1f,
+                    Duration = ev.ComboStep == 3 ? 0.26f : 0.18f,
+                });
+            }
+        }
+    }
+
+    public void Sync(GameState state, GameDatabase db, float dt)
     {
         SyncTelegraphs(state);
         SyncSpells(state, db);
         SyncProjectiles(state);
         SyncHazards(state);
         SyncLoot(state);
+        UpdateSlashes(dt);
+    }
+
+    private void UpdateSlashes(float dt)
+    {
+        for (int i = _slashes.Count - 1; i >= 0; i--)
+        {
+            var s = _slashes[i];
+            s.Elapsed += dt;
+            float t = s.Elapsed / s.Duration;
+            if (t >= 1f)
+            {
+                s.Mesh.QueueFree();
+                _slashes.RemoveAt(i);
+                continue;
+            }
+            float sweep = Mathf.Lerp(-0.9f, 0.9f, t) * s.SweepDir;
+            s.Mesh.Rotation = new Vector3(0f, s.BaseYaw + sweep, 0f);
+            s.Mat.AlbedoColor = WithAlpha(s.Mat.Emission, (1f - t) * 0.85f);
+        }
     }
 
     private void SyncTelegraphs(GameState state)
@@ -41,7 +112,7 @@ public sealed partial class EffectsRenderer : Node3D
                     ? (Material)new ShaderMaterial { Shader = _telegraphShader }
                     : new StandardMaterial3D
                     {
-                        AlbedoColor = Color.FromHtml(t.Color) with { A = 0.45f },
+                        AlbedoColor = WithAlpha(Color.FromHtml(t.Color), 0.45f),
                         Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                         ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
                     };
@@ -61,14 +132,14 @@ public sealed partial class EffectsRenderer : Node3D
                 float halfLen = (float)(t.Radius * 0.5);
                 mesh.Position = new Vector3(
                     (float)(t.X + System.Math.Cos(t.Angle) * halfLen),
-                    0.08f,
+                    0.09f,
                     (float)(t.Z + System.Math.Sin(t.Angle) * halfLen));
                 mesh.Rotation = new Vector3(0, -(float)t.Angle, 0);
                 mesh.Scale = new Vector3((float)t.Radius, 1f, (float)t.Width);
             }
             else
             {
-                mesh.Position = new Vector3((float)t.X, 0.08f, (float)t.Z);
+                mesh.Position = new Vector3((float)t.X, 0.09f, (float)t.Z);
                 mesh.Rotation = new Vector3(0, -(float)t.Angle, 0);
                 float diam = (float)(t.Radius * 2.0);
                 mesh.Scale = new Vector3(diam, 1f, diam);
@@ -101,7 +172,7 @@ public sealed partial class EffectsRenderer : Node3D
                     ? (Material)new ShaderMaterial { Shader = _spellShader }
                     : new StandardMaterial3D
                     {
-                        AlbedoColor = Color.FromHtml(def?.Color ?? "#ff6b2b") with { A = 0.6f },
+                        AlbedoColor = WithAlpha(Color.FromHtml(def?.Color ?? "#ff6b2b"), 0.6f),
                         Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                         ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
                     };
@@ -191,7 +262,7 @@ public sealed partial class EffectsRenderer : Node3D
                     Mesh = new CylinderMesh { TopRadius = (float)hz.Radius, BottomRadius = (float)hz.Radius, Height = 0.06f },
                     MaterialOverride = new StandardMaterial3D
                     {
-                        AlbedoColor = Color.FromHtml(hz.Color) with { A = 0.45f },
+                        AlbedoColor = WithAlpha(Color.FromHtml(hz.Color), 0.45f),
                         Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                         EmissionEnabled = true,
                         Emission = Color.FromHtml(hz.Color),
@@ -217,7 +288,7 @@ public sealed partial class EffectsRenderer : Node3D
                 Color col = drop.Kind == "gold" ? Color.FromHtml("#ffd166") : Color.FromHtml("#60a5fa");
                 mesh = new MeshInstance3D
                 {
-                    Mesh = new SphereMesh { Radius = 0.2f, Height = 0.4f },
+                    Mesh = new SphereMesh { Radius = 0.22f, Height = 0.44f },
                     MaterialOverride = new StandardMaterial3D
                     {
                         AlbedoColor = col,
@@ -229,7 +300,7 @@ public sealed partial class EffectsRenderer : Node3D
                 AddChild(mesh);
                 _lootNodes[drop.Id] = mesh;
             }
-            mesh.Position = new Vector3((float)drop.X, (float)drop.Y + 0.22f, (float)drop.Z);
+            mesh.Position = new Vector3((float)drop.X, (float)drop.Y + 0.24f, (float)drop.Z);
         }
         PruneMissing(_lootNodes, active);
     }

@@ -4,10 +4,13 @@ using Godot;
 
 namespace Felingard.Godot;
 
-public sealed partial class UiController : CanvasLayer
+public partial class UiController : CanvasLayer
 {
     private GameEngine _engine = null!;
     private Camera3D _camera = null!;
+
+    // Pending spell queued by clicking a spell hotbar button (consumed cleanly in Main._Process)
+    private string? _pendingSpellId;
 
     // Root overlays
     private Control _root = null!;
@@ -25,6 +28,7 @@ public sealed partial class UiController : CanvasLayer
     private Label _zoneLabel = null!;
     private Label _questTitleLabel = null!;
     private Label _questDescLabel = null!;
+    private Label _compassLabel = null!;
     private PanelContainer _bossPanel = null!;
     private Label _bossNameLabel = null!;
     private ProgressBar _bossHpBar = null!;
@@ -61,6 +65,13 @@ public sealed partial class UiController : CanvasLayer
         || _engine.State.ActiveModal != "none"
         || _engine.State.Dialogue.Active;
 
+    public string? ConsumePendingSpell()
+    {
+        string? s = _pendingSpellId;
+        _pendingSpellId = null;
+        return s;
+    }
+
     public void Initialize(GameEngine engine, Camera3D camera)
     {
         _engine = engine;
@@ -81,11 +92,17 @@ public sealed partial class UiController : CanvasLayer
         BuildTitleScreen();
     }
 
+    private static Color WithAlpha(string hex, float alpha)
+    {
+        Color c = Color.FromHtml(hex);
+        return new Color(c.R, c.G, c.B, alpha);
+    }
+
     private static StyleBoxFlat MakeBox(string bgHex, string borderHex, int radius = 8, int pad = 10, float alpha = 0.92f)
     {
         var sb = new StyleBoxFlat
         {
-            BgColor = Color.FromHtml(bgHex) with { A = alpha },
+            BgColor = WithAlpha(bgHex, alpha),
             BorderColor = Color.FromHtml(borderHex),
         };
         sb.SetBorderWidthAll(2);
@@ -100,6 +117,7 @@ public sealed partial class UiController : CanvasLayer
         {
             ShowPercentage = false,
             CustomMinimumSize = new Vector2(180f, height),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         bar.AddThemeStyleboxOverride("background", MakeBox("#141923", "#2d3748", 5, 0, 0.95f));
         var fill = new StyleBoxFlat { BgColor = Color.FromHtml(fillHex) };
@@ -117,7 +135,7 @@ public sealed partial class UiController : CanvasLayer
         var center = new CenterContainer();
         _titleOverlay.AddChild(center);
 
-        var card = new PanelContainer { CustomMinimumSize = new Vector2(460f, 360f) };
+        var card = new PanelContainer { CustomMinimumSize = new Vector2(480f, 380f) };
         card.AddThemeStyleboxOverride("panel", MakeBox("#141d30", "#e5b85c", 14, 28, 0.96f));
         center.AddChild(card);
 
@@ -170,36 +188,41 @@ public sealed partial class UiController : CanvasLayer
         _hudRoot.SetAnchorsPreset(Control.LayoutPreset.FullRect);
         _root.AddChild(_hudRoot);
 
-        // Top-left hero stats panel
-        var statsPanel = new PanelContainer { Position = new Vector2(16, 16), CustomMinimumSize = new Vector2(265, 0) };
+        // Top-left hero stats panel (non-interactive, click-through)
+        var statsPanel = new PanelContainer
+        {
+            Position = new Vector2(16, 16),
+            CustomMinimumSize = new Vector2(275, 0),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
         statsPanel.AddThemeStyleboxOverride("panel", MakeBox("#101827", "#c49a45", 10, 12));
         _hudRoot.AddChild(statsPanel);
 
-        var sv = new VBoxContainer();
+        var sv = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         sv.AddThemeConstantOverride("separation", 5);
         statsPanel.AddChild(sv);
 
-        _heroHeaderLabel = new Label { Text = "Niv. 1  |  50 Or" };
+        _heroHeaderLabel = new Label { Text = "Niv. 1  |  50 Or", MouseFilter = Control.MouseFilterEnum.Ignore };
         _heroHeaderLabel.AddThemeFontSizeOverride("font_size", 15);
         _heroHeaderLabel.AddThemeColorOverride("font_color", Color.FromHtml("#ffd166"));
         sv.AddChild(_heroHeaderLabel);
 
         _hpBar = MakeBar("#ef4444", 16f);
         sv.AddChild(_hpBar);
-        _hpLabel = new Label { Text = "PV 100 / 100" };
+        _hpLabel = new Label { Text = "PV 100 / 100", MouseFilter = Control.MouseFilterEnum.Ignore };
         _hpLabel.AddThemeFontSizeOverride("font_size", 12);
         sv.AddChild(_hpLabel);
 
         _mpBar = MakeBar("#3b82f6", 13f);
         sv.AddChild(_mpBar);
-        _mpLabel = new Label { Text = "PM 100 / 100" };
+        _mpLabel = new Label { Text = "PM 100 / 100", MouseFilter = Control.MouseFilterEnum.Ignore };
         _mpLabel.AddThemeFontSizeOverride("font_size", 12);
         sv.AddChild(_mpLabel);
 
         _xpBar = MakeBar("#a855f7", 8f);
         sv.AddChild(_xpBar);
 
-        _zoneLabel = new Label { Text = "Île de Félingard" };
+        _zoneLabel = new Label { Text = "Île de Félingard", MouseFilter = Control.MouseFilterEnum.Ignore };
         _zoneLabel.AddThemeFontSizeOverride("font_size", 12);
         _zoneLabel.AddThemeColorOverride("font_color", Color.FromHtml("#93c5fd"));
         sv.AddChild(_zoneLabel);
@@ -207,42 +230,59 @@ public sealed partial class UiController : CanvasLayer
         // Top-right quest & quick menu bar
         var rightVbox = new VBoxContainer
         {
-            AnchorLeft = 1f, AnchorRight = 1f, OffsetLeft = -336f, OffsetRight = -16f, OffsetTop = 16f,
+            AnchorLeft = 1f, AnchorRight = 1f, OffsetLeft = -356f, OffsetRight = -16f, OffsetTop = 16f,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         rightVbox.AddThemeConstantOverride("separation", 8);
         _hudRoot.AddChild(rightVbox);
 
-        var btnRow = new HBoxContainer();
+        var btnRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         btnRow.AddThemeConstantOverride("separation", 6);
-        btnRow.AddChild(MakeSmallButton("Inv [I]", () => _engine.ToggleModal("inventory")));
-        btnRow.AddChild(MakeSmallButton("Quêtes", () => _engine.ToggleModal("quests")));
-        btnRow.AddChild(MakeSmallButton("Forge", () => _engine.ToggleModal("forge")));
-        btnRow.AddChild(MakeSmallButton("Carte [M]", () => _engine.ToggleModal("map")));
-        btnRow.AddChild(MakeSmallButton("Pause", () => _engine.ToggleModal("pause")));
+        btnRow.AddChild(MakeHudButton("Inv [I]", () => _engine.ToggleModal("inventory")));
+        btnRow.AddChild(MakeHudButton("Quêtes", () => _engine.ToggleModal("quests")));
+        btnRow.AddChild(MakeHudButton("Forge", () => _engine.ToggleModal("forge")));
+        btnRow.AddChild(MakeHudButton("Carte [M]", () => _engine.ToggleModal("map")));
+        btnRow.AddChild(MakeHudButton("Pause", () => _engine.ToggleModal("pause")));
         rightVbox.AddChild(btnRow);
 
-        var questPanel = new PanelContainer();
+        var questPanel = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         questPanel.AddThemeStyleboxOverride("panel", MakeBox("#101827", "#64748b", 8, 10, 0.85f));
-        var qv = new VBoxContainer();
-        _questTitleLabel = new Label { Text = "Quête" };
+        var qv = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        qv.AddThemeConstantOverride("separation", 4);
+        _questTitleLabel = new Label { Text = "Quête", MouseFilter = Control.MouseFilterEnum.Ignore };
         _questTitleLabel.AddThemeFontSizeOverride("font_size", 13);
         _questTitleLabel.AddThemeColorOverride("font_color", Color.FromHtml("#fcd34d"));
-        _questDescLabel = new Label { Text = "", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _questDescLabel = new Label
+        {
+            Text = "",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
         _questDescLabel.AddThemeFontSizeOverride("font_size", 12);
+        _compassLabel = new Label
+        {
+            Text = "",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _compassLabel.AddThemeFontSizeOverride("font_size", 11);
+        _compassLabel.AddThemeColorOverride("font_color", Color.FromHtml("#38bdf8"));
         qv.AddChild(_questTitleLabel);
         qv.AddChild(_questDescLabel);
+        qv.AddChild(_compassLabel);
         questPanel.AddChild(qv);
         rightVbox.AddChild(questPanel);
 
-        // Top-center Boss HP bar
+        // Top-center Boss HP bar (click-through)
         _bossPanel = new PanelContainer
         {
             AnchorLeft = 0.5f, AnchorRight = 0.5f, OffsetLeft = -220f, OffsetRight = 220f, OffsetTop = 16f,
             Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         _bossPanel.AddThemeStyleboxOverride("panel", MakeBox("#1e1014", "#f97316", 10, 10));
-        var bv = new VBoxContainer();
-        _bossNameLabel = new Label { HorizontalAlignment = HorizontalAlignment.Center };
+        var bv = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        _bossNameLabel = new Label { HorizontalAlignment = HorizontalAlignment.Center, MouseFilter = Control.MouseFilterEnum.Ignore };
         _bossNameLabel.AddThemeFontSizeOverride("font_size", 16);
         _bossNameLabel.AddThemeColorOverride("font_color", Color.FromHtml("#fdba74"));
         _bossHpBar = MakeBar("#ea580c", 18f);
@@ -251,37 +291,40 @@ public sealed partial class UiController : CanvasLayer
         _bossPanel.AddChild(bv);
         _hudRoot.AddChild(_bossPanel);
 
-        // Interact badge
+        // Interact badge (click-through so it never blocks clicking enemies nearby)
         _interactPanel = new PanelContainer
         {
             AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 1f, AnchorBottom = 1f,
-            OffsetLeft = -180f, OffsetRight = 180f, OffsetTop = -142f, OffsetBottom = -102f,
+            OffsetLeft = -190f, OffsetRight = 190f, OffsetTop = -142f, OffsetBottom = -102f,
             Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         _interactPanel.AddThemeStyleboxOverride("panel", MakeBox("#172554", "#60a5fa", 8, 8));
-        _interactLabel = new Label { HorizontalAlignment = HorizontalAlignment.Center };
+        _interactLabel = new Label { HorizontalAlignment = HorizontalAlignment.Center, MouseFilter = Control.MouseFilterEnum.Ignore };
         _interactLabel.AddThemeFontSizeOverride("font_size", 14);
         _interactPanel.AddChild(_interactLabel);
         _hudRoot.AddChild(_interactPanel);
 
-        // Toast banner
+        // Toast banner (click-through)
         _toastPanel = new PanelContainer
         {
-            AnchorLeft = 0.5f, AnchorRight = 0.5f, OffsetLeft = -210f, OffsetRight = 210f, OffsetTop = 92f,
+            AnchorLeft = 0.5f, AnchorRight = 0.5f, OffsetLeft = -220f, OffsetRight = 220f, OffsetTop = 92f,
             Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         _toastPanel.AddThemeStyleboxOverride("panel", MakeBox("#142238", "#ffd166", 8, 8));
-        _toastLabel = new Label { HorizontalAlignment = HorizontalAlignment.Center };
+        _toastLabel = new Label { HorizontalAlignment = HorizontalAlignment.Center, MouseFilter = Control.MouseFilterEnum.Ignore };
         _toastLabel.AddThemeFontSizeOverride("font_size", 14);
         _toastLabel.AddThemeColorOverride("font_color", Color.FromHtml("#fef08a"));
         _toastPanel.AddChild(_toastLabel);
         _hudRoot.AddChild(_toastPanel);
 
-        // Bottom-center 7-spell hotbar
+        // Bottom-center 7-spell hotbar (buttons never hold keyboard focus!)
         var hotbarPanel = new PanelContainer
         {
             AnchorLeft = 0.5f, AnchorRight = 0.5f, AnchorTop = 1f, AnchorBottom = 1f,
-            OffsetLeft = -335f, OffsetRight = 335f, OffsetTop = -84f, OffsetBottom = -14f,
+            OffsetLeft = -345f, OffsetRight = 345f, OffsetTop = -84f, OffsetBottom = -14f,
+            MouseFilter = Control.MouseFilterEnum.Stop,
         };
         hotbarPanel.AddThemeStyleboxOverride("panel", MakeBox("#0f172a", "#c49a45", 10, 8, 0.9f));
         var hbox = new HBoxContainer();
@@ -296,17 +339,19 @@ public sealed partial class UiController : CanvasLayer
             var btn = new Button
             {
                 Text = $"[{idx}] {sp.Name.Split('-')[0]}",
-                CustomMinimumSize = new Vector2(86f, 38f),
+                CustomMinimumSize = new Vector2(88f, 38f),
                 TooltipText = $"{sp.Name} ({sp.MpCost} PM) - {sp.ShortDesc}",
+                FocusMode = Control.FocusModeEnum.None,
             };
             btn.AddThemeFontSizeOverride("font_size", 11);
-            btn.Pressed += () =>
+            btn.Pressed += () => _pendingSpellId = sId;
+
+            var cd = new Label
             {
-                var input = new InputState();
-                input.SpellPressed[sId] = true;
-                _engine.Step(0.001, input);
+                Text = $"{sp.MpCost} PM",
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
             };
-            var cd = new Label { Text = $"{sp.MpCost} PM", HorizontalAlignment = HorizontalAlignment.Center };
             cd.AddThemeFontSizeOverride("font_size", 10);
             cd.AddThemeColorOverride("font_color", Color.FromHtml("#93c5fd"));
             cell.AddChild(btn);
@@ -334,7 +379,7 @@ public sealed partial class UiController : CanvasLayer
         _dialogueSpeaker.AddThemeColorOverride("font_color", Color.FromHtml("#ffd166"));
         _dialogueBody = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart, CustomMinimumSize = new Vector2(0, 74f) };
         _dialogueBody.AddThemeFontSizeOverride("font_size", 15);
-        var nextBtn = MakeSmallButton("Continuer [E / Espace]", () => _engine.AdvanceDialogue());
+        var nextBtn = MakeHudButton("Continuer [E / Espace]", () => _engine.AdvanceDialogue());
         dv.AddChild(_dialogueSpeaker);
         dv.AddChild(_dialogueBody);
         dv.AddChild(nextBtn);
@@ -351,7 +396,7 @@ public sealed partial class UiController : CanvasLayer
         var center = new CenterContainer();
         _modalOverlay.AddChild(center);
 
-        var card = new PanelContainer { CustomMinimumSize = new Vector2(680f, 470f) };
+        var card = new PanelContainer { CustomMinimumSize = new Vector2(700f, 480f) };
         card.AddThemeStyleboxOverride("panel", MakeBox("#111a2c", "#d9a441", 12, 18, 0.97f));
         center.AddChild(card);
 
@@ -363,7 +408,7 @@ public sealed partial class UiController : CanvasLayer
         _modalTitle = new Label { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _modalTitle.AddThemeFontSizeOverride("font_size", 22);
         _modalTitle.AddThemeColorOverride("font_color", Color.FromHtml("#ffd166"));
-        var closeBtn = MakeSmallButton("Fermer [Échap]", () =>
+        var closeBtn = MakeHudButton("Fermer [Échap]", () =>
         {
             if (_engine.State.ScreenMode == "paused") _engine.ToggleModal("pause");
             else _engine.State.ActiveModal = "none";
@@ -372,7 +417,7 @@ public sealed partial class UiController : CanvasLayer
         header.AddChild(closeBtn);
         outer.AddChild(header);
 
-        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(0, 380f) };
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(0, 390f) };
         _modalBody = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _modalBody.AddThemeConstantOverride("separation", 8);
         scroll.AddChild(_modalBody);
@@ -423,7 +468,7 @@ public sealed partial class UiController : CanvasLayer
             : (_engine.Db.DungeonsFile.Dungeons.TryGetValue(s.ZoneId, out var dd) ? dd.Name : s.ZoneId);
         _zoneLabel.Text = locName;
 
-        // Active quest tracker
+        // Active quest tracker + live directional compass
         if (!string.IsNullOrEmpty(s.TrackedQuestId)
             && s.Quests.TryGetValue(s.TrackedQuestId, out var qp)
             && _engine.Db.Quests.TryGetValue(s.TrackedQuestId, out var qd)
@@ -438,6 +483,22 @@ public sealed partial class UiController : CanvasLayer
             _questTitleLabel.Text = "Aventure Libre";
             _questDescLabel.Text = "Explorez les 8 îles de Félingard !";
         }
+
+        double refX = s.Ship.IsSailing ? s.Ship.X : p.X;
+        double refZ = s.Ship.IsSailing ? s.Ship.Z : p.Z;
+        var compassParts = new List<string>();
+        if (s.QuestMarker != null && s.QuestMarker.ZoneId == s.ZoneId)
+        {
+            string dir = FormatDirection(refX, refZ, s.QuestMarker.X, s.QuestMarker.Z, out double dist);
+            compassParts.Add($"Objectif : {dir} ({dist:F0}m)");
+        }
+        if (s.ZoneId == "overworld" && !s.Ship.IsSailing)
+        {
+            string sDir = FormatDirection(refX, refZ, s.Ship.X, s.Ship.Z, out double sDist);
+            compassParts.Add($"Navire : {sDir} ({sDist:F0}m)");
+        }
+        _compassLabel.Text = string.Join("  |  ", compassParts);
+        _compassLabel.Visible = compassParts.Count > 0;
 
         // Boss bar
         var boss = s.Enemies.FirstOrDefault(e => e.IsBoss && e.State != "dead" && e.Aggroed);
@@ -490,6 +551,29 @@ public sealed partial class UiController : CanvasLayer
         {
             _renderedModalKey = "";
         }
+    }
+
+    private static string FormatDirection(double fromX, double fromZ, double toX, double toZ, out double dist)
+    {
+        double dx = toX - fromX;
+        double dz = toZ - fromZ;
+        dist = Math.Sqrt(dx * dx + dz * dz);
+        if (dist < 2.5) return "Ici";
+        // -Z is North, +Z is South, +X is East, -X is West
+        double deg = Math.Atan2(dx, -dz) * (180.0 / Math.PI);
+        if (deg < 0) deg += 360.0;
+        int sector = (int)Math.Round(deg / 45.0) % 8;
+        return sector switch
+        {
+            0 => "Nord",
+            1 => "Nord-Est",
+            2 => "Est",
+            3 => "Sud-Est",
+            4 => "Sud",
+            5 => "Sud-Ouest",
+            6 => "Ouest",
+            _ => "Nord-Ouest",
+        };
     }
 
     private void PopulateModal(string key)
@@ -572,12 +656,15 @@ public sealed partial class UiController : CanvasLayer
 
             case "map":
                 _modalTitle.Text = "Carte de l'Archipel de Félingard (8 Îles)";
-                AddSectionLabel($"Position Héros : ({p.X:F0}, {p.Z:F0})  |  Navire : ({s.Ship.X:F0}, {s.Ship.Z:F0})");
+                double rx = s.Ship.IsSailing ? s.Ship.X : p.X;
+                double rz = s.Ship.IsSailing ? s.Ship.Z : p.Z;
+                AddSectionLabel($"Position : ({rx:F0}, {rz:F0})  |  Navire : ({s.Ship.X:F0}, {s.Ship.Z:F0})");
                 foreach (string islId in GameConstants.AllIslandIds)
                 {
                     var prof = _engine.Shoreline.GetProfile(islId);
-                    bool current = s.IslandId == islId && s.ZoneId == "overworld";
-                    AddSectionLabel($"{(current ? "★ " : "• ")}{prof.Name} — Centre ({prof.CenterX:F0}, {prof.CenterZ:F0}), Rayon {prof.BaseRadius:F0}m");
+                    bool current = s.IslandId == islId && s.ZoneId == "overworld" && !s.Ship.IsSailing;
+                    string dir = FormatDirection(rx, rz, prof.CenterX, prof.CenterZ, out double dist);
+                    AddSectionLabel($"{(current ? "★ " : "• ")}{prof.Name} — {dir} ({dist:F0}m)");
                 }
                 break;
 
@@ -618,7 +705,7 @@ public sealed partial class UiController : CanvasLayer
         var row = new HBoxContainer();
         var lbl = new Label { Text = text, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, AutowrapMode = TextServer.AutowrapMode.WordSmart };
         lbl.AddThemeFontSizeOverride("font_size", 13);
-        var btn = MakeSmallButton(actionLabel, onClick);
+        var btn = MakeHudButton(actionLabel, onClick);
         btn.Disabled = disabled;
         row.AddChild(lbl);
         row.AddChild(btn);
@@ -627,16 +714,26 @@ public sealed partial class UiController : CanvasLayer
 
     private static Button MakeActionButton(string text, string bgHex, Action onClick)
     {
-        var btn = new Button { Text = text, CustomMinimumSize = new Vector2(0, 42f) };
+        var btn = new Button
+        {
+            Text = text,
+            CustomMinimumSize = new Vector2(0, 42f),
+            FocusMode = Control.FocusModeEnum.None,
+        };
         btn.AddThemeFontSizeOverride("font_size", 16);
         btn.AddThemeStyleboxOverride("normal", MakeBox(bgHex, "#fde68a", 8, 10));
         btn.Pressed += onClick;
         return btn;
     }
 
-    private static Button MakeSmallButton(string text, Action onClick)
+    private static Button MakeHudButton(string text, Action onClick)
     {
-        var btn = new Button { Text = text, CustomMinimumSize = new Vector2(64f, 30f) };
+        var btn = new Button
+        {
+            Text = text,
+            CustomMinimumSize = new Vector2(64f, 30f),
+            FocusMode = Control.FocusModeEnum.None,
+        };
         btn.AddThemeFontSizeOverride("font_size", 12);
         btn.Pressed += onClick;
         return btn;

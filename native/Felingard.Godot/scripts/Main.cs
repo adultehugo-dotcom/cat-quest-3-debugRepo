@@ -5,7 +5,7 @@ using Godot;
 
 namespace Felingard.Godot;
 
-public sealed partial class Main : Node3D
+public partial class Main : Node3D
 {
     private GameEngine _engine = null!;
     private Camera3D _camera = null!;
@@ -21,6 +21,9 @@ public sealed partial class Main : Node3D
 
     private float _cameraZoom = 1.0f;
     private float _cameraShake;
+    private string _cameraSnappedZone = "";
+    private string _lastScreenMode = "";
+    private bool _lastLightingDungeon;
 
     public override void _Ready()
     {
@@ -54,6 +57,11 @@ public sealed partial class Main : Node3D
         _ui = new UiController { Name = "UiController" };
         AddChild(_ui);
         _ui.Initialize(_engine, _camera);
+
+        // Snap camera immediately so startup never sweeps wildly from (0,0,0)
+        UpdateCamera(0f, snap: true);
+        _cameraSnappedZone = _engine.State.ZoneId;
+        _lastScreenMode = _engine.State.ScreenMode;
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -70,7 +78,8 @@ public sealed partial class Main : Node3D
     public override void _Process(double delta)
     {
         float dt = (float)delta;
-        var input = _inputBridge.Poll(_camera, GetViewport(), _ui.IsUiBlockingGameplay);
+        string? queuedSpell = _ui.ConsumePendingSpell();
+        var input = _inputBridge.Poll(_camera, GetViewport(), _ui.IsUiBlockingGameplay, queuedSpell);
         _engine.Step(delta, input);
 
         var events = _engine.ConsumeEvents();
@@ -82,13 +91,21 @@ public sealed partial class Main : Node3D
                 _cameraShake = Mathf.Max(_cameraShake, 0.14f);
         }
 
+        bool snapCamera = _cameraSnappedZone != _engine.State.ZoneId || _lastScreenMode != _engine.State.ScreenMode;
+        if (snapCamera)
+        {
+            _cameraSnappedZone = _engine.State.ZoneId;
+            _lastScreenMode = _engine.State.ScreenMode;
+        }
+
         UpdateLightingForZone();
-        UpdateCamera(dt);
+        UpdateCamera(dt, snapCamera);
 
         _worldRenderer.SyncZone(_engine.State, _engine.Db);
         _shipRenderer.Sync(_engine.State);
         _entityRenderer.Sync(_engine.State, _engine.Db);
-        _effectsRenderer.Sync(_engine.State, _engine.Db);
+        _effectsRenderer.SpawnEventVfx(events);
+        _effectsRenderer.Sync(_engine.State, _engine.Db, dt);
         _audio.UpdateMusic(_engine.GetRecommendedMusicTheme());
         _audio.HandleEvents(events);
         _ui.Sync(dt, events);
@@ -106,13 +123,15 @@ public sealed partial class Main : Node3D
         var env = new global::Godot.Environment
         {
             BackgroundMode = global::Godot.Environment.BGMode.Sky,
+            BackgroundColor = Color.FromHtml("#0b0e18"),
             Sky = new Sky { SkyMaterial = skyMat },
             AmbientLightSource = global::Godot.Environment.AmbientSource.Sky,
+            AmbientLightColor = Color.FromHtml("#64748b"),
             AmbientLightEnergy = 0.72f,
             TonemapMode = global::Godot.Environment.ToneMapper.Aces,
             GlowEnabled = true,
-            GlowIntensity = 0.45f,
-            GlowBloom = 0.15f,
+            GlowIntensity = 0.42f,
+            GlowBloom = 0.14f,
         };
         _worldEnv = new WorldEnvironment { Name = "WorldEnvironment", Environment = env };
         AddChild(_worldEnv);
@@ -121,7 +140,7 @@ public sealed partial class Main : Node3D
         {
             Name = "SunLight",
             LightColor = Color.FromHtml("#fff4dc"),
-            LightEnergy = 1.45f,
+            LightEnergy = 1.42f,
             ShadowEnabled = true,
             RotationDegrees = new Vector3(-52f, 34f, 0f),
         };
@@ -144,11 +163,26 @@ public sealed partial class Main : Node3D
     private void UpdateLightingForZone()
     {
         bool isDungeon = _engine.State.ZoneId != "overworld";
-        _sunLight.LightEnergy = isDungeon ? 0.42f : 1.45f;
-        _worldEnv.Environment.AmbientLightEnergy = isDungeon ? 0.35f : 0.72f;
+        if (isDungeon == _lastLightingDungeon && _worldEnv.Environment != null) return;
+        _lastLightingDungeon = isDungeon;
+
+        _sunLight.LightEnergy = isDungeon ? 0.55f : 1.42f;
+        _sunLight.LightColor = isDungeon ? Color.FromHtml("#c7d2fe") : Color.FromHtml("#fff4dc");
+
+        var env = _worldEnv.Environment;
+        if (env != null)
+        {
+            env.BackgroundMode = isDungeon
+                ? global::Godot.Environment.BGMode.Color
+                : global::Godot.Environment.BGMode.Sky;
+            env.AmbientLightSource = isDungeon
+                ? global::Godot.Environment.AmbientSource.Color
+                : global::Godot.Environment.AmbientSource.Sky;
+            env.AmbientLightEnergy = isDungeon ? 0.52f : 0.72f;
+        }
     }
 
-    private void UpdateCamera(float dt)
+    private void UpdateCamera(float dt, bool snap = false)
     {
         var s = _engine.State;
         Vector3 focus = s.Ship.IsSailing
@@ -159,7 +193,7 @@ public sealed partial class Main : Node3D
         float zoom = _cameraZoom * sailMult;
         Vector3 desiredPos = focus + new Vector3(0f, 15.5f * zoom, 15.0f * zoom);
 
-        if (_cameraShake > 0f)
+        if (_cameraShake > 0f && !snap)
         {
             _cameraShake = Mathf.Max(0f, _cameraShake - dt * 1.8f);
             desiredPos += new Vector3(
@@ -168,9 +202,18 @@ public sealed partial class Main : Node3D
                 (float)GD.RandRange(-1.0, 1.0) * _cameraShake);
         }
 
-        float smooth = 1f - Mathf.Exp(-7.5f * dt);
-        _camera.Position = _camera.Position.Lerp(desiredPos, smooth);
-        _camera.LookAt(focus, Vector3.Up);
+        if (snap || dt <= 0f)
+        {
+            _camera.Position = desiredPos;
+        }
+        else
+        {
+            float smooth = 1f - Mathf.Exp(-7.5f * dt);
+            _camera.Position = _camera.Position.Lerp(desiredPos, smooth);
+        }
+
+        if (_camera.Position.DistanceSquaredTo(focus) > 0.01f)
+            _camera.LookAt(focus, Vector3.Up);
     }
 
     private static GameDatabase LoadGameDatabaseFromRes()

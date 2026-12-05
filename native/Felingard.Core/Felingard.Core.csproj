@@ -1,10 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <Configurations>Debug;Release;ExportDebug;ExportRelease</Configurations>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>12.0</LangVersion>
     <RootNamespace>Felingard.Core</RootNamespace>
     <AssemblyName>Felingard.Core</AssemblyName>
+    <Optimize Condition="'$(Configuration)' == 'Release' Or '$(Configuration)' == 'ExportRelease'">true</Optimize>
   </PropertyGroup>
 </Project>

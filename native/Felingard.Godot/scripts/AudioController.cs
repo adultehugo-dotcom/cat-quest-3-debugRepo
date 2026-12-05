@@ -4,14 +4,54 @@ using Godot;
 
 namespace Felingard.Godot;
 
-public sealed partial class AudioController : Node
+public partial class AudioController : Node
 {
+    private sealed class MusicEntry
+    {
+        public required string Path { get; init; }
+        public bool Loop { get; init; } = true;
+        public float DefaultGain { get; init; } = 0.9f;
+    }
+
+    private sealed class SfxGroupEntry
+    {
+        public required List<string> Variants { get; init; }
+        public float DefaultGain { get; init; } = 0.78f;
+        public float PitchJitter { get; init; } = 0.04f;
+        public int MinIntervalMs { get; init; } = 40;
+    }
+
     private AudioStreamPlayer _musicPlayer = null!;
     private readonly List<AudioStreamPlayer> _sfxPool = new();
     private int _sfxCursor;
     private string _currentTheme = "";
-    private readonly Dictionary<string, string> _musicPaths = new();
-    private readonly Dictionary<string, List<string>> _sfxPaths = new();
+
+    private readonly Dictionary<string, MusicEntry> _musicTracks = new();
+    private readonly Dictionary<string, SfxGroupEntry> _sfxGroups = new();
+    private readonly Dictionary<string, string> _aliases = new();
+    private readonly Dictionary<string, ulong> _lastPlayedMs = new();
+    private readonly Dictionary<string, AudioStream> _streamCache = new();
+
+    // Maps every SfxId emitted by Felingard.Core simulation onto real audio_manifest.json sfxGroups
+    private static readonly Dictionary<string, string> CoreSfxAliases = new()
+    {
+        ["hit_melee"] = "impact_generic",
+        ["hit_crit"] = "impact_crit",
+        ["dodge_roll"] = "combat_dodge_whoosh",
+        ["perfect_dodge"] = "combat_perfect_dodge",
+        ["player_hit"] = "combat_player_hurt",
+        ["defeat"] = "combat_hero_death",
+        ["enemy_death"] = "monster_death",
+        ["swing_bow"] = "weapon_bow_release",
+        ["forge_hammer"] = "ui_forge_upgrade",
+        ["stagger_break"] = "boss_stagger_break",
+        ["telegraph_impact"] = "impact_stone_ice",
+        ["heal"] = "combat_spell_healing_paw",
+        ["quest_accept"] = "ui_special_interact",
+        ["quest_step"] = "ui_interact",
+        ["quest_complete"] = "loot_victory_fanfare",
+        ["boss_defeated"] = "loot_victory_fanfare",
+    };
 
     public void Initialize()
     {
@@ -22,9 +62,9 @@ public sealed partial class AudioController : Node
         _musicPlayer = new AudioStreamPlayer { Name = "MusicPlayer", Bus = "Music", VolumeDb = -6f };
         AddChild(_musicPlayer);
 
-        for (int i = 0; i < 10; i++)
+        for (int i = 0; i < 16; i++)
         {
-            var sfx = new AudioStreamPlayer { Name = $"Sfx_{i}", Bus = "SFX", VolumeDb = -4f };
+            var sfx = new AudioStreamPlayer { Name = $"Sfx_{i}", Bus = "SFX", VolumeDb = -3f };
             AddChild(sfx);
             _sfxPool.Add(sfx);
         }
@@ -43,6 +83,9 @@ public sealed partial class AudioController : Node
 
     private void LoadManifest()
     {
+        foreach (var kv in CoreSfxAliases)
+            _aliases[kv.Key] = kv.Value;
+
         const string manifestPath = "res://data/audio_manifest.json";
         if (!global::Godot.FileAccess.FileExists(manifestPath)) return;
         try
@@ -55,14 +98,22 @@ public sealed partial class AudioController : Node
             {
                 foreach (var prop in musicEl.EnumerateObject())
                 {
-                    if (prop.Value.TryGetProperty("path", out var pEl) && pEl.GetString() is string p)
-                        _musicPaths[prop.Name] = $"res://{p}";
+                    if (!prop.Value.TryGetProperty("path", out var pEl) || pEl.GetString() is not string p) continue;
+                    bool loop = !prop.Value.TryGetProperty("loop", out var lEl) || lEl.GetBoolean();
+                    float gain = prop.Value.TryGetProperty("defaultGain", out var gEl) ? (float)gEl.GetDouble() : 0.9f;
+                    _musicTracks[prop.Name] = new MusicEntry
+                    {
+                        Path = $"res://{p}",
+                        Loop = loop,
+                        DefaultGain = gain,
+                    };
                 }
             }
 
-            if (doc.RootElement.TryGetProperty("sfxLibrary", out var sfxEl))
+            // Parse the actual "sfxGroups" object from audio_manifest.json
+            if (doc.RootElement.TryGetProperty("sfxGroups", out var groupsEl))
             {
-                foreach (var prop in sfxEl.EnumerateObject())
+                foreach (var prop in groupsEl.EnumerateObject())
                 {
                     var list = new List<string>();
                     if (prop.Value.TryGetProperty("variants", out var varsEl) && varsEl.ValueKind == JsonValueKind.Array)
@@ -77,7 +128,29 @@ public sealed partial class AudioController : Node
                     {
                         list.Add($"res://{p}");
                     }
-                    if (list.Count > 0) _sfxPaths[prop.Name] = list;
+
+                    if (list.Count > 0)
+                    {
+                        float gain = prop.Value.TryGetProperty("defaultGain", out var gEl) ? (float)gEl.GetDouble() : 0.78f;
+                        float pitchJitter = prop.Value.TryGetProperty("pitchJitter", out var pjEl) ? (float)pjEl.GetDouble() : 0.04f;
+                        int minInterval = prop.Value.TryGetProperty("minIntervalMs", out var miEl) ? miEl.GetInt32() : 40;
+                        _sfxGroups[prop.Name] = new SfxGroupEntry
+                        {
+                            Variants = list,
+                            DefaultGain = gain,
+                            PitchJitter = pitchJitter,
+                            MinIntervalMs = minInterval,
+                        };
+                    }
+                }
+            }
+
+            if (doc.RootElement.TryGetProperty("legacySfxToGroup", out var legacyEl))
+            {
+                foreach (var prop in legacyEl.EnumerateObject())
+                {
+                    if (prop.Value.GetString() is string groupName && !string.IsNullOrEmpty(groupName))
+                        _aliases[prop.Name] = groupName;
                 }
             }
         }
@@ -85,6 +158,15 @@ public sealed partial class AudioController : Node
         {
             GD.PrintErr($"[AudioController] Failed reading audio manifest: {ex.Message}");
         }
+    }
+
+    private AudioStream? LoadStreamCached(string resPath)
+    {
+        if (_streamCache.TryGetValue(resPath, out var cached)) return cached;
+        if (!ResourceLoader.Exists(resPath)) return null;
+        var stream = ResourceLoader.Load<AudioStream>(resPath);
+        if (stream != null) _streamCache[resPath] = stream;
+        return stream;
     }
 
     public void UpdateMusic(string theme)
@@ -100,13 +182,18 @@ public sealed partial class AudioController : Node
         if (mapped == _currentTheme) return;
         _currentTheme = mapped;
 
-        if (!_musicPaths.TryGetValue(mapped, out string? resPath))
-            resPath = _musicPaths.GetValueOrDefault("overworld");
-        if (string.IsNullOrEmpty(resPath) || !ResourceLoader.Exists(resPath)) return;
+        if (!_musicTracks.TryGetValue(mapped, out var track))
+            _musicTracks.TryGetValue("overworld", out track);
+        if (track == null) return;
 
-        var stream = ResourceLoader.Load<AudioStream>(resPath);
+        var stream = LoadStreamCached(track.Path);
         if (stream == null) return;
+
+        if (stream is AudioStreamOggVorbis ogg)
+            ogg.Loop = track.Loop;
+
         _musicPlayer.Stream = stream;
+        _musicPlayer.VolumeDb = Mathf.LinearToDb(Mathf.Clamp(track.DefaultGain * 0.52f, 0.05f, 1.0f));
         _musicPlayer.Play();
     }
 
@@ -121,17 +208,32 @@ public sealed partial class AudioController : Node
 
     public void PlaySfx(string sfxId)
     {
-        if (!_sfxPaths.TryGetValue(sfxId, out var variants) || variants.Count == 0) return;
-        string path = variants[0];
-        if (!ResourceLoader.Exists(path)) return;
+        string resolved = sfxId;
+        if (!_sfxGroups.ContainsKey(resolved) && _aliases.TryGetValue(sfxId, out string? mapped))
+            resolved = mapped;
 
-        var stream = ResourceLoader.Load<AudioStream>(path);
+        if (!_sfxGroups.TryGetValue(resolved, out var group) || group.Variants.Count == 0) return;
+
+        ulong nowMs = Time.GetTicksMsec();
+        if (group.MinIntervalMs > 0
+            && _lastPlayedMs.TryGetValue(resolved, out ulong prevMs)
+            && (nowMs - prevMs) < (ulong)group.MinIntervalMs)
+        {
+            return;
+        }
+        _lastPlayedMs[resolved] = nowMs;
+
+        int variantIdx = group.Variants.Count == 1 ? 0 : (int)(GD.Randi() % (uint)group.Variants.Count);
+        string path = group.Variants[variantIdx];
+        var stream = LoadStreamCached(path);
         if (stream == null) return;
 
         var player = _sfxPool[_sfxCursor];
         _sfxCursor = (_sfxCursor + 1) % _sfxPool.Count;
         player.Stream = stream;
-        player.PitchScale = (float)GD.RandRange(0.95, 1.06);
+        player.VolumeDb = Mathf.LinearToDb(Mathf.Clamp(group.DefaultGain * 0.85f, 0.05f, 1.0f));
+        float jitter = Mathf.Max(0f, group.PitchJitter);
+        player.PitchScale = jitter > 0.001f ? (float)GD.RandRange(1.0 - jitter, 1.0 + jitter) : 1.0f;
         player.Play();
     }
 }

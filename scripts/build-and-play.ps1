@@ -7,12 +7,18 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+$env:DOTNET_NOLOGO = '1'
+$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
+
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $NativeDir = Join-Path $RepoRoot 'native'
 $GodotProjectDir = Join-Path $NativeDir 'Felingard.Godot'
+$GodotSlnPath = Join-Path $GodotProjectDir 'Felingard.Godot.sln'
 $BuildDir = Join-Path $NativeDir 'build'
 $ExePath = Join-Path $BuildDir 'LesChroniquesDeFelingard.exe'
 $HashFile = Join-Path $BuildDir '.build-hash'
+$LogFile = Join-Path $BuildDir 'last-build.log'
 
 $ToolchainRoot = Join-Path $env:LOCALAPPDATA 'FelingardToolchain'
 $DotnetDir = Join-Path $ToolchainRoot 'dotnet'
@@ -34,6 +40,67 @@ function Expand-ZipFast([string]$zipPath, [string]$destDir) {
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destDir)
 }
 
+function Invoke-NativeStep {
+    param(
+        [string]$Label,
+        [string]$FilePath,
+        [string[]]$Arguments,
+        [string]$WorkingDirectory = $RepoRoot,
+        [bool]$AllowNonZero = $false
+    )
+
+    $quotedArgs = ($Arguments | ForEach-Object {
+        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }) -join ' '
+
+    Add-Content -Path $LogFile -Value ("`n=== $Label ===`n> `"$FilePath`" $quotedArgs`n") -Encoding UTF8
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = $quotedArgs
+    $psi.WorkingDirectory = $WorkingDirectory
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+
+    $stdoutText = $stdoutTask.Result
+    $stderrText = $stderrTask.Result
+
+    if ($stdoutText) { Add-Content -Path $LogFile -Value $stdoutText -Encoding UTF8 }
+    if ($stderrText) { Add-Content -Path $LogFile -Value $stderrText -Encoding UTF8 }
+
+    if ($proc.ExitCode -ne 0 -and -not $AllowNonZero) {
+        Write-Host ""
+        Write-Host "[ERREUR] Echec de l'etape : $Label (code $($proc.ExitCode))" -ForegroundColor Red
+        $combined = ($stdoutText + "`n" + $stderrText) -split "`r?`n"
+        $errLines = $combined | Where-Object { $_ -match 'error CS|error MSB|ERROR:|SCRIPT ERROR|Failed|Echec' } | Select-Object -First 25
+        if ($errLines) {
+            foreach ($line in $errLines) {
+                Write-Host "  $line" -ForegroundColor Yellow
+            }
+        } else {
+            $tailLines = $combined | Where-Object { $_.Trim().Length -gt 0 } | Select-Object -Last 20
+            foreach ($line in $tailLines) {
+                Write-Host "  $line" -ForegroundColor Yellow
+            }
+        }
+        Write-Host ""
+        Write-Host "Journal complet : $LogFile" -ForegroundColor DarkGray
+        throw "Echec de l'etape : $Label (exit code $($proc.ExitCode))"
+    }
+
+    return $proc.ExitCode
+}
+
 function Get-SourceFingerprint {
     $sb = New-Object System.Text.StringBuilder
     $paths = @(
@@ -44,7 +111,8 @@ function Get-SourceFingerprint {
         (Join-Path $GodotProjectDir 'scenes'),
         (Join-Path $GodotProjectDir 'project.godot'),
         (Join-Path $GodotProjectDir 'export_presets.cfg'),
-        (Join-Path $GodotProjectDir 'Felingard.Godot.csproj')
+        (Join-Path $GodotProjectDir 'Felingard.Godot.csproj'),
+        (Join-Path $GodotProjectDir 'Felingard.Godot.sln')
     )
 
     foreach ($p in $paths) {
@@ -66,7 +134,8 @@ function Get-SourceFingerprint {
 
     $assetsSrc = Join-Path $RepoRoot 'public\assets'
     if (Test-Path $assetsSrc) {
-        $assetFiles = Get-ChildItem -Path $assetsSrc -Recurse -File
+        $assetFiles = Get-ChildItem -Path $assetsSrc -Recurse -File |
+            Where-Object { $_.FullName -notmatch '\\aistudio\\' -and $_.Extension -notin @('.md', '.txt') }
         if ($assetFiles) {
             $totalBytes = ($assetFiles | Measure-Object -Property Length -Sum).Sum
             [void]$sb.AppendLine("assets|$($assetFiles.Count)|$totalBytes")
@@ -78,10 +147,16 @@ function Get-SourceFingerprint {
     return ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '')
 }
 
+function Test-ExportComplete {
+    if (-not (Test-Path $ExePath)) { return $false }
+    $dll = Get-ChildItem -Path $BuildDir -Recurse -Filter 'Felingard.Godot.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+    return ($null -ne $dll)
+}
+
 $currentHash = Get-SourceFingerprint
 $previousHash = if (Test-Path $HashFile) { (Get-Content $HashFile -Raw).Trim() } else { '' }
 
-if (-not $ForceRebuild -and (Test-Path $ExePath) -and ($currentHash -eq $previousHash)) {
+if (-not $ForceRebuild -and (Test-ExportComplete) -and ($currentHash -eq $previousHash)) {
     if (-not $SkipLaunch) {
         Write-Step "Aucune modification detectee - lancement immediat du jeu..."
         Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
@@ -92,12 +167,19 @@ if (-not $ForceRebuild -and (Test-Path $ExePath) -and ($currentHash -eq $previou
 Write-Step "Mise a jour detectee - preparation de l'application native Windows..."
 New-Item -ItemType Directory -Force -Path $ToolchainRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
+Set-Content -Path $LogFile -Value "Felingard Native Build Log - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
+
+# Stop any running instance so Windows does not lock the .exe during export
+Get-Process -Name 'LesChroniquesDeFelingard' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 # 1. Ensure .NET 8 SDK (system or portable)
 $dotnetExe = $null
 $sysDotnet = Get-Command dotnet -ErrorAction SilentlyContinue
 if ($sysDotnet) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     $sdks = & dotnet --list-sdks 2>$null
+    $ErrorActionPreference = $prevEap
     if ($sdks -match '^8\.') {
         $dotnetExe = $sysDotnet.Source
     }
@@ -108,11 +190,17 @@ if (-not $dotnetExe) {
         Write-Step "Telechargement unique du SDK .NET 8 portable (aucune installation requise)..."
         $installScript = Join-Path $ToolchainRoot 'dotnet-install.ps1'
         Invoke-WebRequest -Uri 'https://dot.net/v1/dotnet-install.ps1' -OutFile $installScript
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $installScript -Channel 8.0 -InstallDir $DotnetDir | Out-Null
+        Invoke-NativeStep -Label 'Install .NET 8 portable' -FilePath 'powershell.exe' -Arguments @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installScript,
+            '-Channel', '8.0', '-InstallDir', $DotnetDir
+        )
     }
     $dotnetExe = $portableDotnet
     $env:DOTNET_ROOT = $DotnetDir
     $env:PATH = "$DotnetDir;$env:PATH"
+} else {
+    $dotnetRootDir = Split-Path -Parent $dotnetExe
+    if (-not $env:DOTNET_ROOT) { $env:DOTNET_ROOT = $dotnetRootDir }
 }
 Write-Step ".NET 8 pret : $dotnetExe"
 
@@ -157,36 +245,47 @@ if (-not (Test-Path $windowsTemplate)) {
     Remove-Item $tplExtract -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# 4. Sync game assets from public/assets into native/Felingard.Godot/assets (incremental mirror)
+# 4. Sync game assets incrementally (excluding non-game docs and preserving Godot .import files)
 $assetsSrc = Join-Path $RepoRoot 'public\assets'
 $assetsDst = Join-Path $GodotProjectDir 'assets'
 if (Test-Path $assetsSrc) {
     Write-Step "Synchronisation incrementale des assets (audio, 3D, sprites)..."
-    & robocopy $assetsSrc $assetsDst /MIR /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        throw "Echec de la synchronisation des assets (robocopy exit code $LASTEXITCODE)"
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & robocopy $assetsSrc $assetsDst /MIR /XD aistudio /XF *.import *.md *.txt /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+    $rc = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($rc -ge 8) {
+        throw "Echec de la synchronisation des assets (robocopy exit code $rc)"
     }
 }
 
-# 5. Build C# project
+# 5. Restore & compile C# solution in Godot's ExportRelease configuration
 Write-Step "Compilation du moteur C# (Felingard.Core + Felingard.Godot)..."
-& $dotnetExe build (Join-Path $GodotProjectDir 'Felingard.Godot.csproj') -c Release --nologo
-if ($LASTEXITCODE -ne 0) {
-    throw "Echec de la compilation C# (exit code $LASTEXITCODE)"
-}
+Invoke-NativeStep -Label 'Restauration NuGet (.NET)' -FilePath $dotnetExe -Arguments @(
+    'restore', $GodotSlnPath, '--nologo'
+) -WorkingDirectory $GodotProjectDir
 
-# 6. Import resources headlessly
-Write-Step "Importation des ressources du jeu..."
-& $godotConsole.FullName --headless --path $GodotProjectDir --import --quit
-if ($LASTEXITCODE -ne 0) {
-    Write-Warning "Godot --import a retourne le code $LASTEXITCODE (poursuite de l'export)..."
-}
+Invoke-NativeStep -Label 'Compilation C# (ExportRelease)' -FilePath $dotnetExe -Arguments @(
+    'build', $GodotSlnPath, '-c', 'ExportRelease', '--no-restore', '--nologo'
+) -WorkingDirectory $GodotProjectDir
+
+# 6. Import resources headlessly using dummy renderer (avoids Vulkan/GPU headless noise)
+Write-Step "Importation des ressources du jeu (rapide apres le 1er lancement)..."
+Invoke-NativeStep -Label 'Importation ressources Godot' -FilePath $godotConsole.FullName -Arguments @(
+    '--headless', '--rendering-driver', 'dummy', '--path', $GodotProjectDir, '--import'
+) -WorkingDirectory $GodotProjectDir -AllowNonZero $true | Out-Null
 
 # 7. Export standalone Windows executable
 Write-Step "Creation de l'application autonome LesChroniquesDeFelingard.exe..."
-& $godotConsole.FullName --headless --path $GodotProjectDir --export-release "Windows Desktop" $ExePath
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ExePath)) {
-    throw "Echec de l'export de l'application Windows."
+Invoke-NativeStep -Label 'Export Windows Desktop' -FilePath $godotConsole.FullName -Arguments @(
+    '--headless', '--rendering-driver', 'dummy', '--path', $GodotProjectDir,
+    '--export-release', 'Windows Desktop', $ExePath
+) -WorkingDirectory $GodotProjectDir
+
+if (-not (Test-ExportComplete)) {
+    Write-Host "[ERREUR] L'export semble incomplet (DLL .NET manquante). Consultez : $LogFile" -ForegroundColor Red
+    throw "Export Windows incomplet (Felingard.Godot.dll introuvable dans $BuildDir)"
 }
 
 Set-Content -Path $HashFile -Value $currentHash -NoNewline
@@ -196,4 +295,3 @@ if (-not $SkipLaunch) {
     Write-Step "Lancement de Les Chroniques de Felingard..."
     Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
 }
-

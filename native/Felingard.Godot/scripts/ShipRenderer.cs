@@ -4,7 +4,7 @@ using Godot;
 
 namespace Felingard.Godot;
 
-public sealed partial class ShipRenderer : Node3D
+public partial class ShipRenderer : Node3D
 {
     private Node3D _hullPivot = null!;
 
@@ -13,14 +13,20 @@ public sealed partial class ShipRenderer : Node3D
         _hullPivot = new Node3D { Name = "ShipHullPivot" };
         AddChild(_hullPivot);
 
-        Node3D? model = WorldRenderer.TryInstantiateGlb("res://assets/models/ships/sail_ship.glb", 1.35f);
-        if (model != null)
+        // Normalize sail_ship.glb to a full 5.4m hull length floating cleanly on the waterline
+        var norm = GlbHelper.InstantiateNormalized(
+            "res://assets/models/ships/sail_ship.glb",
+            targetSize: 5.4f,
+            fitByMaxHorizontalSpan: true,
+            yawOffsetDeg: 180f,
+            yOffset: -0.25f);
+
+        if (norm != null)
         {
-            _hullPivot.AddChild(model);
+            _hullPivot.AddChild(norm.Wrapper);
             return;
         }
 
-        // Sleek stylized fallback sailboat if GLB is unavailable
         var hull = new MeshInstance3D
         {
             Mesh = new BoxMesh { Size = new Vector3(2.3f, 0.85f, 4.8f) },
@@ -55,7 +61,6 @@ public sealed partial class ShipRenderer : Node3D
             (float)(ShorelineNavigation.WaterLevelY + ship.BobY),
             (float)ship.Z);
 
-        // Angle matches ShipPhysics.GetShipForward = (-sin(angle), -cos(angle)) -> Godot Y rotation
         Rotation = new Vector3((float)ship.Pitch, (float)ship.Angle, (float)ship.Roll);
     }
 }

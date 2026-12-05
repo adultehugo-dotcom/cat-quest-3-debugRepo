@@ -6,7 +6,8 @@ cd /d "%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build-and-play.ps1"
 if errorlevel 1 (
     echo.
-    echo [ERREUR] Le lancement a rencontre un probleme. Verifiez votre connexion Internet lors du premier lancement.
+    echo [ERREUR] Le lancement a rencontre un probleme.
+    echo Consultez le journal detaille dans : native\build\last-build.log
     pause
     exit /b 1
 )
