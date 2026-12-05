@@ -17,6 +17,7 @@ $GodotProjectDir = Join-Path $NativeDir 'Felingard.Godot'
 $GodotSlnPath = Join-Path $GodotProjectDir 'Felingard.Godot.sln'
 $BuildDir = Join-Path $NativeDir 'build'
 $ExePath = Join-Path $BuildDir 'LesChroniquesDeFelingard.exe'
+$PckPath = Join-Path $BuildDir 'LesChroniquesDeFelingard.pck'
 $HashFile = Join-Path $BuildDir '.build-hash'
 $LogFile = Join-Path $BuildDir 'last-build.log'
 
@@ -50,7 +51,7 @@ function Invoke-NativeStep {
     )
 
     $quotedArgs = ($Arguments | ForEach-Object {
-        if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+        if ($_ -match '[\s"()]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
     }) -join ' '
 
     Add-Content -Path $LogFile -Value ("`n=== $Label ===`n> `"$FilePath`" $quotedArgs`n") -Encoding UTF8
@@ -62,6 +63,8 @@ function Invoke-NativeStep {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $psi.CreateNoWindow = $true
 
     $proc = New-Object System.Diagnostics.Process
@@ -82,7 +85,7 @@ function Invoke-NativeStep {
         Write-Host ""
         Write-Host "[ERREUR] Echec de l'etape : $Label (code $($proc.ExitCode))" -ForegroundColor Red
         $combined = ($stdoutText + "`n" + $stderrText) -split "`r?`n"
-        $errLines = $combined | Where-Object { $_ -match 'error CS|error MSB|ERROR:|SCRIPT ERROR|Failed|Echec' } | Select-Object -First 25
+        $errLines = $combined | Where-Object { $_ -match 'error CS|error MSB|ERROR:|SCRIPT ERROR|Invalid renderer|Failed|Echec' } | Select-Object -First 25
         if ($errLines) {
             foreach ($line in $errLines) {
                 Write-Host "  $line" -ForegroundColor Yellow
@@ -97,8 +100,6 @@ function Invoke-NativeStep {
         Write-Host "Journal complet : $LogFile" -ForegroundColor DarkGray
         throw "Echec de l'etape : $Label (exit code $($proc.ExitCode))"
     }
-
-    return $proc.ExitCode
 }
 
 function Get-SourceFingerprint {
@@ -149,6 +150,7 @@ function Get-SourceFingerprint {
 
 function Test-ExportComplete {
     if (-not (Test-Path $ExePath)) { return $false }
+    if (-not (Test-Path $PckPath)) { return $false }
     $dll = Get-ChildItem -Path $BuildDir -Recurse -Filter 'Felingard.Godot.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
     return ($null -ne $dll)
 }
@@ -169,8 +171,12 @@ New-Item -ItemType Directory -Force -Path $ToolchainRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 Set-Content -Path $LogFile -Value "Felingard Native Build Log - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
 
-# Stop any running instance so Windows does not lock the .exe during export
-Get-Process -Name 'LesChroniquesDeFelingard' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# Stop any running instance so Windows releases file handles cleanly before export
+$running = Get-Process -Name 'LesChroniquesDeFelingard' -ErrorAction SilentlyContinue
+if ($running) {
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+}
 
 # 1. Ensure .NET 8 SDK (system or portable)
 $dotnetExe = $null
@@ -196,12 +202,10 @@ if (-not $dotnetExe) {
         )
     }
     $dotnetExe = $portableDotnet
-    $env:DOTNET_ROOT = $DotnetDir
-    $env:PATH = "$DotnetDir;$env:PATH"
-} else {
-    $dotnetRootDir = Split-Path -Parent $dotnetExe
-    if (-not $env:DOTNET_ROOT) { $env:DOTNET_ROOT = $dotnetRootDir }
 }
+$dotnetRootDir = Split-Path -Parent $dotnetExe
+$env:DOTNET_ROOT = $dotnetRootDir
+$env:PATH = "$dotnetRootDir;$env:PATH"
 Write-Step ".NET 8 pret : $dotnetExe"
 
 # 2. Ensure portable Godot 4.4.1-stable (.NET)
@@ -270,22 +274,22 @@ Invoke-NativeStep -Label 'Compilation C# (ExportRelease)' -FilePath $dotnetExe -
     'build', $GodotSlnPath, '-c', 'ExportRelease', '--no-restore', '--nologo'
 ) -WorkingDirectory $GodotProjectDir
 
-# 6. Import resources headlessly using dummy renderer (avoids Vulkan/GPU headless noise)
+# 6. Import resources headlessly (Godot 4.4 --headless automatically uses headless mode without driver mismatch)
 Write-Step "Importation des ressources du jeu (rapide apres le 1er lancement)..."
 Invoke-NativeStep -Label 'Importation ressources Godot' -FilePath $godotConsole.FullName -Arguments @(
-    '--headless', '--rendering-driver', 'dummy', '--path', $GodotProjectDir, '--import'
-) -WorkingDirectory $GodotProjectDir -AllowNonZero $true | Out-Null
+    '--headless', '--path', $GodotProjectDir, '--import'
+) -WorkingDirectory $GodotProjectDir -AllowNonZero $true
 
 # 7. Export standalone Windows executable
 Write-Step "Creation de l'application autonome LesChroniquesDeFelingard.exe..."
 Invoke-NativeStep -Label 'Export Windows Desktop' -FilePath $godotConsole.FullName -Arguments @(
-    '--headless', '--rendering-driver', 'dummy', '--path', $GodotProjectDir,
+    '--headless', '--path', $GodotProjectDir,
     '--export-release', 'Windows Desktop', $ExePath
 ) -WorkingDirectory $GodotProjectDir
 
 if (-not (Test-ExportComplete)) {
-    Write-Host "[ERREUR] L'export semble incomplet (DLL .NET manquante). Consultez : $LogFile" -ForegroundColor Red
-    throw "Export Windows incomplet (Felingard.Godot.dll introuvable dans $BuildDir)"
+    Write-Host "[ERREUR] L'export semble incomplet (.exe, .pck ou DLL .NET manquant). Consultez : $LogFile" -ForegroundColor Red
+    throw "Export Windows incomplet dans $BuildDir"
 }
 
 Set-Content -Path $HashFile -Value $currentHash -NoNewline
