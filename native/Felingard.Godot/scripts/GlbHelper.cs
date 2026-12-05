@@ -3,17 +3,80 @@ using Godot;
 namespace Felingard.Godot;
 
 /// <summary>
-/// Normalizes any imported .glb PackedScene to an exact target height or length,
-/// centers XZ, grounds Min.Y to Y = 0, and exposes AnimationPlayer helpers.
-/// Fixes microscopic/giant/underground Blender/Quaternius GLB exports automatically.
+/// High-performance GLB loader & normalizer with PackedScene caching, height/span normalization,
+/// ground-alignment (Min.Y = 0), material tint/emissive helpers, and AnimationPlayer control.
 /// </summary>
 public static class GlbHelper
 {
     public sealed class NormalizedGlb
     {
         public required Node3D Wrapper { get; init; }
+        public required Node3D Pivot { get; init; }
         public AnimationPlayer? AnimPlayer { get; init; }
         public List<MeshInstance3D> Meshes { get; init; } = new();
+    }
+
+    private sealed class CachedGlbBounds
+    {
+        public required PackedScene Scene { get; init; }
+        public bool HasBounds { get; init; }
+        public Aabb Bounds { get; init; }
+    }
+
+    private static readonly Dictionary<string, CachedGlbBounds?> Cache = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Texture2D?> TexCache = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Shader?> ShaderCache = new(StringComparer.Ordinal);
+
+    public static Texture2D? LoadTexture(string resPath)
+    {
+        if (TexCache.TryGetValue(resPath, out var cached)) return cached;
+        Texture2D? tex = ResourceLoader.Exists(resPath) ? ResourceLoader.Load<Texture2D>(resPath) : null;
+        TexCache[resPath] = tex;
+        return tex;
+    }
+
+    public static Shader? LoadShader(string resPath)
+    {
+        if (ShaderCache.TryGetValue(resPath, out var cached)) return cached;
+        Shader? sh = ResourceLoader.Exists(resPath) ? ResourceLoader.Load<Shader>(resPath) : null;
+        ShaderCache[resPath] = sh;
+        return sh;
+    }
+
+    private static CachedGlbBounds? GetOrLoad(string resPath)
+    {
+        if (Cache.TryGetValue(resPath, out var existing)) return existing;
+        if (!ResourceLoader.Exists(resPath))
+        {
+            Cache[resPath] = null;
+            return null;
+        }
+        var packed = ResourceLoader.Load<PackedScene>(resPath);
+        if (packed == null)
+        {
+            Cache[resPath] = null;
+            return null;
+        }
+
+        // Compute bounds once on a probe instance so repeated instantiations are ultra-fast
+        var probe = packed.Instantiate<Node3D>();
+        var meshes = new List<MeshInstance3D>();
+        bool hasBounds = false;
+        Aabb combined = new();
+        if (probe != null)
+        {
+            CollectBoundsRecursive(probe, Transform3D.Identity, meshes, ref hasBounds, ref combined);
+            probe.Free();
+        }
+
+        var entry = new CachedGlbBounds
+        {
+            Scene = packed,
+            HasBounds = hasBounds,
+            Bounds = combined,
+        };
+        Cache[resPath] = entry;
+        return entry;
     }
 
     public static NormalizedGlb? InstantiateNormalized(
@@ -21,19 +84,23 @@ public static class GlbHelper
         float targetSize,
         bool fitByMaxHorizontalSpan = false,
         float yawOffsetDeg = 0f,
-        float yOffset = 0f)
+        float yOffset = 0f,
+        bool castShadow = true)
     {
-        if (!ResourceLoader.Exists(resPath)) return null;
-        var packed = ResourceLoader.Load<PackedScene>(resPath);
-        if (packed == null) return null;
+        var entry = GetOrLoad(resPath);
+        if (entry == null) return null;
 
-        var raw = packed.Instantiate<Node3D>();
+        var raw = entry.Scene.Instantiate<Node3D>();
         if (raw == null) return null;
 
         var meshes = new List<MeshInstance3D>();
-        bool hasBounds = false;
-        Aabb combined = new Aabb();
-        CollectBoundsRecursive(raw, Transform3D.Identity, meshes, ref hasBounds, ref combined);
+        CollectMeshesRecursive(raw, meshes);
+
+        var shadowMode = castShadow
+            ? GeometryInstance3D.ShadowCastingSetting.On
+            : GeometryInstance3D.ShadowCastingSetting.Off;
+        foreach (var mi in meshes)
+            mi.CastShadow = shadowMode;
 
         var wrapper = new Node3D { Name = raw.Name };
         var pivot = new Node3D { Name = "NormalizedPivot" };
@@ -42,9 +109,9 @@ public static class GlbHelper
         pivot.AddChild(normNode);
         normNode.AddChild(raw);
 
-        if (hasBounds)
+        if (entry.HasBounds)
         {
-            Vector3 size = combined.Size;
+            Vector3 size = entry.Bounds.Size;
             float referenceDim = fitByMaxHorizontalSpan
                 ? Mathf.Max(size.X, size.Z)
                 : size.Y;
@@ -53,13 +120,13 @@ public static class GlbHelper
                 referenceDim = Mathf.Max(size.X, Mathf.Max(size.Y, size.Z));
 
             float scale = referenceDim > 0.0001f ? (targetSize / referenceDim) : 1.0f;
-            scale = Mathf.Clamp(scale, 0.01f, 500f);
+            scale = Mathf.Clamp(scale, 0.005f, 500f);
 
-            Vector3 center = combined.Position + size * 0.5f;
+            Vector3 center = entry.Bounds.Position + size * 0.5f;
             normNode.Scale = Vector3.One * scale;
             normNode.Position = new Vector3(
                 -center.X * scale,
-                -combined.Position.Y * scale + yOffset,
+                -entry.Bounds.Position.Y * scale + yOffset,
                 -center.Z * scale);
         }
 
@@ -73,9 +140,119 @@ public static class GlbHelper
         return new NormalizedGlb
         {
             Wrapper = wrapper,
+            Pivot = pivot,
             AnimPlayer = animPlayer,
             Meshes = meshes,
         };
+    }
+
+    public static void ApplyTintAndEmission(
+        List<MeshInstance3D> meshes,
+        Color? tintColor = null,
+        float tintStrength = 0f,
+        Color? emissionColor = null,
+        float emissionEnergy = 0f)
+    {
+        if (tintColor == null && emissionColor == null) return;
+
+        foreach (var mi in meshes)
+        {
+            if (mi.Mesh == null) continue;
+            int surfCount = mi.Mesh.GetSurfaceCount();
+            for (int s = 0; s < surfCount; s++)
+            {
+                var orig = mi.GetActiveMaterial(s);
+                StandardMaterial3D mat;
+                if (orig is StandardMaterial3D std)
+                {
+                    mat = (StandardMaterial3D)std.Duplicate();
+                }
+                else
+                {
+                    mat = new StandardMaterial3D { Roughness = 0.72f };
+                }
+
+                if (tintColor.HasValue && tintStrength > 0.001f)
+                    mat.AlbedoColor = mat.AlbedoColor.Lerp(tintColor.Value, Mathf.Clamp(tintStrength, 0f, 1f));
+
+                if (emissionColor.HasValue && emissionEnergy > 0.001f)
+                {
+                    mat.EmissionEnabled = true;
+                    mat.Emission = emissionColor.Value;
+                    mat.EmissionEnergyMultiplier = emissionEnergy;
+                }
+
+                mi.SetSurfaceOverrideMaterial(s, mat);
+            }
+        }
+    }
+
+    public static void SetHitFlash(List<MeshInstance3D> meshes, float flashAmount)
+    {
+        bool flashing = flashAmount > 0.01f;
+        foreach (var mi in meshes)
+        {
+            if (mi.Mesh == null) continue;
+            int surfCount = mi.Mesh.GetSurfaceCount();
+            for (int s = 0; s < surfCount; s++)
+            {
+                var mat = mi.GetSurfaceOverrideMaterial(s) as StandardMaterial3D;
+                if (mat == null)
+                {
+                    if (!flashing) continue;
+                    var orig = mi.GetActiveMaterial(s);
+                    mat = orig is StandardMaterial3D std
+                        ? (StandardMaterial3D)std.Duplicate()
+                        : new StandardMaterial3D { Roughness = 0.72f };
+                    mi.SetSurfaceOverrideMaterial(s, mat);
+                }
+
+                if (flashing)
+                {
+                    mat.EmissionEnabled = true;
+                    mat.Emission = new Color(1.0f, 0.92f, 0.85f);
+                    mat.EmissionEnergyMultiplier = 1.8f * flashAmount;
+                }
+                else if (mat.Emission == new Color(1.0f, 0.92f, 0.85f))
+                {
+                    mat.EmissionEnabled = false;
+                    mat.EmissionEnergyMultiplier = 0f;
+                }
+            }
+        }
+    }
+
+    public static (Mesh? mesh, float scale, Vector3 offset) ExtractFirstMeshNormalized(string resPath, float targetHeight)
+    {
+        var entry = GetOrLoad(resPath);
+        if (entry == null) return (null, 1f, Vector3.Zero);
+
+        var raw = entry.Scene.Instantiate<Node3D>();
+        if (raw == null) return (null, 1f, Vector3.Zero);
+
+        var meshes = new List<MeshInstance3D>();
+        CollectMeshesRecursive(raw, meshes);
+        Mesh? found = meshes.Count > 0 ? meshes[0].Mesh : null;
+        float scale = 1f;
+        Vector3 offset = Vector3.Zero;
+        if (found != null)
+        {
+            Aabb aabb = found.GetAabb();
+            float h = Mathf.Max(0.001f, aabb.Size.Y);
+            scale = Mathf.Clamp(targetHeight / h, 0.01f, 200f);
+            Vector3 c = aabb.Position + aabb.Size * 0.5f;
+            offset = new Vector3(-c.X * scale, -aabb.Position.Y * scale, -c.Z * scale);
+        }
+        raw.Free();
+        return (found, scale, offset);
+    }
+
+    private static void CollectMeshesRecursive(Node node, List<MeshInstance3D> meshes)
+    {
+        if (node is MeshInstance3D mi && mi.Mesh != null)
+            meshes.Add(mi);
+        foreach (Node child in node.GetChildren())
+            CollectMeshesRecursive(child, meshes);
     }
 
     private static void CollectBoundsRecursive(
@@ -175,7 +352,19 @@ public static class GlbHelper
             foreach (string name in list)
             {
                 string nl = name.ToLowerInvariant();
-                if (nl.Contains("run") || nl.Contains("gallop") || nl.Contains("jump") || nl.Contains("swim"))
+                if (nl.Contains("run") || nl.Contains("gallop") || nl.Contains("jump") || nl.Contains("swim") || nl.Contains("move"))
+                {
+                    match = name;
+                    break;
+                }
+            }
+        }
+        else if (match == null && lower == "attack")
+        {
+            foreach (string name in list)
+            {
+                string nl = name.ToLowerInvariant();
+                if (nl.Contains("bite") || nl.Contains("slash") || nl.Contains("hit") || nl.Contains("punch") || nl.Contains("claw") || nl.Contains("roar"))
                 {
                     match = name;
                     break;

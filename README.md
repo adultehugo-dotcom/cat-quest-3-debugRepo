@@ -1,13 +1,18 @@
-# Les Chroniques de Félingard
+# Les Chroniques de Félingard — Édition Native Windows (C# / Godot 4)
 
-## Installer le jeu (Windows 10/11, 64 bits)
+Action-RPG 3D stylisé inspiré de *Cat Quest*, compilé en application Windows autonome (`.exe`).
 
-Téléchargez **Cat-Quest-3-Setup.exe** depuis la dernière [release GitHub](https://github.com/adultehugo-dotcom/cat-quest-3/releases/latest), lancez-le, puis choisissez le dossier d'installation. L'installateur récupère la version la plus récente du jeu et vérifie son empreinte SHA-256 avant de l'installer. Node.js n'est pas requis ; Windows 10/11 fournit normalement le .NET Framework 4.8 utilisé par l'installateur et le serveur local.
+## Jouer en un clic (Windows)
 
-Le raccourci du bureau ou du menu Démarrer ouvre le jeu dans votre navigateur par l'intermédiaire d'un serveur local. La fenêtre noire du serveur doit rester ouverte pendant que vous jouez ; fermez-la pour arrêter le serveur. Les sauvegardes sont conservées par le navigateur.
+Double-cliquez simplement sur **`Jouer-Felingard.bat`**.
 
-Pour mettre le jeu à jour, fermez le serveur, relancez l'installateur de la dernière release et choisissez le même dossier. Pour désinstaller, fermez le serveur, supprimez les raccourcis puis le dossier d'installation.
+- **Premier lancement** : télécharge automatiquement une version portable du SDK `.NET 8`, de `Godot 4.4.1 (.NET)` et des modèles d'export Windows dans `%LOCALAPPDATA%\FelingardToolchain` (aucune installation système requise), puis génère `native/build/LesChroniquesDeFelingard.exe` et lance le jeu.
+- **Lancements suivants** : si aucun fichier n'a été modifié, le jeu démarre instantanément. Après une mise à jour du code ou des assets, la reconstruction incrémentale se fait automatiquement en quelques secondes avant le lancement.
 
-## Développement
+## Architecture du dépôt
 
-Installez Node.js 22 ou plus récent, puis lancez `npm ci`, `npm run dev`, `npm test -- --run` ou `npm run build`. Le script `start-game.bat` est destiné au développement ; l'installateur Windows distribué n'a pas besoin d'une installation Node.js séparée.
+- `Jouer-Felingard.bat` — Lanceur Windows 1-clic.
+- `scripts/build-and-play.ps1` — Pipeline autonome de compilation, import et export Windows.
+- `native/Felingard.Core/` — Simulation pure C# (monde, 8 îles, navigation maritime, combats, 7 sorts, 17 ennemis/boss, quêtes, forge, sauvegarde).
+- `native/Felingard.Godot/` — Rendu 3D natif OpenGL 3.3 (`gl_compatibility`), shaders PBR terrain & océan, météo & cycle jour/nuit, faune vivante, VFX flipbook, audio OGG/WAV, et interface parchemin & or.
+- `native/Felingard.Tests/` — Tests unitaires de `Felingard.Core`.

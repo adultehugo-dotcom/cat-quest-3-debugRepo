@@ -133,10 +133,10 @@ function Get-SourceFingerprint {
         }
     }
 
-    $assetsSrc = Join-Path $RepoRoot 'public\assets'
-    if (Test-Path $assetsSrc) {
-        $assetFiles = Get-ChildItem -Path $assetsSrc -Recurse -File |
-            Where-Object { $_.FullName -notmatch '\\aistudio\\' -and $_.Extension -notin @('.md', '.txt') }
+    $assetsDir = Join-Path $GodotProjectDir 'assets'
+    if (Test-Path $assetsDir) {
+        $assetFiles = Get-ChildItem -Path $assetsDir -Recurse -File |
+            Where-Object { $_.Extension -notin @('.import', '.md', '.txt') }
         if ($assetFiles) {
             $totalBytes = ($assetFiles | Measure-Object -Property Length -Sum).Sum
             [void]$sb.AppendLine("assets|$($assetFiles.Count)|$totalBytes")
@@ -249,19 +249,10 @@ if (-not (Test-Path $windowsTemplate)) {
     Remove-Item $tplExtract -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# 4. Sync game assets incrementally (excluding non-game docs and preserving Godot .import files)
-$assetsSrc = Join-Path $RepoRoot 'public\assets'
-$assetsDst = Join-Path $GodotProjectDir 'assets'
-if (Test-Path $assetsSrc) {
-    Write-Step "Synchronisation incrementale des assets (audio, 3D, sprites)..."
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    & robocopy $assetsSrc $assetsDst /MIR /XD aistudio /XF *.import *.md *.txt /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
-    $rc = $LASTEXITCODE
-    $ErrorActionPreference = $prevEap
-    if ($rc -ge 8) {
-        throw "Echec de la synchronisation des assets (robocopy exit code $rc)"
-    }
+# 4. Verify native game assets are present
+$assetsDir = Join-Path $GodotProjectDir 'assets'
+if (-not (Test-Path $assetsDir)) {
+    throw "Dossier d'assets natif introuvable : $assetsDir"
 }
 
 # 5. Restore & compile C# solution in Godot's ExportRelease configuration

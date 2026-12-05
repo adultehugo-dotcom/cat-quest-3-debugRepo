@@ -236,4 +236,41 @@ public partial class AudioController : Node
         player.PitchScale = jitter > 0.001f ? (float)GD.RandRange(1.0 - jitter, 1.0 + jitter) : 1.0f;
         player.Play();
     }
+
+    public float MasterVolume { get; private set; } = 0.85f;
+    public float MusicVolume { get; private set; } = 0.72f;
+    public float SfxVolume { get; private set; } = 0.85f;
+    public bool Muted { get; private set; }
+
+    public void SetVolumes(float master, float music, float sfx, bool muted)
+    {
+        MasterVolume = Mathf.Clamp(master, 0f, 1f);
+        MusicVolume = Mathf.Clamp(music, 0f, 1f);
+        SfxVolume = Mathf.Clamp(sfx, 0f, 1f);
+        Muted = muted;
+        ApplyBusVolumes();
+    }
+
+    public bool ToggleMute()
+    {
+        Muted = !Muted;
+        ApplyBusVolumes();
+        return Muted;
+    }
+
+    private void ApplyBusVolumes()
+    {
+        SetBus("Master", MasterVolume, Muted);
+        SetBus("Music", MusicVolume, Muted);
+        SetBus("SFX", SfxVolume, Muted);
+    }
+
+    private static void SetBus(string busName, float linear, bool muted)
+    {
+        int idx = AudioServer.GetBusIndex(busName);
+        if (idx < 0) return;
+        AudioServer.SetBusMute(idx, muted || linear <= 0.001f);
+        AudioServer.SetBusVolumeDb(idx, Mathf.LinearToDb(Mathf.Clamp(linear, 0.001f, 1f)));
+    }
 }
+
