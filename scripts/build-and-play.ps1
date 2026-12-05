@@ -22,6 +22,7 @@ $HashFile = Join-Path $BuildDir '.build-hash'
 $LogFile = Join-Path $BuildDir 'last-build.log'
 
 $ToolchainRoot = Join-Path $env:LOCALAPPDATA 'FelingardToolchain'
+$AssetsCacheDir = Join-Path $ToolchainRoot 'assets-cache'
 $DotnetDir = Join-Path $ToolchainRoot 'dotnet'
 $GodotVersion = '4.4.1-stable'
 $GodotTemplateDirName = '4.4.1.stable.mono'
@@ -39,6 +40,76 @@ function Expand-ZipFast([string]$zipPath, [string]$destDir) {
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destDir)
+}
+
+function Test-AssetsReady([string]$dir) {
+    if (-not $dir -or -not (Test-Path $dir)) { return $false }
+    $req = @('models', 'textures', 'characters', 'audio', 'icons', 'vfx')
+    foreach ($sub in $req) {
+        if (-not (Test-Path (Join-Path $dir $sub))) { return $false }
+    }
+    $heroSheet = Join-Path $dir 'characters\hero_base_idle_sheet.png'
+    return (Test-Path $heroSheet)
+}
+
+function Sync-AssetTree([string]$src, [string]$dst) {
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & robocopy $src $dst /E /XD aistudio /XF *.import *.md *.txt .gitkeep /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+    $rc = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($rc -ge 8) {
+        throw "Echec de la copie des assets depuis $src (robocopy exit code $rc)"
+    }
+}
+
+function Find-FallbackAssetsSource([string]$excludePath) {
+    $normExclude = $excludePath.TrimEnd('\').ToLowerInvariant()
+
+    # 1. Check legacy public\assets inside the same repo
+    $legacyPublic = Join-Path $RepoRoot 'public\assets'
+    if (Test-AssetsReady $legacyPublic) { return $legacyPublic }
+
+    # 2. Check persistent local assets cache in %LOCALAPPDATA%\FelingardToolchain\assets-cache
+    if (Test-AssetsReady $AssetsCacheDir) { return $AssetsCacheDir }
+
+    # 3. Search sibling/parent folders & Downloads for any existing checkout/extract with assets
+    $searchRoots = New-Object System.Collections.Generic.List[string]
+    $parent1 = Split-Path -Parent $RepoRoot
+    if ($parent1 -and (Test-Path $parent1)) { $searchRoots.Add($parent1) }
+    $parent2 = if ($parent1) { Split-Path -Parent $parent1 } else { $null }
+    if ($parent2 -and (Test-Path $parent2) -and -not $searchRoots.Contains($parent2)) { $searchRoots.Add($parent2) }
+    $downloadsDir = Join-Path $env:USERPROFILE 'Downloads'
+    if ($downloadsDir -and (Test-Path $downloadsDir) -and -not $searchRoots.Contains($downloadsDir)) { $searchRoots.Add($downloadsDir) }
+
+    $checkedRoots = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($baseDir in $searchRoots) {
+        $dirs = Get-ChildItem -Path $baseDir -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match 'cat-quest|felingard' } |
+            Sort-Object LastWriteTimeUtc -Descending
+
+        foreach ($d in $dirs) {
+            $candidates = New-Object System.Collections.Generic.List[string]
+            $candidates.Add($d.FullName)
+            $subDirs = Get-ChildItem -Path $d.FullName -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match 'cat-quest|felingard' }
+            foreach ($sd in $subDirs) { $candidates.Add($sd.FullName) }
+
+            foreach ($candRoot in $candidates) {
+                if (-not $checkedRoots.Add($candRoot.ToLowerInvariant())) { continue }
+                foreach ($rel in @('native\Felingard.Godot\assets', 'public\assets')) {
+                    $probe = Join-Path $candRoot $rel
+                    if ($probe.TrimEnd('\').ToLowerInvariant() -eq $normExclude) { continue }
+                    if (Test-AssetsReady $probe) {
+                        return $probe
+                    }
+                }
+            }
+        }
+    }
+
+    return $null
 }
 
 function Invoke-NativeStep {
@@ -134,13 +205,15 @@ function Get-SourceFingerprint {
     }
 
     $assetsDir = Join-Path $GodotProjectDir 'assets'
-    if (Test-Path $assetsDir) {
+    if (Test-AssetsReady $assetsDir) {
         $assetFiles = Get-ChildItem -Path $assetsDir -Recurse -File |
-            Where-Object { $_.Extension -notin @('.import', '.md', '.txt') }
+            Where-Object { $_.Extension -notin @('.import', '.md', '.txt') -and $_.Name -ne '.gitkeep' }
         if ($assetFiles) {
             $totalBytes = ($assetFiles | Measure-Object -Property Length -Sum).Sum
             [void]$sb.AppendLine("assets|$($assetFiles.Count)|$totalBytes")
         }
+    } else {
+        [void]$sb.AppendLine("assets|MISSING")
     }
 
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -157,8 +230,9 @@ function Test-ExportComplete {
 
 $currentHash = Get-SourceFingerprint
 $previousHash = if (Test-Path $HashFile) { (Get-Content $HashFile -Raw).Trim() } else { '' }
+$assetsDir = Join-Path $GodotProjectDir 'assets'
 
-if (-not $ForceRebuild -and (Test-ExportComplete) -and ($currentHash -eq $previousHash)) {
+if (-not $ForceRebuild -and (Test-ExportComplete) -and (Test-AssetsReady $assetsDir) -and ($currentHash -eq $previousHash)) {
     if (-not $SkipLaunch) {
         Write-Step "Aucune modification detectee - lancement immediat du jeu..."
         Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
@@ -249,11 +323,32 @@ if (-not (Test-Path $windowsTemplate)) {
     Remove-Item $tplExtract -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# 4. Verify native game assets are present
-$assetsDir = Join-Path $GodotProjectDir 'assets'
-if (-not (Test-Path $assetsDir)) {
-    throw "Dossier d'assets natif introuvable : $assetsDir"
+# 4. Ensure native game assets are present (with automatic fallback & persistent cache)
+if (-not (Test-AssetsReady $assetsDir)) {
+    $fallbackSrc = Find-FallbackAssetsSource -excludePath $assetsDir
+    if ($fallbackSrc) {
+        Write-Step "Recuperation automatique des assets depuis : $fallbackSrc"
+        Sync-AssetTree -src $fallbackSrc -dst $assetsDir
+    }
 }
+if (-not (Test-AssetsReady $assetsDir)) {
+    Write-Host ""
+    Write-Host "[ERREUR] Les fichiers graphiques/audio (models, textures, characters, audio) sont absents de :" -ForegroundColor Red
+    Write-Host "  $assetsDir" -ForegroundColor Yellow
+    Write-Host "Copiez votre dossier 'assets' (depuis une ancienne archive du projet) dans :" -ForegroundColor Yellow
+    Write-Host "  $assetsDir" -ForegroundColor Cyan
+    Write-Host "puis relancez Jouer-Felingard.bat (ils seront ensuite mis en cache automatiquement)." -ForegroundColor Yellow
+    throw "Dossier d'assets natif incomplet : $assetsDir"
+}
+
+# Keep persistent local backup cache up to date so future downloads always find assets automatically
+if (-not (Test-AssetsReady $AssetsCacheDir)) {
+    Write-Step "Mise en cache locale des assets dans $AssetsCacheDir..."
+    Sync-AssetTree -src $assetsDir -dst $AssetsCacheDir
+}
+
+# Recompute fingerprint now that assets are guaranteed present
+$currentHash = Get-SourceFingerprint
 
 # 5. Restore & compile C# solution in Godot's ExportRelease configuration
 Write-Step "Compilation du moteur C# (Felingard.Core + Felingard.Godot)..."
