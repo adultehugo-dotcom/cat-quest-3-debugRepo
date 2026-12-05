@@ -29,6 +29,8 @@ $GodotTemplateDirName = '4.4.1.stable.mono'
 $GodotDir = Join-Path $ToolchainRoot "godot-$GodotVersion-mono"
 $TemplatesTargetDir = Join-Path $env:APPDATA "Godot\export_templates\$GodotTemplateDirName"
 
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
 function Write-Step([string]$msg) {
     Write-Host "[Felingard] $msg" -ForegroundColor Cyan
 }
@@ -38,7 +40,6 @@ function Expand-ZipFast([string]$zipPath, [string]$destDir) {
         Remove-Item -Recurse -Force $destDir
     }
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destDir)
 }
 
@@ -64,27 +65,160 @@ function Sync-AssetTree([string]$src, [string]$dst) {
     }
 }
 
-function Find-FallbackAssetsSource([string]$excludePath) {
-    $normExclude = $excludePath.TrimEnd('\').ToLowerInvariant()
+function Extract-AssetsFromZip([string]$zipPath, [string]$dstDir) {
+    if (-not (Test-Path $zipPath)) { return $false }
+    $zip = $null
+    try {
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        $marker = 'characters/hero_base_idle_sheet.png'
+        $prefix = $null
+        foreach ($entry in $zip.Entries) {
+            $norm = $entry.FullName.Replace('\', '/')
+            if ($norm.ToLowerInvariant().EndsWith('/' + $marker) -or $norm.ToLowerInvariant() -eq $marker) {
+                $prefix = $norm.Substring(0, $norm.Length - $marker.Length)
+                break
+            }
+        }
+        if ($null -eq $prefix) { return $false }
 
-    # 1. Check legacy public\assets inside the same repo
+        $prefixLower = $prefix.ToLowerInvariant()
+        New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+        $extracted = 0
+        foreach ($entry in $zip.Entries) {
+            if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+            $norm = $entry.FullName.Replace('\', '/')
+            if (-not $norm.ToLowerInvariant().StartsWith($prefixLower)) { continue }
+            $rel = $norm.Substring($prefix.Length)
+            if ([string]::IsNullOrEmpty($rel)) { continue }
+            $relLower = $rel.ToLowerInvariant()
+            if ($relLower.StartsWith('aistudio/') -or $relLower.Contains('/aistudio/')) { continue }
+            if ($relLower.EndsWith('.md') -or $relLower.EndsWith('.txt') -or $relLower.EndsWith('.import') -or $relLower.EndsWith('.gitkeep')) { continue }
+
+            $outFile = Join-Path $dstDir ($rel.Replace('/', '\'))
+            $outParent = Split-Path -Parent $outFile
+            if ($outParent -and -not (Test-Path $outParent)) {
+                New-Item -ItemType Directory -Force -Path $outParent | Out-Null
+            }
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outFile, $true)
+            $extracted++
+        }
+        return ($extracted -gt 50 -and (Test-AssetsReady $dstDir))
+    } catch {
+        return $false
+    } finally {
+        if ($zip) { $zip.Dispose() }
+    }
+}
+
+function Try-RestoreAssetsFromGitHistory([string]$dstDir) {
+    if (-not (Test-Path (Join-Path $RepoRoot '.git'))) { return $false }
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $gitCmd) { return $false }
+
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        foreach ($pathSpec in @('native/Felingard.Godot/assets/characters/hero_base_idle_sheet.png', 'public/assets/characters/hero_base_idle_sheet.png')) {
+            $sha = (& git -C $RepoRoot log --all -n 1 --format=%H -- $pathSpec 2>$null | Select-Object -First 1)
+            if (-not $sha) { continue }
+            $sha = $sha.Trim()
+            if ($sha.Length -lt 7) { continue }
+            $parentSha = (& git -C $RepoRoot rev-parse "${sha}^" 2>$null | Select-Object -First 1)
+            $treePath = if ($pathSpec.StartsWith('native/')) { 'native/Felingard.Godot/assets' } else { 'public/assets' }
+            foreach ($candSha in @($sha, $parentSha)) {
+                if (-not $candSha) { continue }
+                $candSha = $candSha.Trim()
+                $tmpZip = Join-Path $ToolchainRoot 'git-assets-restore.zip'
+                & git -C $RepoRoot archive --format=zip -o $tmpZip $candSha $treePath 2>$null
+                if ($LASTEXITCODE -eq 0 -and (Extract-AssetsFromZip -zipPath $tmpZip -dstDir $dstDir)) {
+                    Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
+                    return $true
+                }
+                Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    return $false
+}
+
+function Try-RestoreAssetsFromGitHubUrl([string]$repoUrl, [string]$dstDir) {
+    if ($repoUrl -notmatch 'github\.com[:/]([^/\s]+)/([^/\s.#?]+)') { return $false }
+    $owner = $Matches[1]
+    $repo = $Matches[2] -replace '\.git$', ''
+    $headers = @{ 'User-Agent' = 'FelingardNativeLauncher' }
+
+    Write-Step "Recherche des assets dans l'historique GitHub ($owner/$repo)..."
+    $candidateShas = New-Object System.Collections.Generic.List[string]
+    foreach ($assetPath in @('native/Felingard.Godot/assets', 'public/assets')) {
+        try {
+            $apiUrl = "https://api.github.com/repos/$owner/$repo/commits?path=$assetPath&per_page=8"
+            $commits = Invoke-RestMethod -Uri $apiUrl -Headers $headers
+            foreach ($c in $commits) {
+                if ($c.parents -and $c.parents.Count -gt 0 -and $c.parents[0].sha) {
+                    if (-not $candidateShas.Contains($c.parents[0].sha)) { $candidateShas.Add($c.parents[0].sha) }
+                }
+                if ($c.sha -and -not $candidateShas.Contains($c.sha)) {
+                    $candidateShas.Add($c.sha)
+                }
+            }
+        } catch {
+            # Ignore and try next path
+        }
+    }
+
+    foreach ($sha in $candidateShas) {
+        $zipUrl = "https://github.com/$owner/$repo/archive/$sha.zip"
+        $tmpZip = Join-Path $ToolchainRoot 'github-assets-restore.zip'
+        try {
+            Write-Step "Telechargement unique des assets depuis le commit $($sha.Substring(0, 7))..."
+            Invoke-WebRequest -Uri $zipUrl -OutFile $tmpZip -Headers $headers
+            if (Extract-AssetsFromZip -zipPath $tmpZip -dstDir $dstDir) {
+                Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
+                return $true
+            }
+        } catch {
+            # Try next commit
+        } finally {
+            Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $false
+}
+
+function Try-RecoverAssetsAutomatically([string]$targetAssetsDir) {
+    $normExclude = $targetAssetsDir.TrimEnd('\').ToLowerInvariant()
+
+    # 1. Check legacy public\assets inside this same repo
     $legacyPublic = Join-Path $RepoRoot 'public\assets'
-    if (Test-AssetsReady $legacyPublic) { return $legacyPublic }
+    if (Test-AssetsReady $legacyPublic) {
+        Write-Step "Synchronisation des assets depuis public\assets..."
+        Sync-AssetTree -src $legacyPublic -dst $targetAssetsDir
+        return $true
+    }
 
     # 2. Check persistent local assets cache in %LOCALAPPDATA%\FelingardToolchain\assets-cache
-    if (Test-AssetsReady $AssetsCacheDir) { return $AssetsCacheDir }
+    if (Test-AssetsReady $AssetsCacheDir) {
+        Write-Step "Restauration rapide des assets depuis le cache local..."
+        Sync-AssetTree -src $AssetsCacheDir -dst $targetAssetsDir
+        return $true
+    }
 
-    # 3. Search sibling/parent folders & Downloads for any existing checkout/extract with assets
+    # 3. Search local folders AND .zip archives in parent folders, Downloads, Desktop, Documents
     $searchRoots = New-Object System.Collections.Generic.List[string]
     $parent1 = Split-Path -Parent $RepoRoot
     if ($parent1 -and (Test-Path $parent1)) { $searchRoots.Add($parent1) }
     $parent2 = if ($parent1) { Split-Path -Parent $parent1 } else { $null }
     if ($parent2 -and (Test-Path $parent2) -and -not $searchRoots.Contains($parent2)) { $searchRoots.Add($parent2) }
-    $downloadsDir = Join-Path $env:USERPROFILE 'Downloads'
-    if ($downloadsDir -and (Test-Path $downloadsDir) -and -not $searchRoots.Contains($downloadsDir)) { $searchRoots.Add($downloadsDir) }
+    foreach ($special in @('Downloads', 'Desktop', 'Documents')) {
+        $sp = Join-Path $env:USERPROFILE $special
+        if ($sp -and (Test-Path $sp) -and -not $searchRoots.Contains($sp)) { $searchRoots.Add($sp) }
+    }
 
     $checkedRoots = New-Object System.Collections.Generic.HashSet[string]
     foreach ($baseDir in $searchRoots) {
+        # 3a. Extracted directories
         $dirs = Get-ChildItem -Path $baseDir -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match 'cat-quest|felingard' } |
             Sort-Object LastWriteTimeUtc -Descending
@@ -98,18 +232,76 @@ function Find-FallbackAssetsSource([string]$excludePath) {
 
             foreach ($candRoot in $candidates) {
                 if (-not $checkedRoots.Add($candRoot.ToLowerInvariant())) { continue }
-                foreach ($rel in @('native\Felingard.Godot\assets', 'public\assets')) {
+                foreach ($rel in @('native\Felingard.Godot\assets', 'public\assets', 'assets')) {
                     $probe = Join-Path $candRoot $rel
                     if ($probe.TrimEnd('\').ToLowerInvariant() -eq $normExclude) { continue }
                     if (Test-AssetsReady $probe) {
-                        return $probe
+                        Write-Step "Recuperation automatique des assets depuis : $probe"
+                        Sync-AssetTree -src $probe -dst $targetAssetsDir
+                        return $true
+                    }
+                }
+            }
+        }
+
+        # 3b. ZIP archives in Downloads / Desktop / parent folders
+        $zips = Get-ChildItem -Path $baseDir -File -Filter '*.zip' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match 'cat-quest|felingard' } |
+            Sort-Object LastWriteTimeUtc -Descending
+        foreach ($zf in $zips) {
+            if (Extract-AssetsFromZip -zipPath $zf.FullName -dstDir $targetAssetsDir) {
+                Write-Step "Recuperation automatique des assets depuis l'archive : $($zf.Name)"
+                return $true
+            }
+        }
+    }
+
+    # 4. Try local .git history if cloned via git
+    if (Try-RestoreAssetsFromGitHistory -dstDir $targetAssetsDir) {
+        Write-Step "Assets restaures automatiquement depuis l'historique Git local."
+        return $true
+    }
+
+    # 5. Interactive one-time recovery from GitHub URL or local ZIP/folder path
+    if (-not $SkipLaunch) {
+        Write-Host ""
+        Write-Host "==================================================================" -ForegroundColor Yellow
+        Write-Host "  RECUPERATION UNIQUE DES ASSETS 3D / AUDIO (114 Mo)" -ForegroundColor Yellow
+        Write-Host "==================================================================" -ForegroundColor Yellow
+        Write-Host "Les fichiers binaires (modeles 3D, textures, sons) ne sont pas" -ForegroundColor White
+        Write-Host "presents dans cette archive." -ForegroundColor White
+        Write-Host ""
+        Write-Host "Collez simplement l'URL de votre depot GitHub" -ForegroundColor Cyan
+        Write-Host "  (ex: https://github.com/VOTRE_COMPTE/cat-quest-3-debugRepo)" -ForegroundColor Gray
+        Write-Host "OU le chemin d'une ancienne archive .zip / dossier du jeu :" -ForegroundColor Cyan
+        Write-Host ""
+        $userInput = Read-Host "URL GitHub ou chemin local (Entree pour annuler)"
+        if ($userInput) {
+            $cleaned = $userInput.Trim().Trim('"')
+            if ($cleaned -match '^https?://') {
+                if (Try-RestoreAssetsFromGitHubUrl -repoUrl $cleaned -dstDir $targetAssetsDir) {
+                    return $true
+                }
+            } elseif (Test-Path $cleaned) {
+                $it = Get-Item $cleaned
+                if ($it.PSIsContainer) {
+                    foreach ($sub in @('', 'native\Felingard.Godot\assets', 'public\assets', 'assets')) {
+                        $p = if ($sub) { Join-Path $cleaned $sub } else { $cleaned }
+                        if (Test-AssetsReady $p) {
+                            Sync-AssetTree -src $p -dst $targetAssetsDir
+                            return $true
+                        }
+                    }
+                } elseif ($it.Extension -eq '.zip') {
+                    if (Extract-AssetsFromZip -zipPath $cleaned -dstDir $targetAssetsDir) {
+                        return $true
                     }
                 }
             }
         }
     }
 
-    return $null
+    return $false
 }
 
 function Invoke-NativeStep {
@@ -204,9 +396,9 @@ function Get-SourceFingerprint {
         }
     }
 
-    $assetsDir = Join-Path $GodotProjectDir 'assets'
-    if (Test-AssetsReady $assetsDir) {
-        $assetFiles = Get-ChildItem -Path $assetsDir -Recurse -File |
+    $assetsDirLocal = Join-Path $GodotProjectDir 'assets'
+    if (Test-AssetsReady $assetsDirLocal) {
+        $assetFiles = Get-ChildItem -Path $assetsDirLocal -Recurse -File |
             Where-Object { $_.Extension -notin @('.import', '.md', '.txt') -and $_.Name -ne '.gitkeep' }
         if ($assetFiles) {
             $totalBytes = ($assetFiles | Measure-Object -Property Length -Sum).Sum
@@ -323,25 +515,18 @@ if (-not (Test-Path $windowsTemplate)) {
     Remove-Item $tplExtract -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# 4. Ensure native game assets are present (with automatic fallback & persistent cache)
+# 4. Ensure native game assets are present (automatic ZIP/folder/Git/GitHub recovery + persistent cache)
 if (-not (Test-AssetsReady $assetsDir)) {
-    $fallbackSrc = Find-FallbackAssetsSource -excludePath $assetsDir
-    if ($fallbackSrc) {
-        Write-Step "Recuperation automatique des assets depuis : $fallbackSrc"
-        Sync-AssetTree -src $fallbackSrc -dst $assetsDir
-    }
+    [void](Try-RecoverAssetsAutomatically -targetAssetsDir $assetsDir)
 }
 if (-not (Test-AssetsReady $assetsDir)) {
     Write-Host ""
-    Write-Host "[ERREUR] Les fichiers graphiques/audio (models, textures, characters, audio) sont absents de :" -ForegroundColor Red
-    Write-Host "  $assetsDir" -ForegroundColor Yellow
-    Write-Host "Copiez votre dossier 'assets' (depuis une ancienne archive du projet) dans :" -ForegroundColor Yellow
-    Write-Host "  $assetsDir" -ForegroundColor Cyan
-    Write-Host "puis relancez Jouer-Felingard.bat (ils seront ensuite mis en cache automatiquement)." -ForegroundColor Yellow
+    Write-Host "[ERREUR] Impossible de recuperer les assets 3D/audio automatiquement." -ForegroundColor Red
+    Write-Host "Placez votre dossier 'assets' dans : $assetsDir" -ForegroundColor Yellow
     throw "Dossier d'assets natif incomplet : $assetsDir"
 }
 
-# Keep persistent local backup cache up to date so future downloads always find assets automatically
+# Keep persistent local backup cache up to date so future downloads always find assets instantly
 if (-not (Test-AssetsReady $AssetsCacheDir)) {
     Write-Step "Mise en cache locale des assets dans $AssetsCacheDir..."
     Sync-AssetTree -src $assetsDir -dst $AssetsCacheDir
