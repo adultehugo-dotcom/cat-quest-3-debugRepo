@@ -42,13 +42,37 @@ export function isInsideIsland(x: number, z: number, margin = 1.8): boolean {
 /**
  * Projette proprement une position hors-limite sur la bordure navigable de l'île.
  */
-export function clampToIsland(x: number, z: number, margin = 1.8): Vec2 {
+export function clampToIsland(
+  x: number,
+  z: number,
+  margin = 1.8,
+  out?: Vec2,
+): Vec2 {
   const dist = Math.hypot(x, z);
-  if (dist < 1e-6) return { x: 0, z: 0 };
+  if (dist < 1e-6) {
+    if (out) {
+      out.x = 0;
+      out.z = 0;
+      return out;
+    }
+    return { x: 0, z: 0 };
+  }
   const angle = Math.atan2(z, x);
   const maxR = Math.max(0, getIslandRadiusAtAngle(angle) - margin);
-  if (dist <= maxR) return { x, z };
+  if (dist <= maxR) {
+    if (out) {
+      out.x = x;
+      out.z = z;
+      return out;
+    }
+    return { x, z };
+  }
   const scale = maxR / dist;
+  if (out) {
+    out.x = x * scale;
+    out.z = z * scale;
+    return out;
+  }
   return { x: x * scale, z: z * scale };
 }
 

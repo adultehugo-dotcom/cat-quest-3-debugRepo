@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  type MaiSegmentedRig,
+  extractMaiSegmentedRig,
+  updateMaiRealisticRig,
+} from './proceduralRigBuilder';
 import type {
   BuildingDef,
   ChestInstance,
@@ -221,10 +226,15 @@ interface CrystalVisual {
 }
 
 interface InteractivePropVisual {
-  object: THREE.Object3D;
+  object?: THREE.Object3D;
+  instancedMesh?: THREE.InstancedMesh;
+  instanceIndex?: number;
   baseX: number;
   baseY: number;
+  baseZ: number;
+  baseRotY: number;
   baseRotZ: number;
+  baseScale: number;
   shakeTimer: number;
   hitDirX: number;
   hitDirZ: number;
@@ -254,9 +264,9 @@ interface WindPetalParticle {
 }
 
 interface TorchVisual {
-  root: THREE.Group;
-  flameMesh: THREE.Mesh;
-  flameMat: THREE.MeshStandardMaterial;
+  x: number;
+  z: number;
+  instanceIndex: number;
   phase: number;
   light?: THREE.PointLight;
   baseIntensity: number;
@@ -287,6 +297,7 @@ interface NpcVisual {
   root: THREE.Group;
   modelRoot: THREE.Group;
   mixer: THREE.AnimationMixer | null;
+  maiRig?: MaiSegmentedRig | null;
   baseY: number;
   baseRotY: number;
   phase: number;
@@ -294,8 +305,11 @@ interface NpcVisual {
 }
 
 interface BonfireVisual {
-  flameMesh: THREE.Mesh;
-  flameMat: THREE.MeshStandardMaterial;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  instanceIndex: number;
   phase: number;
 }
 
@@ -328,6 +342,18 @@ interface InstancedPropItem {
   scale: number;
   rotY: number;
   isDetail: boolean;
+  colorHex?: number;
+}
+
+interface OverworldInstancedPool {
+  modelKey: ModelKey;
+  isDetail: boolean;
+  skipSSAO: boolean;
+  useInstanceColor: boolean;
+  targetHeight: number;
+  capacity: number;
+  items: InstancedPropItem[];
+  meshes: THREE.InstancedMesh[];
 }
 
 interface PendingChunkBonfire {
@@ -376,6 +402,17 @@ interface CachedOverworldState {
   sharedLampBulbMat: THREE.MeshStandardMaterial | null;
   buildings: BuildingVisual[];
   bonfires: BonfireVisual[];
+  bonfireFlameMesh: THREE.InstancedMesh | null;
+  bonfireFlameMat: THREE.MeshStandardMaterial | null;
+  overworldSignpostMesh: THREE.InstancedMesh | null;
+  overworldFenceMesh: THREE.InstancedMesh | null;
+  overworldSignpostCount: number;
+  overworldFenceCount: number;
+  overworldInstancedPools: Map<ModelKey, OverworldInstancedPool>;
+  overworldPoolCapacities: Map<ModelKey, number>;
+  overworldLandmarksGroup: THREE.Group | null;
+  overworldNpcsGroup: THREE.Group | null;
+  overworldPortalArchesGroup: THREE.Group | null;
   npcs: NpcVisual[];
   chests: Map<string, ChestVisual>;
   crystals: Map<string, CrystalVisual>;
@@ -383,6 +420,8 @@ interface CachedOverworldState {
   windPetalMesh: THREE.InstancedMesh | null;
   windPetals: WindPetalParticle[];
   pendingChunkTasks: PendingChunkBuildTask[];
+  pendingModelRefreshTasks: Array<() => void>;
+  needsModelRefresh: boolean;
   buildToken: number;
   staticFrozenCount: number;
 }
@@ -745,9 +784,24 @@ export class WorldRenderer {
   private exitPortalVortexMat: THREE.ShaderMaterial | null = null;
   private exitPortalRing: THREE.Mesh | null = null;
   private torches: TorchVisual[] = [];
+  private dungeonTorchFlameMesh: THREE.InstancedMesh | null = null;
+  private dungeonTorchFlameMat: THREE.MeshStandardMaterial | null = null;
   private lampposts: LamppostVisual[] = [];
   private buildings: BuildingVisual[] = [];
   private bonfires: BonfireVisual[] = [];
+  private bonfireFlameMesh: THREE.InstancedMesh | null = null;
+  private bonfireFlameMat: THREE.MeshStandardMaterial | null = null;
+  private overworldSignpostMesh: THREE.InstancedMesh | null = null;
+  private overworldFenceMesh: THREE.InstancedMesh | null = null;
+  private overworldSignpostCount = 0;
+  private overworldFenceCount = 0;
+  private overworldInstancedPools = new Map<ModelKey, OverworldInstancedPool>();
+  private overworldPoolCapacities = new Map<ModelKey, number>();
+  private overworldLandmarksGroup: THREE.Group | null = null;
+  private overworldNpcsGroup: THREE.Group | null = null;
+  private overworldPortalArchesGroup: THREE.Group | null = null;
+  private pendingModelRefreshTasks: Array<() => void> = [];
+  private sharedDynamicShadowMat: THREE.MeshBasicMaterial | null = null;
   private npcs: NpcVisual[] = [];
   private chests = new Map<string, ChestVisual>();
   private crystals = new Map<string, CrystalVisual>();
@@ -816,14 +870,28 @@ export class WorldRenderer {
       rotationY?: number;
     },
   ): THREE.Mesh {
-    const mat = this.trackDisposable(
-      new THREE.MeshBasicMaterial({
-        map: this.textures.getShadowTexture(),
-        transparent: true,
-        opacity: options?.opacity ?? 0.36,
-        depthWrite: false,
-      }),
-    );
+    const requestedOpacity = options?.opacity ?? 0.36;
+    let mat: THREE.MeshBasicMaterial;
+    if (Math.abs(requestedOpacity - 0.4) < 0.05) {
+      if (!this.sharedDynamicShadowMat) {
+        this.sharedDynamicShadowMat = new THREE.MeshBasicMaterial({
+          map: this.textures.getShadowTexture(),
+          transparent: true,
+          opacity: 0.4,
+          depthWrite: false,
+        });
+      }
+      mat = this.sharedDynamicShadowMat;
+    } else {
+      mat = this.trackDisposable(
+        new THREE.MeshBasicMaterial({
+          map: this.textures.getShadowTexture(),
+          transparent: true,
+          opacity: requestedOpacity,
+          depthWrite: false,
+        }),
+      );
+    }
     const mesh = new THREE.Mesh(this.shadowGeo, mat);
     mesh.position.set(x, (options?.y ?? 0) + 0.026, z);
     mesh.scale.set(rx, 1, rz);
@@ -1065,6 +1133,11 @@ export class WorldRenderer {
       }),
     );
     const pinGeo = this.trackDisposable(new THREE.SphereGeometry(0.038, 8, 6));
+    const pinsInst = new THREE.InstancedMesh(pinGeo, pinMat, posterPlacements.length);
+    pinsInst.name = 'QuestBoardPins';
+    pinsInst.castShadow = false;
+    pinsInst.receiveShadow = false;
+    const dummy = this.decorDummy;
 
     for (let i = 0; i < posterPlacements.length; i++) {
       const p = posterPlacements[i];
@@ -1085,18 +1158,21 @@ export class WorldRenderer {
       posterInst.root.position.set(0, -p.scale * 0.32, 0.02);
       holder.add(posterInst.root);
 
-      // Punaise / sceau de cire rouge en haut de la feuille
-      const pin = new THREE.Mesh(pinGeo, pinMat);
-      pin.position.set(0, 0.06, 0.06);
-      holder.add(pin);
+      dummy.position.set(p.x, p.y + 0.06, p.z + 0.06);
+      dummy.rotation.set(0, 0, p.rotZ);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      pinsInst.setMatrixAt(i, dummy.matrix);
 
       holder.userData.baseRotZ = p.rotZ;
       holder.userData.phase = i * 1.37;
       root.add(holder);
       posters.push(holder);
     }
+    pinsInst.instanceMatrix.needsUpdate = true;
+    root.add(pinsInst);
 
-    // Balise dorée « ! » au-dessus du panneau quand une quête est disponible
+    // Balise dorée « ! » fusionnée en 1 seul draw call au-dessus du panneau
     const beacon = new THREE.Group();
     beacon.name = 'QuestBoardBeacon';
     beacon.position.set(0, 3.55, 0.08);
@@ -1109,63 +1185,23 @@ export class WorldRenderer {
         metalness: 0.55,
       }),
     );
-    const bar = new THREE.Mesh(
-      this.trackDisposable(new THREE.CylinderGeometry(0.075, 0.05, 0.42, 8)),
-      beaconMat,
-    );
-    bar.position.y = 0.18;
-    const dot = new THREE.Mesh(this.trackDisposable(new THREE.SphereGeometry(0.072, 10, 8)), beaconMat);
-    dot.position.y = -0.14;
-    beacon.add(bar, dot);
+    const barGeo = new THREE.CylinderGeometry(0.075, 0.05, 0.42, 8);
+    barGeo.translate(0, 0.18, 0);
+    const dotGeo = new THREE.SphereGeometry(0.072, 10, 8);
+    dotGeo.translate(0, -0.14, 0);
+    const mergedBeaconGeo = mergeGeometries([barGeo, dotGeo], false);
+    barGeo.dispose();
+    dotGeo.dispose();
+    if (mergedBeaconGeo) {
+      this.trackDisposable(mergedBeaconGeo);
+      const beaconMesh = new THREE.Mesh(mergedBeaconGeo, beaconMat);
+      beaconMesh.castShadow = false;
+      beacon.add(beaconMesh);
+    }
     root.add(beacon);
 
     const emissiveMaterials = [...collectStandardMaterials(root), pinMat, beaconMat];
     return { root, emissiveMaterials, posters, beacon };
-  }
-
-  /**
-   * Construit un panneau directionnel ou une barrière en bois 3D sculpté
-   * en 1 seul mesh fusionné avec matériau partagé (zéro allocation de géométrie/matériau par prop).
-   */
-  private create3DWoodUtilityProp(kind: 'signpost' | 'fence' | 'mushroom'): THREE.Group {
-    const root = new THREE.Group();
-    if (kind === 'mushroom') {
-      const stemMat = this.trackDisposable(
-        new THREE.MeshStandardMaterial({ color: 0xebe0c9, roughness: 0.72 }),
-      );
-      const capMat = this.trackDisposable(
-        new THREE.MeshStandardMaterial({
-          color: 0x3ed9b8,
-          emissive: new THREE.Color(0x3af0c8),
-          emissiveIntensity: 0.48,
-          roughness: 0.4,
-        }),
-      );
-      const stem = new THREE.Mesh(
-        this.trackDisposable(new THREE.CylinderGeometry(0.14, 0.22, 0.65, 8)),
-        stemMat,
-      );
-      stem.position.y = 0.32;
-      stem.castShadow = false;
-      const cap = new THREE.Mesh(
-        this.trackDisposable(new THREE.SphereGeometry(0.48, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55)),
-        capMat,
-      );
-      cap.position.y = 0.58;
-      cap.castShadow = false;
-      root.add(stem, cap);
-      return root;
-    }
-
-    this.ensureSharedWoodAssets();
-    const geo = kind === 'signpost' ? this.sharedSignpostGeo! : this.sharedFenceGeo!;
-    const mesh = new THREE.Mesh(geo, this.sharedWoodMat!);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.updateMatrix();
-    mesh.matrixAutoUpdate = false;
-    root.add(mesh);
-    return root;
   }
 
   private getOrCreateChunkBucket(cx: number, cz: number, parent: THREE.Group): ChunkVisualBucket {
@@ -1365,10 +1401,13 @@ export class WorldRenderer {
     }
     cache.disposables.length = 0;
     cache.chunkBuckets.clear();
+    cache.overworldInstancedPools.clear();
+    cache.overworldPoolCapacities.clear();
     cache.chests.clear();
     cache.crystals.clear();
     cache.interactiveProps.clear();
     cache.pendingChunkTasks.length = 0;
+    cache.pendingModelRefreshTasks.length = 0;
   }
 
   private resetActiveZonePointers(): void {
@@ -1380,6 +1419,7 @@ export class WorldRenderer {
     this.shakingProps.clear();
     this.lastFocusChunkPacked = Number.NaN;
     this.pendingChunkTasks = [];
+    this.pendingModelRefreshTasks = [];
     this.staticFrozenCount = 0;
 
     this.overworldGroundMat = null;
@@ -1394,11 +1434,24 @@ export class WorldRenderer {
     this.exitPortalVortexMat = null;
     this.exitPortalRing = null;
     this.torches = [];
+    this.dungeonTorchFlameMesh = null;
+    this.dungeonTorchFlameMat = null;
     this.lampposts = [];
     this.sharedLampBulbMat = null;
     this.islandGroundMats = [];
     this.buildings = [];
     this.bonfires = [];
+    this.bonfireFlameMesh = null;
+    this.bonfireFlameMat = null;
+    this.overworldSignpostMesh = null;
+    this.overworldFenceMesh = null;
+    this.overworldSignpostCount = 0;
+    this.overworldFenceCount = 0;
+    this.overworldInstancedPools = new Map<ModelKey, OverworldInstancedPool>();
+    this.overworldPoolCapacities = new Map<ModelKey, number>();
+    this.overworldLandmarksGroup = null;
+    this.overworldNpcsGroup = null;
+    this.overworldPortalArchesGroup = null;
     this.npcs = [];
     this.chests = new Map<string, ChestVisual>();
     this.crystals = new Map<string, CrystalVisual>();
@@ -1427,6 +1480,17 @@ export class WorldRenderer {
       sharedLampBulbMat: this.sharedLampBulbMat,
       buildings: this.buildings,
       bonfires: this.bonfires,
+      bonfireFlameMesh: this.bonfireFlameMesh,
+      bonfireFlameMat: this.bonfireFlameMat,
+      overworldSignpostMesh: this.overworldSignpostMesh,
+      overworldFenceMesh: this.overworldFenceMesh,
+      overworldSignpostCount: this.overworldSignpostCount,
+      overworldFenceCount: this.overworldFenceCount,
+      overworldInstancedPools: this.overworldInstancedPools,
+      overworldPoolCapacities: this.overworldPoolCapacities,
+      overworldLandmarksGroup: this.overworldLandmarksGroup,
+      overworldNpcsGroup: this.overworldNpcsGroup,
+      overworldPortalArchesGroup: this.overworldPortalArchesGroup,
       npcs: this.npcs,
       chests: this.chests,
       crystals: this.crystals,
@@ -1434,6 +1498,8 @@ export class WorldRenderer {
       windPetalMesh: this.windPetalMesh,
       windPetals: this.windPetals,
       pendingChunkTasks: this.pendingChunkTasks,
+      pendingModelRefreshTasks: this.pendingModelRefreshTasks,
+      needsModelRefresh: false,
       buildToken: this.zoneBuildToken,
       staticFrozenCount: this.staticFrozenCount,
     };
@@ -1466,6 +1532,17 @@ export class WorldRenderer {
     this.sharedLampBulbMat = cache.sharedLampBulbMat;
     this.buildings = cache.buildings;
     this.bonfires = cache.bonfires;
+    this.bonfireFlameMesh = cache.bonfireFlameMesh;
+    this.bonfireFlameMat = cache.bonfireFlameMat;
+    this.overworldSignpostMesh = cache.overworldSignpostMesh;
+    this.overworldFenceMesh = cache.overworldFenceMesh;
+    this.overworldSignpostCount = cache.overworldSignpostCount;
+    this.overworldFenceCount = cache.overworldFenceCount;
+    this.overworldInstancedPools = cache.overworldInstancedPools;
+    this.overworldPoolCapacities = cache.overworldPoolCapacities;
+    this.overworldLandmarksGroup = cache.overworldLandmarksGroup;
+    this.overworldNpcsGroup = cache.overworldNpcsGroup;
+    this.overworldPortalArchesGroup = cache.overworldPortalArchesGroup;
     this.npcs = cache.npcs;
     this.chests = cache.chests;
     this.crystals = cache.crystals;
@@ -1473,9 +1550,14 @@ export class WorldRenderer {
     this.windPetalMesh = cache.windPetalMesh;
     this.windPetals = cache.windPetals;
     this.pendingChunkTasks = cache.pendingChunkTasks;
+    this.pendingModelRefreshTasks = cache.pendingModelRefreshTasks;
     this.staticFrozenCount = cache.staticFrozenCount;
     this.lastFocusChunkPacked = Number.NaN;
     this.overworldCacheHits += 1;
+
+    if (cache.needsModelRefresh) {
+      this.scheduleOverworldInPlaceModelRefresh(state);
+    }
 
     if (state) {
       this.syncChests(state.chests, this.zoneGroup);
@@ -1537,29 +1619,89 @@ export class WorldRenderer {
   }
 
   /**
-   * Reconstruit la zone courante avec les vrais modèles 3D `.glb` dès que
-   * `sharedModelRegistry` a terminé son chargement asynchrone.
-   * En overworld, les chunks périphériques sont reconstruits progressivement (time-slicing).
+   * Met à jour en place et de manière progressive (time-slicing, <= 4.5 ms/frame)
+   * les meshes `.glb` de l'overworld sans JAMAIS détruire ni reconstruire le terrain, l'océan,
+   * les îles, les lampadaires ou les ombres statiques (zéro freeze au démarrage).
+   */
+  private scheduleOverworldInPlaceModelRefresh(state?: GameState): void {
+    const group = this.zoneGroup;
+    if (!group || this.currentZoneId !== 'overworld') return;
+
+    const tasks: Array<() => void> = [];
+
+    // Étape 1 : Remplace en place les bâtiments du village + épave pirate + arches des 6 portails
+    tasks.push(() => {
+      if (this.zoneGroup !== group || this.currentZoneId !== 'overworld') return;
+      this.rebuildOverworldLandmarksAndPortalArches(group);
+    });
+
+    // Étape 2 : Remplace en place les PNJ du village + coffres/cristaux actifs
+    tasks.push(() => {
+      if (this.zoneGroup !== group || this.currentZoneId !== 'overworld') return;
+      this.rebuildOverworldNpcs(group);
+      if (state) {
+        for (const vis of this.chests.values()) {
+          group.remove(vis.root);
+          group.remove(vis.shadow);
+        }
+        this.chests.clear();
+        for (const vis of this.crystals.values()) {
+          group.remove(vis.root);
+          group.remove(vis.shadow);
+        }
+        this.crystals.clear();
+        this.syncChests(state.chests, group);
+        this.syncHealingCrystals(state);
+      }
+    });
+
+    // Étape 3..N : Remplace chaque pool d'InstancedMesh (arbres, rochers, fleurs, herbes, repères)
+    // individuellement sur plusieurs frames en réutilisant les emplacements déjà calculés
+    for (const modelKey of this.overworldInstancedPools.keys()) {
+      tasks.push(() => {
+        if (this.zoneGroup !== group || this.currentZoneId !== 'overworld') return;
+        this.refreshOverworldInstancedPoolInPlace(modelKey, group);
+      });
+    }
+
+    this.pendingModelRefreshTasks = tasks;
+  }
+
+  /**
+   * Rafraîchit la zone courante avec les vrais modèles 3D `.glb` chargés en arrière-plan :
+   * - Overworld : mise à jour progressive en place sans jamais détruire terrain/océan/cache (zéro freeze).
+   * - Donjon : conserve l'overworld en cache (marqué pour mise à jour paresseuse au retour) et rafraîchit la salle.
    */
   public refresh3DModels(state?: GameState): void {
     if (!this.currentZoneId) return;
-    // Invalide tout ancien cache overworld (construit avant fin du préchargement GLB)
-    this.disposeOverworldCache();
+    if (this.currentZoneId === 'overworld') {
+      this.scheduleOverworldInPlaceModelRefresh(state);
+      return;
+    }
+
+    // Dans un donjon : préserve le cache overworld en mémoire sans le détruire !
+    if (this.overworldCache) {
+      this.overworldCache.needsModelRefresh = true;
+    }
     const targetZone = this.currentZoneId;
     this.clearZone();
     this.loadZone(targetZone, state);
   }
 
   /**
-   * Construit immédiatement tous les chunks périphériques encore en attente (utile pour les tests).
+   * Construit immédiatement tous les chunks périphériques et rafraîchissements en attente (utile pour les tests).
    */
   public flushPendingChunks(): number {
-    if (!this.zoneGroup || this.pendingChunkTasks.length === 0) return 0;
+    if (!this.zoneGroup) return 0;
     let built = 0;
     while (this.pendingChunkTasks.length > 0) {
       const task = this.pendingChunkTasks.shift()!;
       this.executeChunkBuildTask(task, this.zoneGroup);
       built += 1;
+    }
+    while (this.pendingModelRefreshTasks.length > 0) {
+      const step = this.pendingModelRefreshTasks.shift()!;
+      step();
     }
     this.lastFocusChunkPacked = Number.NaN;
     return built;
@@ -1568,12 +1710,14 @@ export class WorldRenderer {
   public getPerfDiagnostics(): {
     overworldCached: boolean;
     pendingChunks: number;
+    pendingModelRefreshes: number;
     staticFrozenCount: number;
     overworldCacheHits: number;
   } {
     return {
       overworldCached: this.overworldCache !== null,
       pendingChunks: this.pendingChunkTasks.length,
+      pendingModelRefreshes: this.pendingModelRefreshTasks.length,
       staticFrozenCount: this.staticFrozenCount,
       overworldCacheHits: this.overworldCacheHits,
     };
@@ -1635,56 +1779,492 @@ export class WorldRenderer {
     }
   }
 
+  private buildInstancedPoolMeshes(
+    pool: OverworldInstancedPool,
+    group: THREE.Group,
+  ): void {
+    // Retire les anciens meshes du pool sans toucher au cache partagé du ModelRegistry
+    for (let i = 0; i < pool.meshes.length; i++) {
+      group.remove(pool.meshes[i]);
+    }
+    pool.meshes.length = 0;
+
+    const catalogSpec = MODEL_CATALOG[pool.modelKey];
+    const parts = sharedModelRegistry.getInstancedPartBlueprints(pool.modelKey, pool.targetHeight);
+    const isGrass = pool.modelKey.startsWith('nature_grass_');
+    const isMushroom = pool.modelKey.startsWith('nature_mushroom_');
+    const windAnimated = isWindAnimatedVegetationKey(pool.modelKey);
+    const dummy = this.decorDummy;
+    const itemCount = pool.items.length;
+    const capacity = Math.max(pool.capacity, itemCount, 1);
+    pool.capacity = capacity;
+
+    for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+      const part = parts[pIdx];
+      if (windAnimated) {
+        applyInstancedVegetationWindShader(part.material, {
+          strength: isMushroom ? 0.035 : isGrass ? 0.11 : 0.085,
+          frequency: isMushroom ? 1.55 : isGrass ? 2.5 : 2.3,
+          bendRadius: isGrass ? 2.35 : 2.2,
+          bendStrength: isMushroom ? 0.14 : isGrass ? 0.45 : 0.38,
+        });
+      }
+      const instMesh = new THREE.InstancedMesh(part.geometry, part.material, capacity);
+      instMesh.name = `OverworldPool_${pool.modelKey}_p${pIdx}`;
+      instMesh.castShadow = pool.skipSSAO ? false : (catalogSpec.castShadow ?? true);
+      instMesh.receiveShadow = catalogSpec.receiveShadow ?? true;
+      instMesh.frustumCulled = false;
+      if (pool.skipSSAO) {
+        instMesh.userData.skipSSAO = true;
+      }
+      instMesh.count = itemCount;
+
+      for (let i = 0; i < itemCount; i++) {
+        const it = pool.items[i];
+        dummy.position.set(it.x, it.y + part.offsetY * it.scale, it.z);
+        dummy.rotation.set(0, it.rotY, 0);
+        dummy.scale.setScalar(part.scaleFactor * it.scale);
+        dummy.updateMatrix();
+        instMesh.setMatrixAt(i, dummy.matrix);
+        if (pool.useInstanceColor && it.colorHex !== undefined) {
+          this.decorColorScratch.setHex(it.colorHex);
+          instMesh.setColorAt(i, this.decorColorScratch);
+        }
+      }
+      instMesh.instanceMatrix.needsUpdate = true;
+      if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+
+      group.add(instMesh);
+      this.staticFrozenCount += freezeStaticTree(instMesh);
+      pool.meshes.push(instMesh);
+    }
+  }
+
+  private appendToOverworldInstancedPool(
+    modelKey: ModelKey,
+    newItems: readonly InstancedPropItem[],
+    group: THREE.Group,
+    opts?: {
+      isDetail?: boolean;
+      skipSSAO?: boolean;
+      useInstanceColor?: boolean;
+      targetHeight?: number;
+    },
+  ): void {
+    if (newItems.length === 0) return;
+
+    let pool = this.overworldInstancedPools.get(modelKey);
+    const catalogH = opts?.targetHeight ?? MODEL_CATALOG[modelKey].defaultHeight;
+    if (!pool) {
+      const plannedCap = Math.max(
+        this.overworldPoolCapacities.get(modelKey) ?? 0,
+        newItems.length,
+      );
+      pool = {
+        modelKey,
+        isDetail: opts?.isDetail ?? newItems[0].isDetail,
+        skipSSAO: opts?.skipSSAO ?? false,
+        useInstanceColor: opts?.useInstanceColor ?? false,
+        targetHeight: catalogH,
+        capacity: plannedCap,
+        items: [],
+        meshes: [],
+      };
+      this.overworldInstancedPools.set(modelKey, pool);
+      for (let i = 0; i < newItems.length; i++) {
+        pool.items.push(newItems[i]);
+      }
+      this.buildInstancedPoolMeshes(pool, group);
+      return;
+    }
+
+    const startIdx = pool.items.length;
+    for (let i = 0; i < newItems.length; i++) {
+      pool.items.push(newItems[i]);
+    }
+
+    // Si le scatter asynchrone dépasse la capacité pré-allouée, reconstruit uniquement ce pool
+    if (pool.items.length > pool.capacity || pool.meshes.length === 0) {
+      pool.capacity = pool.items.length + 16;
+      this.buildInstancedPoolMeshes(pool, group);
+      return;
+    }
+
+    const parts = sharedModelRegistry.getInstancedPartBlueprints(modelKey, pool.targetHeight);
+    if (parts.length !== pool.meshes.length) {
+      this.buildInstancedPoolMeshes(pool, group);
+      return;
+    }
+
+    const dummy = this.decorDummy;
+    const totalCount = pool.items.length;
+    for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+      const part = parts[pIdx];
+      const instMesh = pool.meshes[pIdx];
+      for (let i = startIdx; i < totalCount; i++) {
+        const it = pool.items[i];
+        dummy.position.set(it.x, it.y + part.offsetY * it.scale, it.z);
+        dummy.rotation.set(0, it.rotY, 0);
+        dummy.scale.setScalar(part.scaleFactor * it.scale);
+        dummy.updateMatrix();
+        instMesh.setMatrixAt(i, dummy.matrix);
+        if (pool.useInstanceColor && it.colorHex !== undefined) {
+          this.decorColorScratch.setHex(it.colorHex);
+          instMesh.setColorAt(i, this.decorColorScratch);
+        }
+      }
+      instMesh.count = totalCount;
+      instMesh.instanceMatrix.needsUpdate = true;
+      if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private refreshOverworldInstancedPoolInPlace(
+    modelKey: ModelKey,
+    group: THREE.Group,
+  ): void {
+    const pool = this.overworldInstancedPools.get(modelKey);
+    if (!pool || pool.items.length === 0) return;
+    this.buildInstancedPoolMeshes(pool, group);
+  }
+
+  private rebuildOverworldLandmarksAndPortalArches(
+    group: THREE.Group,
+    staticShadows?: StaticShadowSpec[],
+  ): void {
+    // 1. Remplace en place les bâtiments du village & l'épave pirate
+    if (this.overworldLandmarksGroup) {
+      group.remove(this.overworldLandmarksGroup);
+      this.overworldLandmarksGroup = null;
+    }
+    this.buildings = [];
+
+    const landmarksGroup = new THREE.Group();
+    landmarksGroup.name = 'OverworldLandmarks';
+    this.overworldLandmarksGroup = landmarksGroup;
+    group.add(landmarksGroup);
+
+    const tropicalIsl = NEW_ISLANDS.tropical;
+    if (tropicalIsl) {
+      const wreck = sharedModelRegistry.instantiate('ship_pirate', {
+        targetHeight: 5.4,
+        castShadow: true,
+        receiveShadow: true,
+      });
+      const wx = tropicalIsl.centerX + 16;
+      const wz = tropicalIsl.centerZ + 12;
+      wreck.root.position.set(wx, WATER_LEVEL_Y + 0.35, wz);
+      wreck.root.rotation.set(0.14, -0.82, 0.18);
+      landmarksGroup.add(wreck.root);
+      this.staticFrozenCount += freezeStaticTree(wreck.root);
+    }
+
+    const villageHouseBatches = new Map<
+      ModelKey,
+      Array<{ x: number; y: number; z: number; yaw: number; scale: number }>
+    >();
+    let houseCounter = 0;
+    for (const b of OVERWORLD_DATA.buildings) {
+      const groundY = sampleOverworldGroundY(b.x, b.z);
+      const kind: BuildingDef['kind'] = b.kind;
+
+      if (kind === 'quest_board') {
+        const qb = this.create3DQuestBoard();
+        qb.root.position.set(b.x, groundY, b.z);
+        qb.root.rotation.y = 0.18;
+        landmarksGroup.add(qb.root);
+        const dynamicSkip = new Set<THREE.Object3D>([...qb.posters, qb.beacon]);
+        this.staticFrozenCount += freezeStaticTree(qb.root, dynamicSkip);
+        staticShadows?.push({ x: b.x, y: groundY, z: b.z, rx: 1.45, rz: 0.78 });
+        this.buildings.push({
+          kind,
+          x: b.x,
+          z: b.z,
+          root: qb.root,
+          emissiveMaterials: qb.emissiveMaterials,
+          posters: qb.posters,
+          beacon: qb.beacon,
+          phase: b.x * 0.41 + b.z * 0.27,
+        });
+        continue;
+      }
+
+      if (kind === 'house') {
+        const houseKey: ModelKey =
+          houseCounter++ % 2 === 0 ? 'building_house_1' : 'building_house_2';
+        const targetHeight = 4.8;
+        const catalogH = MODEL_CATALOG[houseKey].defaultHeight;
+        const yaw = b.x < 0 ? 0.35 : -0.35;
+        let list = villageHouseBatches.get(houseKey);
+        if (!list) {
+          list = [];
+          villageHouseBatches.set(houseKey, list);
+        }
+        list.push({
+          x: b.x,
+          y: groundY - 0.04,
+          z: b.z,
+          yaw,
+          scale: targetHeight / Math.max(0.2, catalogH),
+        });
+        staticShadows?.push({
+          x: b.x,
+          y: groundY,
+          z: b.z,
+          rx: targetHeight * 0.56,
+          rz: targetHeight * 0.44,
+        });
+        continue;
+      }
+
+      const modelKey: ModelKey = kind === 'inn' ? 'building_inn' : 'building_forge';
+      const targetHeight = kind === 'inn' ? 6.2 : 5.2;
+      const inst = sharedModelRegistry.instantiate(modelKey, {
+        targetHeight,
+        emissiveHex: kind === 'forge' ? 0xff7020 : 0xffc66e,
+        emissiveIntensity: kind === 'forge' ? 0.14 : 0.06,
+        castShadow: true,
+        receiveShadow: true,
+      });
+      inst.root.position.set(b.x, groundY - 0.04, b.z);
+      const yaw = kind === 'inn' ? 0.18 : -0.32;
+      inst.root.rotation.y = yaw;
+      landmarksGroup.add(inst.root);
+      this.staticFrozenCount += freezeStaticTree(inst.root);
+      staticShadows?.push({
+        x: b.x,
+        y: groundY,
+        z: b.z,
+        rx: targetHeight * 0.56,
+        rz: targetHeight * 0.44,
+      });
+
+      this.buildings.push({
+        kind,
+        x: b.x,
+        z: b.z,
+        root: inst.root,
+        emissiveMaterials: collectStandardMaterials(inst.root),
+        phase: b.x * 0.41 + b.z * 0.27,
+      });
+    }
+
+    const dummy = this.decorDummy;
+    for (const [houseKey, items] of villageHouseBatches.entries()) {
+      if (items.length === 0) continue;
+      const catalogSpec = MODEL_CATALOG[houseKey];
+      const parts = sharedModelRegistry.getInstancedPartBlueprints(houseKey, catalogSpec.defaultHeight);
+      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+        const part = parts[pIdx];
+        const instMesh = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+        instMesh.name = `Village_${houseKey}_p${pIdx}`;
+        instMesh.castShadow = true;
+        instMesh.receiveShadow = true;
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          dummy.position.set(it.x, it.y + part.offsetY * it.scale, it.z);
+          dummy.rotation.set(0, it.yaw, 0);
+          dummy.scale.setScalar(part.scaleFactor * it.scale);
+          dummy.updateMatrix();
+          instMesh.setMatrixAt(i, dummy.matrix);
+        }
+        instMesh.instanceMatrix.needsUpdate = true;
+        instMesh.computeBoundingSphere();
+        landmarksGroup.add(instMesh);
+        this.staticFrozenCount += freezeStaticTree(instMesh);
+      }
+    }
+
+    // 2. Arches des 6 portails de donjons batchées en un seul `InstancedMesh` (au lieu de 6..18 draw calls)
+    if (this.overworldPortalArchesGroup) {
+      group.remove(this.overworldPortalArchesGroup);
+      this.overworldPortalArchesGroup = null;
+    }
+    const archesGroup = new THREE.Group();
+    archesGroup.name = 'OverworldPortalArchesGroup';
+    this.overworldPortalArchesGroup = archesGroup;
+    group.add(archesGroup);
+
+    const allPortals = getAllOverworldDungeonPortals();
+    if (allPortals.length > 0) {
+      const archBaseH = MODEL_CATALOG.dungeon_entrance.defaultHeight;
+      const archParts = sharedModelRegistry.getInstancedPartBlueprints('dungeon_entrance', archBaseH);
+      const white = new THREE.Color(0xffffff);
+      for (let pIdx = 0; pIdx < archParts.length; pIdx++) {
+        const part = archParts[pIdx];
+        const archInst = new THREE.InstancedMesh(part.geometry, part.material, allPortals.length);
+        archInst.name = pIdx === 0 ? 'OverworldPortalArches' : `OverworldPortalArches_p${pIdx}`;
+        archInst.castShadow = true;
+        archInst.receiveShadow = true;
+        archInst.frustumCulled = false;
+
+        for (let i = 0; i < allPortals.length; i++) {
+          const portal = allPortals[i];
+          const dungeonDef =
+            portal.targetZoneId !== 'overworld' ? DUNGEONS[portal.targetZoneId] : undefined;
+          const theme: DungeonThemeId = dungeonDef?.theme ?? 'ghost_cave';
+          const accent = getDungeonThemeAccent(theme);
+          const size = theme === 'dragon_lair' ? 6.2 : 5.4;
+          const groundY = sampleOverworldGroundY(portal.x, portal.z);
+          const relScale = size / Math.max(0.2, archBaseH);
+
+          dummy.position.set(portal.x, groundY + part.offsetY * relScale, portal.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.setScalar(part.scaleFactor * relScale);
+          dummy.updateMatrix();
+          archInst.setMatrixAt(i, dummy.matrix);
+
+          this.decorColorScratch.copy(white).lerp(new THREE.Color(accent.tintHex), 0.16);
+          archInst.setColorAt(i, this.decorColorScratch);
+        }
+        archInst.instanceMatrix.needsUpdate = true;
+        if (archInst.instanceColor) archInst.instanceColor.needsUpdate = true;
+        archesGroup.add(archInst);
+        this.staticFrozenCount += freezeStaticTree(archInst);
+      }
+    }
+  }
+
+  private rebuildOverworldNpcs(
+    group: THREE.Group,
+    staticShadows?: StaticShadowSpec[],
+  ): void {
+    if (this.overworldNpcsGroup) {
+      group.remove(this.overworldNpcsGroup);
+      this.overworldNpcsGroup = null;
+    }
+    this.npcs = [];
+
+    const npcsGroup = new THREE.Group();
+    npcsGroup.name = 'OverworldNpcs';
+    this.overworldNpcsGroup = npcsGroup;
+    group.add(npcsGroup);
+
+    for (const npc of OVERWORLD_DATA.npcs) {
+      const groundY = sampleOverworldGroundY(npc.x, npc.z);
+      const npcModelKey: ModelKey =
+        npc.id === 'mayor_moustache'
+          ? 'char_npc_start_mai'
+          : npc.id === 'forgeron_griffe'
+            ? 'char_npc_forge'
+            : 'char_npc_innkeeper';
+      const inst = sharedModelRegistry.instantiate(npcModelKey, {
+        targetHeight: npc.id === 'mayor_moustache' ? 3.45 : 2.35,
+        castShadow: true,
+        receiveShadow: true,
+        createMixer: true,
+      });
+
+      const npcRoot = new THREE.Group();
+      npcRoot.name = `Npc3D_${npc.id}`;
+      npcRoot.position.set(npc.x, groundY, npc.z);
+      npcRoot.add(inst.root);
+      npcsGroup.add(npcRoot);
+      staticShadows?.push({
+        x: npc.x,
+        y: groundY,
+        z: npc.z,
+        rx: npc.id === 'mayor_moustache' ? 0.92 : 0.72,
+        rz: npc.id === 'mayor_moustache' ? 0.72 : 0.56,
+      });
+
+      if (inst.mixer && inst.animations.length > 0) {
+        const idleClip = sharedModelRegistry.findAnimationClip(inst.animations, ['idle', 'stand', 'breath']);
+        if (idleClip) {
+          inst.mixer.clipAction(idleClip).play();
+        }
+      }
+
+      this.npcs.push({
+        id: npc.id,
+        x: npc.x,
+        z: npc.z,
+        root: npcRoot,
+        modelRoot: inst.root,
+        mixer: inst.mixer,
+        maiRig: npc.id === 'mayor_moustache' ? extractMaiSegmentedRig(inst.root) : null,
+        baseY: groundY,
+        baseRotY: npc.x < 0 ? 0.45 : npc.x > 0 ? -0.45 : 0,
+        phase: npc.x * 0.7 + npc.z * 0.3,
+        state: 'idle',
+      });
+    }
+  }
+
   private executeChunkBuildTask(
     task: PendingChunkBuildTask,
     group: THREE.Group,
   ): void {
-    const bucket = this.getOrCreateChunkBucket(task.cx, task.cz, group);
+    // Enregistre le bucket spatial du chunk (léger, 0 draw call dédié)
+    this.getOrCreateChunkBucket(task.cx, task.cz, group);
     const dummy = this.decorDummy;
 
-    // 1. Feux de camp 3D (avec flamme animée)
-    for (let i = 0; i < task.bonfires.length; i++) {
-      const bf = task.bonfires[i];
-      const inst = sharedModelRegistry.instantiate('nature_bonfire', {
-        targetHeight: bf.height,
-        castShadow: true,
-        receiveShadow: true,
+    // 1. Feux de camp 3D batchés : bûches/pierres dans `overworldInstancedPools` + flammes dans `OverworldBonfireFlames`
+    if (task.bonfires.length > 0) {
+      const bonfireCatalogH = MODEL_CATALOG.nature_bonfire.defaultHeight;
+      const bonfireBaseItems: InstancedPropItem[] = [];
+      for (let i = 0; i < task.bonfires.length; i++) {
+        const bf = task.bonfires[i];
+        bonfireBaseItems.push({
+          x: bf.x,
+          y: bf.y - bf.sinkY,
+          z: bf.z,
+          scale: bf.height / Math.max(0.2, bonfireCatalogH),
+          rotY: bf.rotY,
+          isDetail: false,
+        });
+        const flameIdx = this.bonfires.length;
+        this.bonfires.push({
+          x: bf.x,
+          y: bf.y,
+          z: bf.z,
+          scale: bf.scale,
+          instanceIndex: flameIdx,
+          phase: bf.phase,
+        });
+        if (this.bonfireFlameMesh && flameIdx < this.bonfireFlameMesh.instanceMatrix.count) {
+          dummy.position.set(bf.x, bf.y + 0.58 * bf.scale, bf.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.setScalar(bf.scale);
+          dummy.updateMatrix();
+          this.bonfireFlameMesh.setMatrixAt(flameIdx, dummy.matrix);
+          this.bonfireFlameMesh.count = this.bonfires.length;
+          this.bonfireFlameMesh.instanceMatrix.needsUpdate = true;
+        }
+      }
+      this.appendToOverworldInstancedPool('nature_bonfire', bonfireBaseItems, group, {
+        isDetail: false,
+        skipSSAO: false,
+        useInstanceColor: false,
       });
-      inst.root.position.set(bf.x, bf.y - bf.sinkY, bf.z);
-      inst.root.rotation.y = bf.rotY;
-      bucket.mainGroup.add(inst.root);
-      this.staticFrozenCount += freezeStaticTree(inst.root);
-
-      const flameMat = this.trackDisposable(
-        new THREE.MeshStandardMaterial({
-          color: 0xffc857,
-          emissive: new THREE.Color(0xff6b1a),
-          emissiveIntensity: 1.85,
-          roughness: 0.3,
-        }),
-      );
-      const flameMesh = new THREE.Mesh(
-        this.trackDisposable(new THREE.ConeGeometry(0.36 * bf.scale, 0.95 * bf.scale, 7)),
-        flameMat,
-      );
-      flameMesh.position.set(bf.x, bf.y + 0.58 * bf.scale, bf.z);
-      bucket.mainGroup.add(flameMesh);
-      this.bonfires.push({ flameMesh, flameMat, phase: bf.phase });
     }
 
-    // 2. Panneaux & barrières 3D interactifs (1 seul mesh fusionné + matériau partagé par prop)
+    // 2. Panneaux & barrières 3D interactifs consolidés en 2 `InstancedMesh` (tout en gardant le shake au coup)
     for (let i = 0; i < task.woodProps.length; i++) {
       const wp = task.woodProps[i];
-      const meshGroup = this.create3DWoodUtilityProp(wp.kind);
-      meshGroup.position.set(wp.x, wp.y - 0.02, wp.z);
-      meshGroup.scale.setScalar(wp.scale);
-      meshGroup.rotation.y = wp.rotY;
-      bucket.mainGroup.add(meshGroup);
+      const isSign = wp.kind === 'signpost';
+      const targetMesh = isSign ? this.overworldSignpostMesh : this.overworldFenceMesh;
+      if (!targetMesh) continue;
+      const idx = isSign ? this.overworldSignpostCount++ : this.overworldFenceCount++;
+      if (idx >= targetMesh.instanceMatrix.count) continue;
+
+      dummy.position.set(wp.x, wp.y - 0.02, wp.z);
+      dummy.rotation.set(0, wp.rotY, 0);
+      dummy.scale.setScalar(wp.scale);
+      dummy.updateMatrix();
+      targetMesh.setMatrixAt(idx, dummy.matrix);
+      targetMesh.count = isSign ? this.overworldSignpostCount : this.overworldFenceCount;
+      targetMesh.instanceMatrix.needsUpdate = true;
+
       this.interactiveProps.set(wp.id, {
-        object: meshGroup,
+        instancedMesh: targetMesh,
+        instanceIndex: idx,
         baseX: wp.x,
         baseY: wp.y - 0.02,
+        baseZ: wp.z,
+        baseRotY: wp.rotY,
         baseRotZ: 0,
+        baseScale: wp.scale,
         shakeTimer: 0,
         hitDirX: 1,
         hitDirZ: 0,
@@ -1692,63 +2272,33 @@ export class WorldRenderer {
       });
     }
 
-    // 3. Nature & repères architecturaux statiques batchés en `THREE.InstancedMesh` multi-parties
+    // 3. Nature & repères architecturaux statiques fusionnés dans des pools `InstancedMesh` globaux par modèle
+    //    (supprime la fragmentation par chunk : ~280 draw calls -> ~25 draw calls)
     for (const [modelKey, items] of task.instancedBatches.entries()) {
       if (items.length === 0) continue;
-      const catalogSpec = MODEL_CATALOG[modelKey];
-      const parts = sharedModelRegistry.getInstancedPartBlueprints(modelKey, catalogSpec.defaultHeight);
-      const isDetailBatch = items[0].isDetail;
-
-      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
-        const part = parts[pIdx];
-        if (isWindAnimatedVegetationKey(modelKey)) {
-          applyInstancedVegetationWindShader(part.material, {
-            strength: modelKey.startsWith('nature_mushroom_') ? 0.035 : 0.085,
-            frequency: modelKey.startsWith('nature_mushroom_') ? 1.5 : 2.3,
-            bendRadius: 2.2,
-            bendStrength: modelKey.startsWith('nature_mushroom_') ? 0.14 : 0.38,
-          });
-        }
-        const instMesh = new THREE.InstancedMesh(part.geometry, part.material, items.length);
-        instMesh.name = `Inst3D_${task.chunkKey}_${modelKey}_p${pIdx}`;
-        instMesh.castShadow = catalogSpec.castShadow ?? true;
-        instMesh.receiveShadow = catalogSpec.receiveShadow ?? true;
-        instMesh.frustumCulled = true;
-
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          const finalScale = part.scaleFactor * it.scale;
-          dummy.position.set(it.x, it.y + part.offsetY * it.scale, it.z);
-          dummy.rotation.set(0, it.rotY, 0);
-          dummy.scale.setScalar(finalScale);
-          dummy.updateMatrix();
-          instMesh.setMatrixAt(i, dummy.matrix);
-        }
-        instMesh.instanceMatrix.needsUpdate = true;
-        instMesh.computeBoundingSphere();
-
-        if (isDetailBatch) {
-          bucket.detailGroup.add(instMesh);
-        } else {
-          bucket.mainGroup.add(instMesh);
-        }
-        this.staticFrozenCount += freezeStaticTree(instMesh);
-      }
+      this.appendToOverworldInstancedPool(modelKey, items, group, {
+        isDetail: items[0].isDetail,
+        skipSSAO: false,
+        useInstanceColor: false,
+      });
     }
   }
 
   /**
-   * Draine progressivement les chunks périphériques sur plusieurs frames dans un budget CPU strict
-   * (time-slicing), tout en construisant immédiatement tout chunk devenu proche du joueur.
+   * Draine progressivement les chunks périphériques et les mises à jour de modèles `.glb`
+   * sur plusieurs frames dans un budget CPU strict (time-slicing <= 4.5 ms/frame).
    */
   private processPendingChunkTasks(
     focusX: number,
     focusZ: number,
     budgetMs = PROGRESSIVE_CHUNK_BUDGET_MS,
   ): void {
-    if (!this.zoneGroup || this.pendingChunkTasks.length === 0) return;
+    if (!this.zoneGroup) return;
+    if (this.pendingChunkTasks.length === 0 && this.pendingModelRefreshTasks.length === 0) return;
 
+    const start = typeof performance !== 'undefined' ? performance.now() : 0;
     let builtAny = false;
+
     // 1. Construit immédiatement tout chunk proche du joueur/bateau pour zéro pop-in
     for (let i = this.pendingChunkTasks.length - 1; i >= 0; i--) {
       const t = this.pendingChunkTasks[i];
@@ -1763,7 +2313,6 @@ export class WorldRenderer {
 
     // 2. Précharge progressivement les chunks lointains dans le budget temps CPU par frame
     if (this.pendingChunkTasks.length > 0) {
-      const start = typeof performance !== 'undefined' ? performance.now() : 0;
       let builtInSlice = 0;
       while (this.pendingChunkTasks.length > 0) {
         const nextTask = this.pendingChunkTasks.shift()!;
@@ -1772,6 +2321,31 @@ export class WorldRenderer {
         builtInSlice += 1;
         if (
           builtInSlice >= 1 &&
+          start > 0 &&
+          typeof performance !== 'undefined' &&
+          performance.now() - start >= budgetMs
+        ) {
+          break;
+        }
+      }
+    }
+
+    // 3. Draine les mises à jour en place des modèles `.glb` dans le même budget CPU par frame
+    if (this.pendingModelRefreshTasks.length > 0) {
+      let refreshedInSlice = 0;
+      while (this.pendingModelRefreshTasks.length > 0) {
+        if (
+          refreshedInSlice >= 1 &&
+          start > 0 &&
+          typeof performance !== 'undefined' &&
+          performance.now() - start >= budgetMs
+        ) {
+          break;
+        }
+        const refreshStep = this.pendingModelRefreshTasks.shift()!;
+        refreshStep();
+        refreshedInSlice += 1;
+        if (
           start > 0 &&
           typeof performance !== 'undefined' &&
           performance.now() - start >= budgetMs
@@ -1906,21 +2480,6 @@ export class WorldRenderer {
       this.staticFrozenCount += freezeStaticTree(lavaPool);
     }
 
-    const tropicalIsl = NEW_ISLANDS.tropical;
-    if (tropicalIsl) {
-      const wreck = sharedModelRegistry.instantiate('ship_pirate', {
-        targetHeight: 5.4,
-        castShadow: true,
-        receiveShadow: true,
-      });
-      const wx = tropicalIsl.centerX + 16;
-      const wz = tropicalIsl.centerZ + 12;
-      wreck.root.position.set(wx, WATER_LEVEL_Y + 0.35, wz);
-      wreck.root.rotation.set(0.14, -0.82, 0.18);
-      group.add(wreck.root);
-      this.staticFrozenCount += freezeStaticTree(wreck.root);
-    }
-
     // 2b. Étiquettes cartographiques maritimes
     const seaLabelGeo = this.trackDisposable(new THREE.PlaneGeometry(22, 5.5));
     seaLabelGeo.rotateX(-Math.PI / 2);
@@ -1946,174 +2505,16 @@ export class WorldRenderer {
       this.staticFrozenCount += freezeStaticTree(labelMesh);
     }
 
-    // 3. Bâtiments 100 % 3D Stylized PBR de Miaou-bourg
-    //    Les maisons statiques (`building_house_1` / `building_house_2`) sont batchées en InstancedMesh.
-    const villageHouseBatches = new Map<
-      ModelKey,
-      Array<{ x: number; y: number; z: number; yaw: number; scale: number }>
-    >();
-    let houseCounter = 0;
-    for (const b of OVERWORLD_DATA.buildings) {
-      const groundY = sampleOverworldGroundY(b.x, b.z);
-      const kind: BuildingDef['kind'] = b.kind;
-
-      if (kind === 'quest_board') {
-        const qb = this.create3DQuestBoard();
-        qb.root.position.set(b.x, groundY, b.z);
-        qb.root.rotation.y = 0.18;
-        group.add(qb.root);
-        // Fige le cadre du panneau tout en laissant les affiches & balise animées
-        const dynamicSkip = new Set<THREE.Object3D>([...qb.posters, qb.beacon]);
-        this.staticFrozenCount += freezeStaticTree(qb.root, dynamicSkip);
-        staticShadows.push({ x: b.x, y: groundY, z: b.z, rx: 1.45, rz: 0.78 });
-        this.buildings.push({
-          kind,
-          x: b.x,
-          z: b.z,
-          root: qb.root,
-          emissiveMaterials: qb.emissiveMaterials,
-          posters: qb.posters,
-          beacon: qb.beacon,
-          phase: b.x * 0.41 + b.z * 0.27,
-        });
-        continue;
-      }
-
-      if (kind === 'house') {
-        const houseKey: ModelKey =
-          houseCounter++ % 2 === 0 ? 'building_house_1' : 'building_house_2';
-        const targetHeight = 4.8;
-        const catalogH = MODEL_CATALOG[houseKey].defaultHeight;
-        const yaw = b.x < 0 ? 0.35 : -0.35;
-        let list = villageHouseBatches.get(houseKey);
-        if (!list) {
-          list = [];
-          villageHouseBatches.set(houseKey, list);
-        }
-        list.push({
-          x: b.x,
-          y: groundY - 0.04,
-          z: b.z,
-          yaw,
-          scale: targetHeight / Math.max(0.2, catalogH),
-        });
-        staticShadows.push({
-          x: b.x,
-          y: groundY,
-          z: b.z,
-          rx: targetHeight * 0.56,
-          rz: targetHeight * 0.44,
-        });
-        continue;
-      }
-
-      const modelKey: ModelKey = kind === 'inn' ? 'building_inn' : 'building_forge';
-      const targetHeight = kind === 'inn' ? 6.2 : 5.2;
-      const inst = sharedModelRegistry.instantiate(modelKey, {
-        targetHeight,
-        emissiveHex: kind === 'forge' ? 0xff7020 : 0xffc66e,
-        emissiveIntensity: kind === 'forge' ? 0.14 : 0.06,
-        castShadow: true,
-        receiveShadow: true,
-      });
-      inst.root.position.set(b.x, groundY - 0.04, b.z);
-      const yaw = kind === 'inn' ? 0.18 : -0.32;
-      inst.root.rotation.y = yaw;
-      group.add(inst.root);
-      this.staticFrozenCount += freezeStaticTree(inst.root);
-      staticShadows.push({
-        x: b.x,
-        y: groundY,
-        z: b.z,
-        rx: targetHeight * 0.56,
-        rz: targetHeight * 0.44,
-      });
-
-      this.buildings.push({
-        kind,
-        x: b.x,
-        z: b.z,
-        root: inst.root,
-        emissiveMaterials: collectStandardMaterials(inst.root),
-        phase: b.x * 0.41 + b.z * 0.27,
-      });
-    }
-
-    // Batch GPU Instancing des maisons statiques de Miaou-bourg
-    const dummy = this.decorDummy;
-    for (const [houseKey, items] of villageHouseBatches.entries()) {
-      if (items.length === 0) continue;
-      const catalogSpec = MODEL_CATALOG[houseKey];
-      const parts = sharedModelRegistry.getInstancedPartBlueprints(houseKey, catalogSpec.defaultHeight);
-      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
-        const part = parts[pIdx];
-        const instMesh = new THREE.InstancedMesh(part.geometry, part.material, items.length);
-        instMesh.name = `Village_${houseKey}_p${pIdx}`;
-        instMesh.castShadow = true;
-        instMesh.receiveShadow = true;
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          dummy.position.set(it.x, it.y + part.offsetY * it.scale, it.z);
-          dummy.rotation.set(0, it.yaw, 0);
-          dummy.scale.setScalar(part.scaleFactor * it.scale);
-          dummy.updateMatrix();
-          instMesh.setMatrixAt(i, dummy.matrix);
-        }
-        instMesh.instanceMatrix.needsUpdate = true;
-        instMesh.computeBoundingSphere();
-        group.add(instMesh);
-        this.staticFrozenCount += freezeStaticTree(instMesh);
-      }
-    }
+    // 3. Bâtiments 100 % 3D Stylized PBR de Miaou-bourg + Épave Pirate + Arches des 6 Portails (Instanced)
+    this.rebuildOverworldLandmarksAndPortalArches(group, staticShadows);
 
     // 3b. Lampadaires 100 % 3D en fer forgé (3 InstancedMesh au lieu de 80 draw calls)
     this.buildInstancedLampposts(group, staticShadows);
 
-    // 4. PNJ du village en vraie 3D `.glb` (PNJ de départ remplaçant Maire Moustache, Forgeron, Aubergiste)
-    for (const npc of OVERWORLD_DATA.npcs) {
-      const groundY = sampleOverworldGroundY(npc.x, npc.z);
-      const npcModelKey: ModelKey =
-        npc.id === 'mayor_moustache'
-          ? 'char_npc_start_mai'
-          : npc.id === 'forgeron_griffe'
-            ? 'char_npc_forge'
-            : 'char_npc_innkeeper';
-      const inst = sharedModelRegistry.instantiate(npcModelKey, {
-        targetHeight: npc.id === 'mayor_moustache' ? 2.25 : 2.15,
-        castShadow: true,
-        receiveShadow: true,
-        createMixer: true,
-      });
+    // 4. PNJ du village en vraie 3D `.glb` (remplaçables en place sans détruire l'overworld)
+    this.rebuildOverworldNpcs(group, staticShadows);
 
-      const npcRoot = new THREE.Group();
-      npcRoot.name = `Npc3D_${npc.id}`;
-      npcRoot.position.set(npc.x, groundY, npc.z);
-      npcRoot.add(inst.root);
-      group.add(npcRoot);
-      staticShadows.push({ x: npc.x, y: groundY, z: npc.z, rx: 0.72, rz: 0.56 });
-
-      if (inst.mixer && inst.animations.length > 0) {
-        const idleClip = sharedModelRegistry.findAnimationClip(inst.animations, ['idle', 'stand', 'breath']);
-        if (idleClip) {
-          inst.mixer.clipAction(idleClip).play();
-        }
-      }
-
-      this.npcs.push({
-        id: npc.id,
-        x: npc.x,
-        z: npc.z,
-        root: npcRoot,
-        modelRoot: inst.root,
-        mixer: inst.mixer,
-        baseY: groundY,
-        baseRotY: npc.x < 0 ? 0.45 : npc.x > 0 ? -0.45 : 0,
-        phase: npc.x * 0.7 + npc.z * 0.3,
-        state: 'idle',
-      });
-    }
-
-    // 5. Entrées 3D des 6 Donjons (Archipel Central + Îles)
+    // 5. Sceaux runiques, badges et barrières des 6 Portails de Donjons (les arches sont instanciées ci-dessus)
     const hasKey = state?.player.hasRunicKey ?? false;
     const allPortals = getAllOverworldDungeonPortals();
     for (const portal of allPortals) {
@@ -2128,15 +2529,6 @@ export class WorldRenderer {
       const portalRoot = new THREE.Group();
       portalRoot.name = `Portal3D_${portal.id}`;
       portalRoot.position.set(portal.x, groundY, portal.z);
-
-      const archInst = sharedModelRegistry.instantiate('dungeon_entrance', {
-        targetHeight: size,
-        tintHex: accent.tintHex,
-        tintStrength: 0.35,
-        castShadow: true,
-        receiveShadow: true,
-      });
-      portalRoot.add(archInst.root);
 
       // Sceau runique GLSL rotatif au cœur de l'arche 3D
       const sealMat = this.trackDisposable(
@@ -2217,7 +2609,7 @@ export class WorldRenderer {
     // Batch unique de toutes les ombres de contact statiques de l'overworld (1 draw call)
     this.buildStaticShadowBatch(staticShadows, group, 0.42);
 
-    // 6. Props & Landmarks 100 % 3D avec GPU Instancing + Construction Progressive par Chunks (Time-Slicing)
+    // 6. Props & Landmarks 100 % 3D avec pools GPU Instancing consolidés + Construction Progressive (Time-Slicing)
     const allOverworldProps: WorldProp[] = [
       ...OVERWORLD_DATA.props,
       ...ALL_NEW_ISLANDS.flatMap((id) => NEW_ISLANDS[id].props),
@@ -2243,6 +2635,14 @@ export class WorldRenderer {
       return task;
     };
 
+    this.overworldPoolCapacities.clear();
+    const bumpPoolCap = (key: ModelKey, delta = 1): void => {
+      this.overworldPoolCapacities.set(key, (this.overworldPoolCapacities.get(key) ?? 0) + delta);
+    };
+    let totalBonfires = 0;
+    let totalSignposts = 0;
+    let totalFences = 0;
+
     for (let i = 0; i < allOverworldProps.length; i++) {
       const prop = allOverworldProps[i];
       const spec = PROP_BASE_SIZES[prop.kind] ?? PROP_BASE_SIZES.rock;
@@ -2252,11 +2652,13 @@ export class WorldRenderer {
       const { cx, cz } = worldToChunkCoord(prop.x, prop.z, CHUNK_SIZE);
       const task = getOrCreateChunkTask(cx, cz);
 
-      // A) Grands repères architecturaux 3D : feux de camp animés vs repères statiques instanciés par chunk
+      // A) Grands repères architecturaux 3D : feux de camp & repères statiques instanciés
       const landmarkKey = resolvePropLandmarkModelKey(prop.kind);
       if (landmarkKey) {
         const h = spec.h * prop.scale;
         if (prop.kind === 'bonfire') {
+          totalBonfires += 1;
+          bumpPoolCap('nature_bonfire');
           task.bonfires.push({
             x: prop.x,
             y: groundY,
@@ -2269,6 +2671,7 @@ export class WorldRenderer {
           });
         } else {
           const catalogH = MODEL_CATALOG[landmarkKey].defaultHeight;
+          bumpPoolCap(landmarkKey);
           let list = task.instancedBatches.get(landmarkKey);
           if (!list) {
             list = [];
@@ -2286,8 +2689,10 @@ export class WorldRenderer {
         continue;
       }
 
-      // B) Panneaux et barrières 3D interactifs
+      // B) Panneaux et barrières 3D interactifs (consolidés en 2 InstancedMesh)
       if (prop.kind === 'signpost' || prop.kind === 'fence') {
+        if (prop.kind === 'signpost') totalSignposts += 1;
+        else totalFences += 1;
         task.woodProps.push({
           id: prop.id,
           kind: prop.kind,
@@ -2300,9 +2705,10 @@ export class WorldRenderer {
         continue;
       }
 
-      // C) Nature & props batchés en GPU Instancing (`THREE.InstancedMesh` multi-parties)
+      // C) Nature & props batchés dans des pools `THREE.InstancedMesh` globaux par modèle
       const instKey = resolvePropInstancedModelKey(prop.kind, hashSeed);
       if (instKey) {
+        bumpPoolCap(instKey);
         let list = task.instancedBatches.get(instKey);
         if (!list) {
           list = [];
@@ -2318,6 +2724,66 @@ export class WorldRenderer {
           rotY,
           isDetail: prop.kind === 'flower_patch' || prop.kind === 'bush' || prop.kind === 'mushroom',
         });
+      }
+    }
+
+    // Pré-alloue les InstancedMesh consolidés des flammes de feux de camp, panneaux et barrières
+    if (totalBonfires > 0) {
+      const flameGeo = this.trackDisposable(new THREE.ConeGeometry(0.36, 0.95, 7));
+      const flameMat = this.trackDisposable(
+        new THREE.MeshStandardMaterial({
+          color: 0xffc857,
+          emissive: new THREE.Color(0xff6b1a),
+          emissiveIntensity: 1.85,
+          roughness: 0.3,
+        }),
+      );
+      const flameInst = new THREE.InstancedMesh(flameGeo, flameMat, totalBonfires);
+      flameInst.name = 'OverworldBonfireFlames';
+      flameInst.castShadow = false;
+      flameInst.receiveShadow = false;
+      flameInst.frustumCulled = false;
+      flameInst.userData.skipSSAO = true;
+      flameInst.count = 0;
+      group.add(flameInst);
+      this.staticFrozenCount += freezeStaticTree(flameInst);
+      this.bonfireFlameMesh = flameInst;
+      this.bonfireFlameMat = flameMat;
+    }
+
+    if (totalSignposts > 0 || totalFences > 0) {
+      this.ensureSharedWoodAssets();
+      if (totalSignposts > 0 && this.sharedSignpostGeo && this.sharedWoodMat) {
+        const signInst = new THREE.InstancedMesh(
+          this.sharedSignpostGeo,
+          this.sharedWoodMat,
+          totalSignposts,
+        );
+        signInst.name = 'OverworldSignposts';
+        signInst.castShadow = true;
+        signInst.receiveShadow = true;
+        signInst.frustumCulled = false;
+        signInst.count = 0;
+        group.add(signInst);
+        this.staticFrozenCount += freezeStaticTree(signInst);
+        this.overworldSignpostMesh = signInst;
+        this.overworldSignpostCount = 0;
+      }
+      if (totalFences > 0 && this.sharedFenceGeo && this.sharedWoodMat) {
+        const fenceInst = new THREE.InstancedMesh(
+          this.sharedFenceGeo,
+          this.sharedWoodMat,
+          totalFences,
+        );
+        fenceInst.name = 'OverworldFences';
+        fenceInst.castShadow = true;
+        fenceInst.receiveShadow = true;
+        fenceInst.frustumCulled = false;
+        fenceInst.count = 0;
+        group.add(fenceInst);
+        this.staticFrozenCount += freezeStaticTree(fenceInst);
+        this.overworldFenceMesh = fenceInst;
+        this.overworldFenceCount = 0;
       }
     }
 
@@ -2342,7 +2808,7 @@ export class WorldRenderer {
       }
     }
 
-    // 6b. Web Worker PC : scatter asynchrone de micro-détails 3D (fleurs & pierres) sur les îles
+    // 6b. Web Worker PC : scatter asynchrone de micro-détails 3D (fleurs & pierres) fusionné dans les pools
     this.scheduleWorkerIslandScatter(group, buildToken);
 
     // 7. Touffes d'herbe 3D flexibles & pétales portés par le vent
@@ -2378,13 +2844,15 @@ export class WorldRenderer {
           if (buildToken !== this.zoneBuildToken || !this.zoneGroup || this.zoneGroup !== group) {
             return;
           }
-          if (!raw || raw.length < 5) return;
+          if (!raw || raw.length < 6) return;
 
           const validPoints: Array<{ x: number; y: number; z: number; rotY: number; scale: number }> = [];
-          const count = Math.floor(raw.length / 5);
+          const stride = 6;
+          const count = Math.floor(raw.length / stride);
           for (let i = 0; i < count; i++) {
-            const lx = (raw[i * 5] - (cx + 0.5) * t.radius * 2) * 0.9;
-            const lz = (raw[i * 5 + 2] - (cz + 0.5) * t.radius * 2) * 0.9;
+            const base = i * stride;
+            const lx = (raw[base] - (cx + 0.5) * t.radius * 2) * 0.9;
+            const lz = (raw[base + 2] - (cz + 0.5) * t.radius * 2) * 0.9;
             const wx = t.centerX + lx;
             const wz = t.centerZ + lz;
             if (t.islandId === 'felingard') {
@@ -2398,77 +2866,56 @@ export class WorldRenderer {
               x: wx,
               y: gy - 0.03,
               z: wz,
-              rotY: raw[i * 5 + 3],
-              scale: 0.42 + (raw[i * 5 + 4] % 0.45),
+              rotY: raw[base + 3],
+              scale: 0.42 + (raw[base + 4] % 0.45),
             });
           }
 
           if (validPoints.length === 0) return;
-          const bucket = this.getOrCreateChunkBucket(cx, cz, group);
-          const dummy = new THREE.Object3D();
 
-          // Pour les fleurs et champignons, répartit les points entre toutes les variantes 3D distinctes
+          // Fusionne les micro-fleurs et pierres du worker dans les pools `InstancedMesh` globaux (0 draw call en plus !)
           if (t.modelKey === 'nature_flowers') {
-            const perVariant = new Map<ModelKey, typeof validPoints>();
+            const perVariant = new Map<ModelKey, InstancedPropItem[]>();
             for (let i = 0; i < validPoints.length; i++) {
+              const pt = validPoints[i];
               const vKey = FLOWER_VARIANT_KEYS[(i + t.seed) % FLOWER_VARIANT_KEYS.length];
+              const catalogH = MODEL_CATALOG[vKey].defaultHeight;
               let arr = perVariant.get(vKey);
               if (!arr) {
                 arr = [];
                 perVariant.set(vKey, arr);
               }
-              arr.push(validPoints[i]);
+              arr.push({
+                x: pt.x,
+                y: pt.y,
+                z: pt.z,
+                rotY: pt.rotY,
+                scale: (0.72 * pt.scale) / Math.max(0.2, catalogH),
+                isDetail: true,
+              });
             }
             for (const [vKey, pts] of perVariant.entries()) {
-              const parts = sharedModelRegistry.getInstancedPartBlueprints(vKey, 0.72);
-              for (let pIdx = 0; pIdx < parts.length; pIdx++) {
-                const part = parts[pIdx];
-                applyInstancedVegetationWindShader(part.material, {
-                  strength: 0.085,
-                  frequency: 2.4,
-                  bendRadius: 2.1,
-                  bendStrength: 0.36,
-                });
-                const mesh = new THREE.InstancedMesh(part.geometry, part.material, pts.length);
-                mesh.name = `WorkerScatter_${t.islandId}_${vKey}_${pIdx}`;
-                mesh.castShadow = false;
-                mesh.receiveShadow = true;
-                for (let i = 0; i < pts.length; i++) {
-                  const pt = pts[i];
-                  dummy.position.set(pt.x, pt.y + part.offsetY * pt.scale, pt.z);
-                  dummy.rotation.set(0, pt.rotY, 0);
-                  dummy.scale.setScalar(part.scaleFactor * pt.scale);
-                  dummy.updateMatrix();
-                  mesh.setMatrixAt(i, dummy.matrix);
-                }
-                mesh.instanceMatrix.needsUpdate = true;
-                mesh.computeBoundingSphere();
-                this.staticFrozenCount += freezeStaticTree(mesh);
-                bucket.detailGroup.add(mesh);
-              }
+              this.appendToOverworldInstancedPool(vKey, pts, group, {
+                isDetail: true,
+                skipSSAO: true,
+                useInstanceColor: false,
+              });
             }
           } else {
-            const targetH = 0.95;
-            const parts = sharedModelRegistry.getInstancedPartBlueprints(t.modelKey, targetH);
-            for (let pIdx = 0; pIdx < parts.length; pIdx++) {
-              const part = parts[pIdx];
-              const mesh = new THREE.InstancedMesh(part.geometry, part.material, validPoints.length);
-              mesh.name = `WorkerScatter_${t.islandId}_${pIdx}`;
-              mesh.castShadow = false;
-              mesh.receiveShadow = true;
-              for (let i = 0; i < validPoints.length; i++) {
-                const pt = validPoints[i];
-                dummy.position.set(pt.x, pt.y + part.offsetY * pt.scale, pt.z);
-                dummy.rotation.set(0, pt.rotY, 0);
-                dummy.scale.setScalar(part.scaleFactor * pt.scale);
-                dummy.updateMatrix();
-                mesh.setMatrixAt(i, dummy.matrix);
-              }
-              mesh.instanceMatrix.needsUpdate = true;
-              mesh.computeBoundingSphere();
-              this.staticFrozenCount += freezeStaticTree(mesh);
-              bucket.detailGroup.add(mesh);
-            }
+            const catalogH = MODEL_CATALOG[t.modelKey].defaultHeight;
+            const rockItems: InstancedPropItem[] = validPoints.map((pt) => ({
+              x: pt.x,
+              y: pt.y,
+              z: pt.z,
+              rotY: pt.rotY,
+              scale: (0.95 * pt.scale) / Math.max(0.2, catalogH),
+              isDetail: true,
+            }));
+            this.appendToOverworldInstancedPool(t.modelKey, rockItems, group, {
+              isDetail: true,
+              skipSSAO: false,
+              useInstanceColor: false,
+            });
           }
         });
     }
@@ -2553,46 +3000,23 @@ export class WorldRenderer {
       totalPlaced += 1;
     }
 
-    const dummy = this.decorDummy;
     for (const [vKey, pts] of variantBuckets.entries()) {
       if (pts.length === 0) continue;
-      const spec = MODEL_CATALOG[vKey];
-      const parts = sharedModelRegistry.getInstancedPartBlueprints(vKey, spec.defaultHeight);
       const isMushroom = vKey.startsWith('nature_mushroom_');
-
-      for (let pIdx = 0; pIdx < parts.length; pIdx++) {
-        const part = parts[pIdx];
-        applyInstancedVegetationWindShader(part.material, {
-          strength: isMushroom ? 0.035 : 0.11,
-          frequency: isMushroom ? 1.6 : 2.5,
-          bendRadius: 2.35,
-          bendStrength: isMushroom ? 0.15 : 0.45,
-        });
-        const instMesh = new THREE.InstancedMesh(part.geometry, part.material, pts.length);
-        instMesh.name = `OverworldVeg_${vKey}_p${pIdx}`;
-        instMesh.castShadow = false;
-        instMesh.receiveShadow = true;
-        instMesh.frustumCulled = false;
-        instMesh.userData.skipSSAO = true;
-
-        for (let i = 0; i < pts.length; i++) {
-          const pt = pts[i];
-          dummy.position.set(pt.x, pt.y + part.offsetY * pt.scale, pt.z);
-          dummy.rotation.set(0, pt.rotY, 0);
-          dummy.scale.setScalar(part.scaleFactor * pt.scale);
-          dummy.updateMatrix();
-          instMesh.setMatrixAt(i, dummy.matrix);
-          if (!isMushroom) {
-            this.decorColorScratch.setHex(pt.colorHex);
-            instMesh.setColorAt(i, this.decorColorScratch);
-          }
-        }
-        instMesh.instanceMatrix.needsUpdate = true;
-        if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
-        instMesh.computeBoundingSphere();
-        this.staticFrozenCount += freezeStaticTree(instMesh);
-        group.add(instMesh);
-      }
+      const poolItems: InstancedPropItem[] = pts.map((pt) => ({
+        x: pt.x,
+        y: pt.y,
+        z: pt.z,
+        scale: pt.scale,
+        rotY: pt.rotY,
+        isDetail: true,
+        colorHex: isMushroom ? undefined : pt.colorHex,
+      }));
+      this.appendToOverworldInstancedPool(vKey, poolItems, group, {
+        isDetail: true,
+        skipSSAO: true,
+        useInstanceColor: !isMushroom,
+      });
     }
 
     this.grassTuftMesh = null;
@@ -2820,13 +3244,8 @@ export class WorldRenderer {
         group.add(torchInst);
         this.staticFrozenCount += freezeStaticTree(torchInst);
       }
-    }
-
-    dungeon.torches.forEach((pos, idx) => {
-      const torchRoot = new THREE.Group();
-      torchRoot.position.set(pos.x, 0, pos.z);
-
-      const flameMat = this.trackDisposable(
+      // Toutes les flammes de torches consolidées en 1 seul `InstancedMesh` (au lieu de N draw calls)
+      const sharedFlameMat = this.trackDisposable(
         new THREE.MeshStandardMaterial({
           color: 0xffe082,
           emissive: new THREE.Color(dungeon.theme === 'dragon_lair' ? 0xff6224 : 0xffa63d),
@@ -2834,12 +3253,28 @@ export class WorldRenderer {
           roughness: 0.25,
         }),
       );
-      const flameMesh = new THREE.Mesh(flameGeo, flameMat);
-      flameMesh.position.set(0, 2.02, 0);
-      torchRoot.add(flameMesh);
+      const flameInst = new THREE.InstancedMesh(flameGeo, sharedFlameMat, torchCount);
+      flameInst.name = 'DungeonTorchFlames';
+      flameInst.castShadow = false;
+      flameInst.receiveShadow = false;
+      flameInst.frustumCulled = false;
+      flameInst.userData.skipSSAO = true;
+      for (let i = 0; i < torchCount; i++) {
+        const pos = dungeon.torches[i];
+        dummy.position.set(pos.x, 2.02, pos.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        flameInst.setMatrixAt(i, dummy.matrix);
+      }
+      flameInst.instanceMatrix.needsUpdate = true;
+      group.add(flameInst);
+      this.staticFrozenCount += freezeStaticTree(flameInst);
+      this.dungeonTorchFlameMesh = flameInst;
+      this.dungeonTorchFlameMat = sharedFlameMat;
+    }
 
-      group.add(torchRoot);
-      this.staticFrozenCount += freezeStaticTree(torchRoot, new Set<THREE.Object3D>([flameMesh]));
+    dungeon.torches.forEach((pos, idx) => {
       staticShadows.push({ x: pos.x, y: 0, z: pos.z, rx: 0.52, rz: 0.38 });
 
       let pointLight: THREE.PointLight | undefined;
@@ -2854,9 +3289,9 @@ export class WorldRenderer {
       }
 
       this.torches.push({
-        root: torchRoot,
-        flameMesh,
-        flameMat,
+        x: pos.x,
+        z: pos.z,
+        instanceIndex: idx,
         phase: idx * 1.37,
         light: pointLight,
         baseIntensity: 14.5,
@@ -2871,7 +3306,7 @@ export class WorldRenderer {
     const exitArch = sharedModelRegistry.instantiate('dungeon_arch', {
       targetHeight: 3.9,
       tintHex: accent.tintHex,
-      tintStrength: 0.3,
+      tintStrength: 0.16,
       castShadow: true,
       receiveShadow: true,
     });
@@ -2918,14 +3353,18 @@ export class WorldRenderer {
         castShadow: MODEL_CATALOG[modelKey].castShadow ?? true,
         receiveShadow: true,
       });
+      const rotY = (prop.x * 1.7 + prop.z * 2.3) % (Math.PI * 2);
       inst.root.position.set(prop.x, 0, prop.z);
-      inst.root.rotation.y = (prop.x * 1.7 + prop.z * 2.3) % (Math.PI * 2);
+      inst.root.rotation.y = rotY;
       group.add(inst.root);
       this.interactiveProps.set(prop.id, {
         object: inst.root,
         baseX: prop.x,
         baseY: 0,
+        baseZ: prop.z,
+        baseRotY: rotY,
         baseRotZ: 0,
+        baseScale: 1,
         shakeTimer: 0,
         hitDirX: 1,
         hitDirZ: 0,
@@ -2967,7 +3406,7 @@ export class WorldRenderer {
       group.add(throneHalo);
       this.staticFrozenCount += freezeStaticTree(throneHalo);
 
-      // 3 variantes de fromages 3D (entier, entamé, tranche) en offrandes royales autour du trône
+      // 3 variantes de fromages 3D (entier, entamé, tranche) en offrandes royales autour du trône — batchées en InstancedMesh
       const cheesePlacements: Array<{ key: ModelKey; x: number; z: number; h: number; rotY: number }> = [
         { key: 'prop_cheese_1', x: -2.4, z: -20.2, h: 0.78, rotY: 0.4 },
         { key: 'prop_cheese_2', x: 2.5, z: -20.0, h: 0.66, rotY: -0.6 },
@@ -2978,23 +3417,46 @@ export class WorldRenderer {
         { key: 'prop_cheese_1', x: -10.5, z: -16.8, h: 0.72, rotY: 0.2 },
         { key: 'prop_cheese_2', x: 10.6, z: -16.6, h: 0.64, rotY: 1.8 },
       ];
+      const dummy = this.decorDummy;
+      const cheesesByKey = new Map<ModelKey, Array<{ x: number; z: number; h: number; rotY: number }>>();
       for (let i = 0; i < cheesePlacements.length; i++) {
         const cp = cheesePlacements[i];
-        const cheeseInst = sharedModelRegistry.instantiate(cp.key, {
-          targetHeight: cp.h,
-          emissiveHex: 0xf5c542,
-          emissiveIntensity: 0.08,
-          castShadow: false,
-          receiveShadow: true,
-        });
-        cheeseInst.root.name = `RatKingRoomCheese_${i}`;
-        cheeseInst.root.position.set(cp.x, 0, cp.z);
-        cheeseInst.root.rotation.y = cp.rotY;
-        group.add(cheeseInst.root);
-        this.staticFrozenCount += freezeStaticTree(cheeseInst.root);
+        let bucket = cheesesByKey.get(cp.key);
+        if (!bucket) {
+          bucket = [];
+          cheesesByKey.set(cp.key, bucket);
+        }
+        bucket.push(cp);
+      }
+      for (const [cKey, bucket] of cheesesByKey) {
+        const parts = sharedModelRegistry.getInstancedPartBlueprints(cKey, 1.0);
+        for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+          const part = parts[pIdx];
+          const mat = this.trackDisposable(part.material.clone()) as THREE.MeshStandardMaterial;
+          if (mat.emissive) {
+            mat.emissive.setHex(0xf5c542);
+            mat.emissiveIntensity = 0.08;
+          }
+          const inst = new THREE.InstancedMesh(part.geometry, mat, bucket.length);
+          inst.name = `RatKingRoomCheese_${cKey}_p${pIdx}`;
+          inst.castShadow = true;
+          inst.receiveShadow = true;
+          for (let i = 0; i < bucket.length; i++) {
+            const cp = bucket[i];
+            dummy.position.set(cp.x, part.offsetY * cp.h, cp.z);
+            dummy.rotation.set(0, cp.rotY, 0);
+            dummy.scale.setScalar(part.scaleFactor * cp.h);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+          }
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+          group.add(inst);
+          this.staticFrozenCount += freezeStaticTree(inst);
+        }
       }
 
-      // Champignons bioluminescents variés dans les coins humides de la Grotte Fantôme
+      // Champignons bioluminescents variés dans les coins humides de la Grotte Fantôme — batchés en InstancedMesh
       const caveMushrooms: Array<{ x: number; z: number; scale: number; variant: number }> = [
         { x: -14.2, z: 19.2, scale: 0.95, variant: 0 },
         { x: 14.2, z: 18.8, scale: 1.05, variant: 2 },
@@ -3003,19 +3465,43 @@ export class WorldRenderer {
         { x: -14.4, z: -22.2, scale: 1.1, variant: 3 },
         { x: 14.4, z: -22.0, scale: 1.0, variant: 4 },
       ];
-      for (const cm of caveMushrooms) {
+      const mushroomsByKey = new Map<ModelKey, Array<{ x: number; z: number; scale: number }>>();
+      for (let i = 0; i < caveMushrooms.length; i++) {
+        const cm = caveMushrooms[i];
         const mKey = MUSHROOM_VARIANT_KEYS[cm.variant % MUSHROOM_VARIANT_KEYS.length];
-        const mInst = sharedModelRegistry.instantiate(mKey, {
-          targetHeight: 0.78 * cm.scale,
-          emissiveHex: 0x62f0ff,
-          emissiveIntensity: 0.22,
-          castShadow: false,
-          receiveShadow: true,
-        });
-        mInst.root.position.set(cm.x, 0, cm.z);
-        mInst.root.rotation.y = cm.x * 0.7 + cm.z * 0.4;
-        group.add(mInst.root);
-        this.staticFrozenCount += freezeStaticTree(mInst.root);
+        let bucket = mushroomsByKey.get(mKey);
+        if (!bucket) {
+          bucket = [];
+          mushroomsByKey.set(mKey, bucket);
+        }
+        bucket.push(cm);
+      }
+      for (const [mKey, bucket] of mushroomsByKey) {
+        const parts = sharedModelRegistry.getInstancedPartBlueprints(mKey, 0.78);
+        for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+          const part = parts[pIdx];
+          const mat = this.trackDisposable(part.material.clone()) as THREE.MeshStandardMaterial;
+          if (mat.emissive) {
+            mat.emissive.setHex(0x62f0ff);
+            mat.emissiveIntensity = 0.22;
+          }
+          const inst = new THREE.InstancedMesh(part.geometry, mat, bucket.length);
+          inst.name = `CaveMushrooms_${mKey}_p${pIdx}`;
+          inst.castShadow = true;
+          inst.receiveShadow = true;
+          for (let i = 0; i < bucket.length; i++) {
+            const cm = bucket[i];
+            dummy.position.set(cm.x, part.offsetY * cm.scale, cm.z);
+            dummy.rotation.set(0, cm.x * 0.7 + cm.z * 0.4, 0);
+            dummy.scale.setScalar(part.scaleFactor * cm.scale);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+          }
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+          group.add(inst);
+          this.staticFrozenCount += freezeStaticTree(inst);
+        }
       }
     }
   }
@@ -3182,9 +3668,9 @@ export class WorldRenderer {
       const inst = sharedModelRegistry.instantiate('dungeon_crystal', {
         targetHeight: 2.1,
         tintHex: crystal.used ? 0x5b6b66 : 0x42f5b3,
-        tintStrength: 0.55,
+        tintStrength: crystal.used ? 0.6 : 0.22,
         emissiveHex: crystal.used ? 0x000000 : 0x3ef59c,
-        emissiveIntensity: crystal.used ? 0 : 1.35,
+        emissiveIntensity: crystal.used ? 0 : 1.2,
         castShadow: true,
         receiveShadow: true,
       });
@@ -3259,11 +3745,11 @@ export class WorldRenderer {
     this.syncChests(state.chests, this.zoneGroup);
     this.syncHealingCrystals(state);
 
-    // Chunk streaming dynamique + construction progressive (time-slicing) autour du focus
+    // Chunk streaming dynamique + construction progressive + rafraîchissement `.glb` en place (time-slicing)
     if (state.zoneId === 'overworld') {
       const focusX = state.ship.mode === 'sailing' ? state.ship.position.x : state.player.x;
       const focusZ = state.ship.mode === 'sailing' ? state.ship.position.z : state.player.z;
-      if (this.pendingChunkTasks.length > 0) {
+      if (this.pendingChunkTasks.length > 0 || this.pendingModelRefreshTasks.length > 0) {
         this.processPendingChunkTasks(focusX, focusZ, PROGRESSIVE_CHUNK_BUDGET_MS);
       }
       this.updateChunkStreaming(focusX, focusZ);
@@ -3370,11 +3856,23 @@ export class WorldRenderer {
       }
     }
 
-    // 2c. Feux de camp 3D vacillants
-    for (const bf of this.bonfires) {
-      const flick = 0.9 + Math.sin(this.animTime * 13.0 + bf.phase) * 0.14;
-      bf.flameMesh.scale.set(1 + (flick - 1) * 0.5, flick, 1 + (flick - 1) * 0.5);
-      bf.flameMat.emissiveIntensity = 1.65 + Math.sin(this.animTime * 15 + bf.phase) * 0.35;
+    // 2c. Feux de camp 3D vacillants (1 seul InstancedMesh GPU)
+    if (this.bonfireFlameMesh && this.bonfires.length > 0) {
+      const dummy = this.decorDummy;
+      for (let i = 0; i < this.bonfires.length; i++) {
+        const bf = this.bonfires[i];
+        const flick = 0.9 + Math.sin(this.animTime * 13.0 + bf.phase) * 0.14;
+        const xz = bf.scale * (1 + (flick - 1) * 0.5);
+        dummy.position.set(bf.x, bf.y + 0.58 * bf.scale, bf.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(xz, bf.scale * flick, xz);
+        dummy.updateMatrix();
+        this.bonfireFlameMesh.setMatrixAt(bf.instanceIndex, dummy.matrix);
+      }
+      this.bonfireFlameMesh.instanceMatrix.needsUpdate = true;
+      if (this.bonfireFlameMat) {
+        this.bonfireFlameMat.emissiveIntensity = 1.65 + Math.sin(this.animTime * 15) * 0.35;
+      }
     }
 
     // 2d. Bâtiments 3D vivants (foyer forge, auberge, panneau de quêtes)
@@ -3416,42 +3914,97 @@ export class WorldRenderer {
       }
     }
 
-    // 3. PNJ 3D vivants (AnimationMixer + rotation douce vers le héros + rebond dialogue)
+    // 3. PNJ 3D vivants (AnimationMixer + rotation douce vers le héros + posture vivante propre au personnage)
+    const activeFocusedX = state.ship.mode === 'sailing' ? state.ship.position.x : state.player.x;
+    const activeFocusedZ = state.ship.mode === 'sailing' ? state.ship.position.z : state.player.z;
     const activeDialogueSpeaker = state.dialogue.active
       ? state.dialogue.lines[state.dialogue.currentIndex]?.portraitId
       : null;
     for (const npc of this.npcs) {
+      const fdx = activeFocusedX - npc.x;
+      const fdz = activeFocusedZ - npc.z;
+      if (state.zoneId === 'overworld' && !state.dialogue.active && fdx * fdx + fdz * fdz > 4225) {
+        npc.root.visible = false;
+        continue;
+      }
+      npc.root.visible = true;
       npc.mixer?.update(safeDt);
       const dx = state.player.x - npc.x;
       const dz = state.player.z - npc.z;
       const distNpc = Math.hypot(dx, dz);
       const isTalking = activeDialogueSpeaker === npc.id;
       const isGreeting = !isTalking && distNpc < 6.0;
+      const isMainMai = npc.id === 'mayor_moustache';
       npc.state = isTalking ? 'talk' : isGreeting ? 'greet' : 'idle';
 
-      const targetYaw = isTalking || isGreeting ? Math.atan2(dx, dz) : npc.baseRotY;
+      const playerBearingYaw = Math.atan2(dx, dz);
+      const targetYaw = isTalking || isGreeting ? playerBearingYaw : npc.baseRotY;
       let diff = targetYaw - npc.root.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      npc.root.rotation.y += diff * Math.min(1, safeDt * 6.5);
+      npc.root.rotation.y += diff * Math.min(1, safeDt * (isMainMai ? 4.8 : 6.5));
 
-      if (npc.state === 'talk') {
+      let localLookYaw = playerBearingYaw - npc.root.rotation.y;
+      while (localLookYaw > Math.PI) localLookYaw -= Math.PI * 2;
+      while (localLookYaw < -Math.PI) localLookYaw += Math.PI * 2;
+
+      if (isMainMai && npc.maiRig) {
+        // Animation biomécanique hyper réaliste sur 16 os (contrapposto, cage thoracique, suivi tête/cou, bras/éventail, queue de cheval & ruban)
+        npc.root.position.y = npc.baseY;
+        npc.modelRoot.scale.set(1, 1, 1);
+        npc.modelRoot.rotation.set(0, 0, 0);
+        updateMaiRealisticRig(
+          npc.maiRig,
+          npc.state,
+          this.animTime,
+          npc.phase,
+          distNpc < 11.0 ? localLookYaw : 0,
+        );
+      } else if (npc.state === 'talk') {
         const talkBob = Math.abs(Math.sin(this.animTime * 10.0 + npc.phase));
-        npc.root.position.y = npc.baseY + talkBob * 0.12;
-        npc.modelRoot.scale.set(1 + talkBob * 0.03, 0.98 + talkBob * 0.05, 1 + talkBob * 0.03);
+        const sway = Math.sin(this.animTime * 5.0 + npc.phase);
+        npc.root.position.y = npc.baseY + talkBob * (isMainMai ? 0.14 : 0.12);
+        npc.modelRoot.scale.set(1 + talkBob * 0.035, 0.98 + talkBob * 0.055, 1 + talkBob * 0.035);
+        npc.modelRoot.rotation.z = sway * (isMainMai ? 0.055 : 0.03);
+        npc.modelRoot.rotation.x = Math.sin(this.animTime * 10.0 + npc.phase) * 0.04;
       } else if (npc.state === 'greet') {
         const wave = Math.sin(this.animTime * 5.2 + npc.phase);
-        npc.root.position.y = npc.baseY + Math.abs(wave) * 0.06;
-        npc.modelRoot.scale.set(1, 1 + Math.abs(wave) * 0.03, 1);
+        npc.root.position.y = npc.baseY + Math.abs(wave) * (isMainMai ? 0.085 : 0.06);
+        npc.modelRoot.scale.set(
+          1 - Math.abs(wave) * 0.02,
+          1 + Math.abs(wave) * 0.045,
+          1 - Math.abs(wave) * 0.02,
+        );
+        // Salutation gracieuse / garde martiale accueillante à l'approche du joueur
+        npc.modelRoot.rotation.z = wave * (isMainMai ? 0.06 : 0.03);
+        npc.modelRoot.rotation.x = isMainMai ? 0.05 + Math.abs(wave) * 0.04 : 0;
+      } else if (isMainMai) {
+        const cadence = this.animTime * 3.6 + npc.phase;
+        const breath = Math.sin(cadence) * 0.022;
+        const hipSway = Math.sin(cadence * 0.5) * 0.028;
+        const poisePitch = Math.cos(cadence) * 0.015;
+        npc.root.position.y = npc.baseY;
+        npc.modelRoot.scale.set(1 - breath * 0.35, 1 + breath, 1 - breath * 0.35);
+        npc.modelRoot.rotation.z = hipSway;
+        npc.modelRoot.rotation.x = poisePitch;
       } else {
         const breath = Math.sin(this.animTime * 2.8 + npc.phase) * 0.02;
         npc.root.position.y = npc.baseY;
         npc.modelRoot.scale.set(1 - breath * 0.5, 1 + breath, 1 - breath * 0.5);
+        npc.modelRoot.rotation.z = 0;
+        npc.modelRoot.rotation.x = 0;
       }
     }
 
-    // 4. Portails 3D des 6 donjons
+    // 4. Portails 3D des 6 donjons (masque les sceaux/badges sur les îles hors-écran > 68 u)
     for (const portal of this.portals) {
+      const pdx = portal.root.position.x - activeFocusedX;
+      const pdz = portal.root.position.z - activeFocusedZ;
+      if (state.zoneId === 'overworld' && pdx * pdx + pdz * pdz > 4624) {
+        portal.root.visible = false;
+        continue;
+      }
+      portal.root.visible = true;
       const shouldBeSealed = portal.requiresRunicKey && !state.player.hasRunicKey;
       if (portal.sealed !== shouldBeSealed) {
         portal.sealed = shouldBeSealed;
@@ -3478,14 +4031,30 @@ export class WorldRenderer {
       }
     }
 
-    // 5. Torches 3D de donjon
-    for (const torch of this.torches) {
-      const flicker = 0.92 + Math.sin(this.animTime * 15 + torch.phase) * 0.14;
-      torch.flameMesh.scale.set(0.95 + (flicker - 1) * 0.4, flicker, 0.95 + (flicker - 1) * 0.4);
-      torch.flameMat.emissiveIntensity = 1.75 + Math.sin(this.animTime * 17 + torch.phase) * 0.35;
-      if (torch.light) {
-        torch.light.intensity =
-          torch.baseIntensity * (0.88 + Math.sin(this.animTime * 15 + torch.phase) * 0.14);
+    // 5. Torches 3D de donjon (flammes consolidées en 1 seul InstancedMesh)
+    if (this.torches.length > 0) {
+      const flameInst = this.dungeonTorchFlameMesh;
+      const dummy = this.decorDummy;
+      for (let i = 0; i < this.torches.length; i++) {
+        const torch = this.torches[i];
+        const flicker = 0.92 + Math.sin(this.animTime * 15 + torch.phase) * 0.14;
+        if (flameInst) {
+          dummy.position.set(torch.x, 2.02, torch.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(0.95 + (flicker - 1) * 0.4, flicker, 0.95 + (flicker - 1) * 0.4);
+          dummy.updateMatrix();
+          flameInst.setMatrixAt(torch.instanceIndex, dummy.matrix);
+        }
+        if (torch.light) {
+          torch.light.intensity =
+            torch.baseIntensity * (0.88 + Math.sin(this.animTime * 15 + torch.phase) * 0.14);
+        }
+      }
+      if (flameInst) {
+        flameInst.instanceMatrix.needsUpdate = true;
+      }
+      if (this.dungeonTorchFlameMat) {
+        this.dungeonTorchFlameMat.emissiveIntensity = 1.75 + Math.sin(this.animTime * 17) * 0.35;
       }
     }
 
@@ -3502,19 +4071,33 @@ export class WorldRenderer {
       }
     }
 
-    // 6b. Secousse des props interactifs 3D (uniquement les props actifs en vibration)
+    // 6b. Secousse des props interactifs 3D (uniquement les props actifs en vibration — Object3D & InstancedMesh)
     if (this.shakingProps.size > 0) {
+      const dummy = this.decorDummy;
       for (const propVis of this.shakingProps) {
+        let vib = 0;
         if (propVis.shakeTimer > 0) {
           propVis.shakeTimer = Math.max(0, propVis.shakeTimer - safeDt);
           const elapsed = 0.34 - propVis.shakeTimer;
-          const vib = Math.sin(elapsed * 44) * Math.exp(-elapsed * 8.5);
+          vib = Math.sin(elapsed * 44) * Math.exp(-elapsed * 8.5);
+        } else {
+          this.shakingProps.delete(propVis);
+        }
+
+        if (propVis.instancedMesh && propVis.instanceIndex !== undefined) {
+          dummy.position.set(
+            propVis.baseX + vib * propVis.hitDirX * 0.08,
+            propVis.baseY,
+            propVis.baseZ,
+          );
+          dummy.rotation.set(0, propVis.baseRotY, propVis.baseRotZ + vib * propVis.amplitude);
+          dummy.scale.setScalar(propVis.baseScale);
+          dummy.updateMatrix();
+          propVis.instancedMesh.setMatrixAt(propVis.instanceIndex, dummy.matrix);
+          propVis.instancedMesh.instanceMatrix.needsUpdate = true;
+        } else if (propVis.object) {
           propVis.object.rotation.z = propVis.baseRotZ + vib * propVis.amplitude;
           propVis.object.position.x = propVis.baseX + vib * propVis.hitDirX * 0.08;
-        } else {
-          propVis.object.position.x = propVis.baseX;
-          propVis.object.rotation.z = propVis.baseRotZ;
-          this.shakingProps.delete(propVis);
         }
       }
     }
@@ -3581,8 +4164,17 @@ export class WorldRenderer {
       this.windPetalMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 7. Coffres 3D scintillants + animation fluide du couvercle charnière (`chest_lid`)
+    // 7. Coffres 3D scintillants + animation fluide du couvercle (masque ceux sur les îles hors-écran > 64 u)
     for (const chest of this.chests.values()) {
+      const cdx = chest.x - activeFocusedX;
+      const cdz = chest.z - activeFocusedZ;
+      if (state.zoneId === 'overworld' && chest.stateKey !== 'opening' && cdx * cdx + cdz * cdz > 4096) {
+        chest.root.visible = false;
+        chest.shadow.visible = false;
+        continue;
+      }
+      chest.root.visible = true;
+      chest.shadow.visible = true;
       if (chest.stateKey === 'closed' || chest.stateKey === 'locked') {
         const bob =
           chest.stateKey === 'closed'
@@ -3590,6 +4182,7 @@ export class WorldRenderer {
             : 0;
         chest.root.position.y = chest.baseY + bob;
         chest.root.rotation.z = 0;
+        chest.modelRoot.rotation.x = 0;
         chest.modelRoot.scale.set(1, 1, 1);
         if (chest.lidNode) {
           chest.lidNode.rotation.x = chest.lidBaseRotX;
@@ -3602,30 +4195,34 @@ export class WorldRenderer {
       } else if (chest.stateKey === 'opening') {
         const prog = Math.max(0, Math.min(1, chest.openAnimProgress));
         const rattle = prog < 0.38 ? Math.sin(this.animTime * 38) * 0.08 * (1 - prog / 0.38) : 0;
-        const squash = 1 + Math.sin(prog * Math.PI) * 0.14;
-        chest.root.position.y = chest.baseY + Math.sin(prog * Math.PI) * 0.26;
+        const squash = 1 + Math.sin(prog * Math.PI) * 0.16;
+        chest.root.position.y = chest.baseY + Math.sin(prog * Math.PI) * 0.28;
         chest.root.rotation.z = rattle;
         chest.modelRoot.scale.set(1 / Math.sqrt(squash), squash, 1 / Math.sqrt(squash));
-        // Ouverture progressive du couvercle `chest_lid` avec léger rebond élastique
+        // Ouverture progressive du couvercle `chest_lid` (ou bascule arrière expressive pour coffre monobloc)
         const lidT = Math.max(0, Math.min(1, (prog - 0.32) / 0.68));
         const easeOutBack = 1 - Math.pow(1 - lidT, 3) + Math.sin(lidT * Math.PI) * 0.12;
         if (chest.lidNode) {
           chest.lidNode.rotation.x = chest.lidBaseRotX - 1.45 * Math.min(1.08, easeOutBack);
+        } else {
+          chest.modelRoot.rotation.x = -0.24 * Math.min(1.08, easeOutBack);
         }
         if (chest.innerGlowMesh && chest.innerGlowMat) {
           chest.innerGlowMesh.visible = lidT > 0.08;
           chest.innerGlowMat.opacity = Math.sin(lidT * Math.PI) * 0.92;
-          chest.innerGlowMesh.scale.setScalar(0.6 + lidT * 1.15);
+          chest.innerGlowMesh.scale.setScalar(0.6 + lidT * 1.25);
         }
       } else if (chest.stateKey === 'open' && chest.openAnimProgress < 1) {
         chest.openAnimProgress = Math.min(1, chest.openAnimProgress + safeDt / 0.55);
         const p = chest.openAnimProgress;
-        chest.root.position.y = chest.baseY + Math.sin(p * Math.PI) * 0.22;
+        chest.root.position.y = chest.baseY + Math.sin(p * Math.PI) * 0.24;
         chest.root.rotation.z = 0;
-        const bounce = 1 + Math.sin(p * Math.PI) * 0.1;
+        const bounce = 1 + Math.sin(p * Math.PI) * 0.12;
         chest.modelRoot.scale.set(1 / Math.sqrt(bounce), bounce, 1 / Math.sqrt(bounce));
         if (chest.lidNode) {
           chest.lidNode.rotation.x = chest.lidBaseRotX - 1.45 * Math.min(1, p * 1.35);
+        } else {
+          chest.modelRoot.rotation.x = -0.18 * Math.min(1, p * 1.25);
         }
         if (chest.innerGlowMesh && chest.innerGlowMat) {
           chest.innerGlowMesh.visible = true;
@@ -3638,11 +4235,13 @@ export class WorldRenderer {
         chest.modelRoot.scale.set(1, 1, 1);
         if (chest.lidNode) {
           chest.lidNode.rotation.x = chest.lidBaseRotX - 1.42;
+        } else {
+          chest.modelRoot.rotation.x = -0.14;
         }
         if (chest.innerGlowMesh && chest.innerGlowMat) {
           chest.innerGlowMesh.visible = true;
-          chest.innerGlowMat.opacity = 0.24 + Math.sin(this.animTime * 2.8 + chest.phase) * 0.08;
-          chest.innerGlowMesh.scale.setScalar(0.88);
+          chest.innerGlowMat.opacity = 0.28 + Math.sin(this.animTime * 2.8 + chest.phase) * 0.08;
+          chest.innerGlowMesh.scale.setScalar(0.95);
         }
       }
     }
@@ -3718,6 +4317,8 @@ export class WorldRenderer {
     this.sharedLamppostFrameGeo = null;
     this.sharedLamppostBulbGeo?.dispose();
     this.sharedLamppostBulbGeo = null;
+    this.sharedDynamicShadowMat?.dispose();
+    this.sharedDynamicShadowMat = null;
   }
 
   public setDragonLairAtmosphere(heatIntensity: number, clearedProgress: number): void {

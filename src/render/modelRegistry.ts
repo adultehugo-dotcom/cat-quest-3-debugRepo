@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  attachProceduralMaiRig,
+  attachProceduralSlimeRig,
+  attachProceduralWolfRig,
+} from './proceduralRigBuilder';
 
 // ============================================================================
 // ModelRegistry — Chargeur 3D GLB centralisé (Quaternius / KayKit CC0 + Drop-in externes)
@@ -259,9 +267,33 @@ export const EXTERNAL_DROP_IN_SPECS: readonly ExternalDropInSpec[] = [
     modelKey: 'dungeon_chest_new',
     filename: 'chest_sketchfab.glb',
     targetPath: 'public/assets/models/external/chest_sketchfab.glb',
-    role: 'Coffre 3D stylisé optionnel (Sketchfab)',
+    role: 'Coffre 3D stylisé (Ocean Chest Quaternius)',
     sourceUrl: 'https://sketchfab.com/3d-models/chest-stylized-81e531c8759448d6bc2f3ec70e90d4be',
     fallbackBehavior: 'Coffre articulé KayKit CC0 dungeon/chest_new.glb (couvercle chest_lid animé)',
+  },
+  {
+    modelKey: 'dungeon_crystal',
+    filename: 'crystal_new.glb',
+    targetPath: 'public/assets/models/external/crystal_new.glb',
+    role: 'Cristal de soin lumineux 3D (PBR + émissif)',
+    sourceUrl: 'local://external/crystal_new.glb',
+    fallbackBehavior: 'Cristal CC0 dungeon/crystal.glb avec aura émissive',
+  },
+  {
+    modelKey: 'char_enemy_wolf',
+    filename: 'enemy_wolf_new.glb',
+    targetPath: 'public/assets/models/external/enemy_wolf_new.glb',
+    role: 'Ennemi Loup 3D PBR',
+    sourceUrl: 'local://external/enemy_wolf_new.glb',
+    fallbackBehavior: 'Loup CC0 characters/enemy_wolf.glb',
+  },
+  {
+    modelKey: 'dungeon_entrance',
+    filename: 'dungeon_portal_new.glb',
+    targetPath: 'public/assets/models/external/dungeon_portal_new.glb',
+    role: 'Arche / Portail de donjon peint à la main',
+    sourceUrl: 'local://external/dungeon_portal_new.glb',
+    fallbackBehavior: 'Arche de donjon CC0 dungeon/entrance.glb',
   },
 ];
 
@@ -756,6 +788,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
   // Dungeon
   dungeon_entrance: {
     path: './assets/models/dungeon/entrance.glb',
+    externalDropInFile: 'dungeon_portal_new.glb',
     defaultHeight: 4.8,
     category: 'dungeon',
     defaultColor: 0x6f6c78,
@@ -765,6 +798,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
   },
   dungeon_arch: {
     path: './assets/models/dungeon/arch.glb',
+    externalDropInFile: 'dungeon_portal_new.glb',
     defaultHeight: 4.5,
     category: 'dungeon',
     defaultColor: 0x75727d,
@@ -847,7 +881,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
   dungeon_chest_new: {
     path: './assets/models/dungeon/chest_new.glb',
     externalDropInFile: 'chest_sketchfab.glb',
-    defaultHeight: 1.22,
+    defaultHeight: 1.24,
     category: 'dungeon',
     defaultColor: 0x8c552b,
     accentColor: 0xf2c94c,
@@ -856,7 +890,8 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
   },
   dungeon_chest_new_gold: {
     path: './assets/models/dungeon/chest_new_gold.glb',
-    defaultHeight: 1.34,
+    externalDropInFile: 'chest_sketchfab.glb',
+    defaultHeight: 1.4,
     category: 'dungeon',
     defaultColor: 0xf0be32,
     accentColor: 0xff7038,
@@ -865,6 +900,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
   },
   dungeon_crystal: {
     path: './assets/models/dungeon/crystal.glb',
+    externalDropInFile: 'crystal_new.glb',
     defaultHeight: 2.0,
     category: 'dungeon',
     defaultColor: 0x42f5c5,
@@ -907,7 +943,7 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
   char_npc_start_mai: {
     path: null,
     externalDropInFile: 'npc_start_mai.glb',
-    defaultHeight: 2.2,
+    defaultHeight: 3.45,
     category: 'character',
     defaultColor: 0xd92638,
     accentColor: 0xf7efe6,
@@ -958,12 +994,13 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
   },
   char_enemy_wolf: {
     path: './assets/models/characters/enemy_wolf.glb',
-    defaultHeight: 1.65,
+    externalDropInFile: 'enemy_wolf_new.glb',
+    defaultHeight: 1.58,
     category: 'character',
     defaultColor: 0x5b6b59,
     accentColor: 0x8cc758,
-    roughness: 0.72,
-    metalness: 0.08,
+    roughness: 0.76,
+    metalness: 0.06,
   },
   char_enemy_slime_frog: {
     path: './assets/models/characters/enemy_slime_frog.glb',
@@ -1083,31 +1120,33 @@ export const MODEL_CATALOG: Readonly<Record<ModelKey, ModelAssetSpec>> = {
   char_boss_rat_king_new: {
     path: './assets/models/characters/enemy_goblin_rat.glb',
     externalDropInFile: 'boss_rat_king_new.glb',
-    defaultHeight: 2.95,
+    defaultHeight: 3.15,
     category: 'character',
     defaultColor: 0x7b5eb5,
     accentColor: 0xf5c542,
     roughness: 0.54,
     metalness: 0.24,
+    frontRotationY: 0.78,
   },
   char_boss_dragon: {
     path: './assets/models/characters/boss_dragon.glb',
-    defaultHeight: 4.5,
+    externalDropInFile: 'boss_dragon_new.glb',
+    defaultHeight: 2.45,
     category: 'character',
     defaultColor: 0xb82937,
     accentColor: 0xffa630,
     roughness: 0.48,
-    metalness: 0.24,
+    metalness: 0.2,
   },
   char_boss_dragon_new: {
     path: './assets/models/characters/boss_dragon.glb',
     externalDropInFile: 'boss_dragon_new.glb',
-    defaultHeight: 4.8,
+    defaultHeight: 2.45,
     category: 'character',
     defaultColor: 0xc22b3a,
     accentColor: 0xffb338,
     roughness: 0.46,
-    metalness: 0.26,
+    metalness: 0.2,
   },
   char_mouse_1: {
     path: './assets/models/characters/mouse_1.glb',
@@ -1774,6 +1813,310 @@ function countSceneTriangles(scene: THREE.Object3D): number {
   return triangles;
 }
 
+const MAX_EMBEDDED_TEXTURE_DIM = 2048;
+
+/**
+ * Réduit proprement en RAM/VRAM les textures embarquées surdimensionnées (> 2048 px,
+ * ex. 8192×8192 = 256 Mo RGBA) avant upload WebGL tout en conservant une netteté 100 % identique
+ * à la distance caméra diorama (zéro micro-freeze `texImage2D`).
+ */
+function clampOversizedEmbeddedTexture(tex: THREE.Texture | null | undefined): void {
+  if (!tex || !tex.image || typeof document === 'undefined') return;
+  const img = tex.image as {
+    width?: number;
+    height?: number;
+    naturalWidth?: number;
+    naturalHeight?: number;
+  };
+  const srcW = img.naturalWidth || img.width || 0;
+  const srcH = img.naturalHeight || img.height || 0;
+  if (srcW <= MAX_EMBEDDED_TEXTURE_DIM && srcH <= MAX_EMBEDDED_TEXTURE_DIM) return;
+
+  const scale = MAX_EMBEDDED_TEXTURE_DIM / Math.max(srcW, srcH);
+  const dstW = Math.max(1, Math.round(srcW * scale));
+  const dstH = Math.max(1, Math.round(srcH * scale));
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(tex.image as CanvasImageSource, 0, 0, dstW, dstH);
+    tex.image = canvas;
+    tex.needsUpdate = true;
+  } catch {
+    // Headless ou source non dessinable : conserve l'image d'origine
+  }
+}
+
+/**
+ * Fusionne sans aucune perte visuelle les sous-maillages statiques opaques sans texture
+ * d'un modèle 3D (ex: maisons 9->1, moulin 14->1, forge 8->1, arbres 3->1, navires 12->1)
+ * en cuisant la couleur linéaire de chaque matériau dans l'attribut `color` (vertexColors).
+ * Préserve strictement les normales, UV, roughness, metalness, émissif et ombres.
+ */
+function buildMergedStaticPartBlueprints(
+  scene: THREE.Object3D,
+  spec: ModelAssetSpec,
+  normalizedScale: number,
+  baseOffsetY: number,
+): InstancedMeshBlueprint[] {
+  scene.updateMatrixWorld(true);
+
+  interface MergeBucket {
+    templateMat: THREE.MeshStandardMaterial;
+    geometries: THREE.BufferGeometry[];
+    needsUv: boolean;
+    roughnessSum: number;
+    metalnessSum: number;
+    vertexCount: number;
+  }
+
+  const opaqueUntexturedBuckets = new Map<string, MergeBucket>();
+  const passthroughParts: InstancedMeshBlueprint[] = [];
+  const tempColor = new THREE.Color();
+
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) return;
+
+    const srcMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const std = srcMat as THREE.MeshStandardMaterial | undefined;
+    const isMergeableUntextured =
+      Boolean(std && std.isMeshStandardMaterial) &&
+      !std!.map &&
+      !std!.normalMap &&
+      !std!.roughnessMap &&
+      !std!.metalnessMap &&
+      !std!.emissiveMap &&
+      !std!.aoMap &&
+      !std!.alphaMap &&
+      !std!.transparent &&
+      std!.alphaTest === 0;
+
+    if (!isMergeableUntextured || !std) {
+      const geometry = mesh.geometry.clone();
+      geometry.applyMatrix4(mesh.matrixWorld);
+      const material = srcMat
+        ? srcMat.clone()
+        : new THREE.MeshStandardMaterial({
+            color: spec.defaultColor,
+            roughness: spec.roughness ?? 0.8,
+            metalness: spec.metalness ?? 0.05,
+          });
+      passthroughParts.push({
+        geometry,
+        material,
+        scaleFactor: normalizedScale,
+        offsetY: baseOffsetY,
+      });
+      return;
+    }
+
+    // Regroupe toutes les pièces mates non-émissives en 1 seul draw call par couleur de sommet,
+    // tout en isolant les sous-pièces réellement métalliques (>= 0.55) ou émissives.
+    const isHighMetal = (std.metalness ?? 0) >= 0.55 ? 1 : 0;
+    const rawEmHex = std.emissive ? std.emissive.getHex() : 0;
+    const rawEmInt = std.emissiveIntensity ?? 0;
+    const hasEmissive = rawEmHex !== 0 && rawEmInt > 0.02;
+    const emHex = hasEmissive ? rawEmHex : 0;
+    const emInt = hasEmissive ? Math.round(rawEmInt * 10) : 0;
+    const bucketKey = `${isHighMetal}|${emHex}|${emInt}|${std.side}|${std.flatShading ? 1 : 0}`;
+
+    let geo = mesh.geometry.clone();
+    geo.applyMatrix4(mesh.matrixWorld);
+    if (geo.index) {
+      const nonIndexed = geo.toNonIndexed();
+      geo.dispose();
+      geo = nonIndexed;
+    }
+    if (!geo.getAttribute('normal')) {
+      geo.computeVertexNormals();
+    }
+
+    const posAttr = geo.getAttribute('position');
+    if (!posAttr || posAttr.count === 0) {
+      geo.dispose();
+      return;
+    }
+
+    // Cuit `material.color` (en espace linéaire) dans l'attribut `color` pour préserver 100 % des teintes
+    const existingColor = geo.getAttribute('color');
+    const colors = new Float32Array(posAttr.count * 3);
+    tempColor.copy(std.color);
+    if (existingColor) {
+      for (let i = 0; i < posAttr.count; i++) {
+        colors[i * 3] = existingColor.getX(i) * tempColor.r;
+        colors[i * 3 + 1] = existingColor.getY(i) * tempColor.g;
+        colors[i * 3 + 2] = existingColor.getZ(i) * tempColor.b;
+      }
+    } else {
+      for (let i = 0; i < posAttr.count; i++) {
+        colors[i * 3] = tempColor.r;
+        colors[i * 3 + 1] = tempColor.g;
+        colors[i * 3 + 2] = tempColor.b;
+      }
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    // Ne conserve que les attributs standards compatibles entre géométries fusionnées
+    const keepAttrs = new Set(['position', 'normal', 'color', 'uv']);
+    for (const attrName of Object.keys(geo.attributes)) {
+      if (!keepAttrs.has(attrName)) {
+        geo.deleteAttribute(attrName);
+      }
+    }
+
+    let bucket = opaqueUntexturedBuckets.get(bucketKey);
+    if (!bucket) {
+      bucket = {
+        templateMat: std,
+        geometries: [],
+        needsUv: false,
+        roughnessSum: 0,
+        metalnessSum: 0,
+        vertexCount: 0,
+      };
+      opaqueUntexturedBuckets.set(bucketKey, bucket);
+    }
+    if (geo.getAttribute('uv')) {
+      bucket.needsUv = true;
+    }
+    bucket.roughnessSum += (std.roughness ?? 0.8) * posAttr.count;
+    bucket.metalnessSum += (std.metalness ?? 0.05) * posAttr.count;
+    bucket.vertexCount += posAttr.count;
+    bucket.geometries.push(geo);
+  });
+
+  const mergedParts: InstancedMeshBlueprint[] = [];
+  for (const bucket of opaqueUntexturedBuckets.values()) {
+    if (bucket.geometries.length === 0) continue;
+    // Uniformise la présence de l'attribut `uv` si certaines pièces du bucket en possèdent
+    for (let i = 0; i < bucket.geometries.length; i++) {
+      const g = bucket.geometries[i];
+      if (bucket.needsUv && !g.getAttribute('uv')) {
+        const count = g.getAttribute('position').count;
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+      } else if (!bucket.needsUv && g.getAttribute('uv')) {
+        g.deleteAttribute('uv');
+      }
+    }
+
+    const mergedGeo =
+      bucket.geometries.length === 1
+        ? bucket.geometries[0]
+        : mergeGeometries(bucket.geometries, false);
+    if (bucket.geometries.length > 1) {
+      for (let i = 0; i < bucket.geometries.length; i++) {
+        bucket.geometries[i].dispose();
+      }
+    }
+    if (!mergedGeo) continue;
+
+    const mergedMat = bucket.templateMat.clone();
+    mergedMat.color.setHex(0xffffff);
+    if (bucket.vertexCount > 0) {
+      mergedMat.roughness = bucket.roughnessSum / bucket.vertexCount;
+      mergedMat.metalness = bucket.metalnessSum / bucket.vertexCount;
+    }
+    mergedMat.vertexColors = true;
+    mergedMat.needsUpdate = true;
+
+    mergedParts.push({
+      geometry: mergedGeo,
+      material: mergedMat,
+      scaleFactor: normalizedScale,
+      offsetY: baseOffsetY,
+    });
+  }
+
+  return [...mergedParts, ...passthroughParts];
+}
+
+const COMPACTABLE_RIGID_CHARACTER_KEYS = new Set<ModelKey>([
+  'char_npc_forge',
+  'char_npc_innkeeper',
+  'char_npc_mayor',
+  'char_companion_fox',
+  'char_mouse_1',
+  'char_mouse_2',
+  'char_mouse_3',
+]);
+
+/**
+ * Remplace les sous-maillages statiques d'un template non animé/non skinné par leur version fusionnée
+ * (ex: `building_inn` 7->1 draw call, `building_forge` 8->1, `ship_sail` 12->1, `prop_quest_board` 14->1).
+ */
+function compactStaticTemplateScene(
+  key: ModelKey,
+  scene: THREE.Group,
+  spec: ModelAssetSpec,
+  animations: readonly THREE.AnimationClip[],
+): THREE.Group {
+  // Ne jamais fusionner les personnages articulés par segments/os ni les coffres à couvercle articulé
+  const isCompactableCharacter = COMPACTABLE_RIGID_CHARACTER_KEYS.has(key);
+  if (
+    (spec.category === 'character' && !isCompactableCharacter) ||
+    animations.length > 0 ||
+    key.startsWith('dungeon_chest')
+  ) {
+    return scene;
+  }
+
+  let meshCount = 0;
+  let hasSkinnedOrSpecial = false;
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+      hasSkinnedOrSpecial = true;
+      return;
+    }
+    if (obj.name.toLowerCase().includes('lid')) {
+      hasSkinnedOrSpecial = true;
+      return;
+    }
+    if (mesh.isMesh && mesh.geometry) {
+      meshCount += 1;
+    }
+  });
+
+  if (hasSkinnedOrSpecial || meshCount <= 1) {
+    return scene;
+  }
+
+  const mergedParts = buildMergedStaticPartBlueprints(scene, spec, 1, 0);
+  if (mergedParts.length === 0 || mergedParts.length >= meshCount) {
+    // Aucun gain : libère les clones temporaires et garde la scène intacte
+    for (const p of mergedParts) {
+      p.geometry.dispose();
+      p.material.dispose();
+    }
+    return scene;
+  }
+
+  // Libère les anciennes géométries/matériaux remplacés pour éviter toute fuite mémoire
+  scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry?.dispose();
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) m?.dispose();
+  });
+
+  const compacted = new THREE.Group();
+  compacted.name = `CompactStatic_${key}`;
+  for (let i = 0; i < mergedParts.length; i++) {
+    const part = mergedParts[i];
+    const m = new THREE.Mesh(part.geometry, part.material);
+    m.name = `${key}_merged_${i}`;
+    compacted.add(m);
+  }
+  return compacted;
+}
+
 export class ModelRegistry {
   private readonly loader = new GLTFLoader();
   private readonly templates = new Map<ModelKey, LoadedModelTemplate>();
@@ -1786,6 +2129,8 @@ export class ModelRegistry {
   private maxAnisotropy = 4;
   private loadedCount = 0;
   private meshoptEnabled = false;
+  private dracoLoader: DRACOLoader | null = null;
+  private ktx2Loader: KTX2Loader | null = null;
 
   constructor() {
     // Active le décodeur Meshopt embarqué dans Three.js (zéro CDN externe, compatible GLB compressés)
@@ -1795,10 +2140,44 @@ export class ModelRegistry {
     } catch {
       this.meshoptEnabled = false;
     }
+    // Configure DRACOLoader en chargement paresseux (aucun fetch réseau tant qu'un GLB Draco n'est pas rencontré)
+    try {
+      const draco = new DRACOLoader();
+      draco.setDecoderPath('./assets/draco/');
+      this.loader.setDRACOLoader(draco);
+      this.dracoLoader = draco;
+    } catch {
+      this.dracoLoader = null;
+    }
+  }
+
+  /**
+   * Attache le WebGLRenderer actif pour activer le support natif KTX2 / Basis Universal
+   * sur les modèles GLB équipés de textures compressées GPU.
+   */
+  public attachRenderer(renderer: THREE.WebGLRenderer): void {
+    if (this.ktx2Loader) return;
+    try {
+      const ktx2 = new KTX2Loader();
+      ktx2.setTranscoderPath('./assets/basis/');
+      ktx2.detectSupport(renderer);
+      this.loader.setKTX2Loader(ktx2);
+      this.ktx2Loader = ktx2;
+    } catch {
+      this.ktx2Loader = null;
+    }
   }
 
   public get hasMeshoptDecoder(): boolean {
     return this.meshoptEnabled;
+  }
+
+  public get hasDracoDecoder(): boolean {
+    return this.dracoLoader !== null;
+  }
+
+  public get hasKtx2Support(): boolean {
+    return this.ktx2Loader !== null;
   }
 
   public setMaxAnisotropy(value: number): void {
@@ -1843,7 +2222,11 @@ export class ModelRegistry {
     };
   }
 
-  public async preload(keys: readonly ModelKey[], concurrency = 5): Promise<void> {
+  public async preload(
+    keys: readonly ModelKey[],
+    concurrency = 5,
+    yieldDelayMs = 0,
+  ): Promise<void> {
     if (keys.length === 0) return;
     if (!this.canFetchInEnvironment()) {
       await Promise.all(keys.map((k) => this.load(k)));
@@ -1857,7 +2240,7 @@ export class ModelRegistry {
     const yieldToBrowser = (): Promise<void> =>
       new Promise((resolve) => {
         if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-          window.setTimeout(resolve, 0);
+          window.setTimeout(resolve, yieldDelayMs);
         } else {
           resolve();
         }
@@ -2105,10 +2488,12 @@ export class ModelRegistry {
     cloned.scale.setScalar(scaleFactor);
     cloned.position.y = tpl.baseOffsetY * scaleFactor;
 
-    // Sur un modèle externe très lourd (>40k triangles), désactive castShadow pour préserver 60 FPS
-    const castShadow = tpl.isHighPoly
-      ? false
-      : (options.castShadow ?? spec.castShadow ?? true);
+    // Sur un modèle externe très lourd (>40k triangles), désactive castShadow par défaut pour préserver 60 FPS,
+    // sauf lorsque l'appelant demande explicitement l'ombre sans LOD (ex. boss unique d'arène).
+    const castShadow =
+      tpl.isHighPoly && options.enableLod !== false
+        ? false
+        : (options.castShadow ?? spec.castShadow ?? true);
     const receiveShadow = options.receiveShadow ?? spec.receiveShadow ?? true;
 
     const tintColor =
@@ -2117,27 +2502,38 @@ export class ModelRegistry {
     const emissiveColor =
       options.emissiveHex !== undefined ? new THREE.Color(options.emissiveHex) : null;
 
+    const clonedMatMap =
+      tintColor || emissiveColor ? new Map<THREE.Material, THREE.Material>() : null;
+    const cloneAndTintMaterial = (srcMat: THREE.Material): THREE.Material => {
+      let mat = clonedMatMap!.get(srcMat);
+      if (!mat) {
+        mat = srcMat.clone();
+        mat.userData = { ...mat.userData, clonedForInstance: true };
+        const std = mat as THREE.MeshStandardMaterial;
+        if (tintColor && std.color) {
+          std.color.lerp(tintColor, tintStrength);
+        }
+        if (emissiveColor && std.emissive) {
+          std.emissive.copy(emissiveColor);
+          std.emissiveIntensity = options.emissiveIntensity ?? 0.45;
+        }
+        clonedMatMap!.set(srcMat, mat);
+      }
+      return mat;
+    };
+
     cloned.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh) return;
       mesh.castShadow = castShadow;
       mesh.receiveShadow = receiveShadow;
 
-      if (tintColor || emissiveColor) {
-        const mats = Array.isArray(mesh.material)
-          ? mesh.material.map((m) => m.clone())
-          : [mesh.material.clone()];
-        for (const mat of mats) {
-          const std = mat as THREE.MeshStandardMaterial;
-          if (tintColor && std.color) {
-            std.color.lerp(tintColor, tintStrength);
-          }
-          if (emissiveColor && std.emissive) {
-            std.emissive.copy(emissiveColor);
-            std.emissiveIntensity = options.emissiveIntensity ?? 0.45;
-          }
+      if (clonedMatMap) {
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(cloneAndTintMaterial);
+        } else if (mesh.material) {
+          mesh.material = cloneAndTintMaterial(mesh.material);
         }
-        mesh.material = Array.isArray(mesh.material) ? mats : mats[0];
       }
     });
 
@@ -2270,30 +2666,12 @@ export class ModelRegistry {
 
     let cached = this.instancedPartBlueprints.get(key);
     if (!cached) {
-      cached = [];
-      tpl.scene.updateMatrixWorld(true);
-      tpl.scene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (!mesh.isMesh || !mesh.geometry) return;
-        const geometry = mesh.geometry.clone();
-        geometry.applyMatrix4(mesh.matrixWorld);
-        const srcMat = Array.isArray(mesh.material)
-          ? mesh.material[0]
-          : mesh.material;
-        const material = srcMat
-          ? srcMat.clone()
-          : new THREE.MeshStandardMaterial({
-              color: spec.defaultColor,
-              roughness: spec.roughness ?? 0.8,
-              metalness: spec.metalness ?? 0.05,
-            });
-        cached!.push({
-          geometry,
-          material,
-          scaleFactor: tpl!.normalizedScale,
-          offsetY: tpl!.baseOffsetY,
-        });
-      });
+      cached = buildMergedStaticPartBlueprints(
+        tpl.scene,
+        spec,
+        tpl.normalizedScale,
+        tpl.baseOffsetY,
+      );
 
       if (cached.length === 0) {
         const single = this.getInstancedBlueprint(key, 1);
@@ -2316,19 +2694,21 @@ export class ModelRegistry {
   }
 
   /**
-   * Sélectionne un clip d'animation par mots-clés (ex: ['idle'], ['run', 'walk'], ['attack', 'bite']).
+   * Sélectionne un clip d'animation par mots-clés (insensible à la casse, ignore les PoseLib Blender).
    */
   public findAnimationClip(
     clips: readonly THREE.AnimationClip[],
     keywords: readonly string[],
+    fallbackToFirst = true,
   ): THREE.AnimationClip | null {
-    if (clips.length === 0) return null;
+    const validClips = clips.filter((clip) => !/^poselib$/i.test(clip.name.trim()));
+    if (validClips.length === 0) return null;
     for (const kw of keywords) {
       const lower = kw.toLowerCase();
-      const match = clips.find((clip) => clip.name.toLowerCase().includes(lower));
+      const match = validClips.find((clip) => clip.name.toLowerCase().includes(lower));
       if (match) return match;
     }
-    return clips[0] ?? null;
+    return fallbackToFirst ? (validClips[0] ?? null) : null;
   }
 
   private getOrCreateFallbackTemplate(key: ModelKey): LoadedModelTemplate {
@@ -2354,10 +2734,26 @@ export class ModelRegistry {
       scene.rotation.y += spec.frontRotationY;
     }
 
+    // Injection automatique des squelettes multi-segments (THREE.SkinnedMesh)
+    // sur les modèles externes (Loup 24 os, Slime 9 os hydrostatiques & PNJ principal Mai 20 os).
+    if (!isFallback) {
+      if (key === 'char_enemy_wolf') {
+        attachProceduralWolfRig(scene);
+      } else if (key === 'char_enemy_slime_new') {
+        attachProceduralSlimeRig(scene);
+      } else if (key === 'char_npc_start_mai') {
+        attachProceduralMaiRig(scene);
+      }
+    }
+
+    // Fusionne les sous-maillages statiques opaques sans texture (ex. maisons 9->1, moulin 14->1)
+    // avec cuisson couleur vertex (100 % identique visuellement, drastiquement moins de draw calls).
+    scene = compactStaticTemplateScene(key, scene, spec, animations);
+
     const triangleCount = countSceneTriangles(scene);
     const isHighPoly = triangleCount > HIGH_POLY_TRIANGLE_THRESHOLD;
 
-    // Normalisation Stylized PBR lumineux + sRGB + anisotropie + ombres douces
+    // Normalisation Stylized PBR lumineux + sRGB + anisotropie + clamp textures 8K + ombres douces
     scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -2377,42 +2773,113 @@ export class ModelRegistry {
           }
           std.envMapIntensity = spec.envMapIntensity ?? 0.68;
           if (std.map) {
+            clampOversizedEmbeddedTexture(std.map);
             std.map.colorSpace = THREE.SRGBColorSpace;
             std.map.anisotropy = this.maxAnisotropy;
           }
+          if (std.normalMap) clampOversizedEmbeddedTexture(std.normalMap);
+          if (std.roughnessMap) clampOversizedEmbeddedTexture(std.roughnessMap);
+          if (std.metalnessMap) clampOversizedEmbeddedTexture(std.metalnessMap);
           if (std.emissiveMap) {
+            clampOversizedEmbeddedTexture(std.emissiveMap);
             std.emissiveMap.colorSpace = THREE.SRGBColorSpace;
           }
           std.needsUpdate = true;
+        } else {
+          const basic = rawMat as THREE.MeshBasicMaterial;
+          if (basic.map) {
+            clampOversizedEmbeddedTexture(basic.map);
+            basic.map.colorSpace = THREE.SRGBColorSpace;
+            basic.map.anisotropy = this.maxAnisotropy;
+            basic.needsUpdate = true;
+          }
         }
       }
     });
 
     scene.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(scene);
+
+    // Calcule la boîte englobante réelle en tenant compte du skinning GPU (SkinnedMesh.applyBoneTransform)
+    // afin que les modèles FBX/Sketchfab dont la géométrie brute est excentrée (ex: Ice Golem)
+    // soient centrés et mis à l'échelle au millimètre près.
+    const box = new THREE.Box3();
+    const tmpVert = new THREE.Vector3();
+    const tmpMeshBox = new THREE.Box3();
+    const isProcedurallyRiggedInRestPose =
+      key === 'char_enemy_wolf' ||
+      key === 'char_enemy_slime_new' ||
+      key === 'char_npc_start_mai';
+    scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.geometry) return;
+      const skinned = obj as THREE.SkinnedMesh;
+      if (skinned.isSkinnedMesh) {
+        // Évite toute disparition prématurée au frustum culling lorsque le squelette bouge
+        skinned.frustumCulled = false;
+      }
+      const posAttr = mesh.geometry.getAttribute('position');
+      if (!posAttr || posAttr.count === 0) return;
+      if (skinned.isSkinnedMesh && skinned.skeleton && !isProcedurallyRiggedInRestPose) {
+        skinned.skeleton.update();
+        const step = Math.max(1, Math.floor(posAttr.count / 320));
+        for (let i = 0; i < posAttr.count; i += step) {
+          tmpVert.fromBufferAttribute(posAttr, i);
+          skinned.applyBoneTransform(i, tmpVert);
+          tmpVert.applyMatrix4(skinned.matrixWorld);
+          box.expandByPoint(tmpVert);
+        }
+      } else {
+        if (!mesh.geometry.boundingBox) {
+          mesh.geometry.computeBoundingBox();
+        }
+        if (mesh.geometry.boundingBox && !mesh.geometry.boundingBox.isEmpty()) {
+          tmpMeshBox.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+          box.union(tmpMeshBox);
+        }
+      }
+    });
+    if (box.isEmpty()) {
+      box.setFromObject(scene);
+    }
+
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
     box.getSize(size);
     box.getCenter(center);
 
-    // Recentre X/Z autour de l'origine pour que la rotation & le grounding (y = 0) soient parfaits
-    if (Number.isFinite(center.x) && Number.isFinite(center.z)) {
-      scene.position.x -= center.x;
-      scene.position.z -= center.z;
+    // Pour le loup (dont la longue queue s'étend loin vers -Z et décale le centre AABB de la boîte),
+    // on aligne le centre du torse/pattes directement sur la hitbox physique (0, 0).
+    let targetCenterZ = center.z;
+    if (key === 'char_enemy_wolf' && !isFallback && Number.isFinite(size.z) && size.z > 0.1) {
+      targetCenterZ = center.z + size.z * 0.2;
     }
+
+    // Encapsule la scène centrée dans un groupe pivot pour que `instantiate()`
+    // applique `scaleFactor` à l'ensemble (offset X/Z/Y compris) sans jamais écraser `position.y`.
+    const wrapper = new THREE.Group();
+    wrapper.name = `Normalized_${key}`;
+    if (Number.isFinite(center.x) && Number.isFinite(targetCenterZ)) {
+      scene.position.x -= center.x;
+      scene.position.z -= targetCenterZ;
+    }
+    if (Number.isFinite(box.min.y)) {
+      scene.position.y -= box.min.y;
+    }
+    wrapper.add(scene);
 
     const safeX = Number.isFinite(size.x) ? size.x : 1;
     const safeY = Number.isFinite(size.y) ? size.y : 1;
     const safeZ = Number.isFinite(size.z) ? size.z : 1;
     const maxHoriz = Math.max(safeX, safeZ);
     const isFlatProp = spec.category === 'prop' && maxHoriz > safeY * 1.45;
-    const rawDim = Math.max(0.1, isFlatProp ? Math.max(safeY, maxHoriz) : safeY);
+    // Seuil bas (0.001) afin que les modèles exportés en centimètres/mètres réduits (ex. mimic_rigged) se normalisent exactement
+    const rawDim = Math.max(0.001, isFlatProp ? Math.max(safeY, maxHoriz) : safeY);
     const normalizedScale = 1 / rawDim;
-    const baseOffsetY = Number.isFinite(box.min.y) ? -box.min.y : 0;
+    const baseOffsetY = 0;
 
     return {
       key,
-      scene,
+      scene: wrapper,
       animations,
       isFallback,
       isExternalOverride,
@@ -2424,6 +2891,10 @@ export class ModelRegistry {
   }
 
   public dispose(): void {
+    this.dracoLoader?.dispose();
+    this.dracoLoader = null;
+    this.ktx2Loader?.dispose();
+    this.ktx2Loader = null;
     for (const bp of this.instancedBlueprints.values()) {
       bp.geometry.dispose();
       bp.material.dispose();

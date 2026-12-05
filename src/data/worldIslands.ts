@@ -354,17 +354,44 @@ export function clampToNewIsland(
   x: number,
   z: number,
   margin = 1.8,
+  out?: Vec2,
 ): Vec2 {
   const def = NEW_ISLANDS[islandId];
-  if (!def) return { x, z };
+  if (!def) {
+    if (out) {
+      out.x = x;
+      out.z = z;
+      return out;
+    }
+    return { x, z };
+  }
   const dx = x - def.centerX;
   const dz = z - def.centerZ;
   const dist = Math.hypot(dx, dz);
-  if (dist < 1e-6) return { x: def.centerX, z: def.centerZ };
+  if (dist < 1e-6) {
+    if (out) {
+      out.x = def.centerX;
+      out.z = def.centerZ;
+      return out;
+    }
+    return { x: def.centerX, z: def.centerZ };
+  }
   const angle = Math.atan2(dz, dx);
   const maxR = Math.max(0, getNewIslandRadiusAtAngle(islandId, angle) - margin);
-  if (dist <= maxR) return { x: def.centerX + dx, z: def.centerZ + dz };
+  if (dist <= maxR) {
+    if (out) {
+      out.x = def.centerX + dx;
+      out.z = def.centerZ + dz;
+      return out;
+    }
+    return { x: def.centerX + dx, z: def.centerZ + dz };
+  }
   const scale = maxR / dist;
+  if (out) {
+    out.x = def.centerX + dx * scale;
+    out.z = def.centerZ + dz * scale;
+    return out;
+  }
   return { x: def.centerX + dx * scale, z: def.centerZ + dz * scale };
 }
 

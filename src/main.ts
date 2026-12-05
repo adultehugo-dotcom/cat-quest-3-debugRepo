@@ -36,7 +36,7 @@ import type { HeroDirection8 } from './game/heroDirection';
 import { EffectsRenderer } from './render/effectsRenderer';
 import { EntityRenderer } from './render/entityRenderer';
 import { FloatingTextManager } from './render/floatingText';
-import { type ModelKey, sharedModelRegistry } from './render/modelRegistry';
+import { MODEL_CATALOG, type ModelKey, sharedModelRegistry } from './render/modelRegistry';
 import {
   SPRITE_LIGHT_COUNT,
   getSpriteLightSlotSnapshot,
@@ -85,41 +85,136 @@ const STATIC_PORTRAIT_IDS: readonly SpeakerPortraitId[] = [
   'boss_dragon_claw',
 ];
 
-// Modèles 3D visibles dès l'arrivée à Miaou-bourg — chargés en vague prioritaire
-const PRIORITY_START_MODELS: readonly ModelKey[] = [
+// Vague 1 (Overworld actif) : uniquement les modèles visibles sur l'archipel & Miaou-bourg.
+// Les lourds modèles de donjons/boss (Roi Rat 12 Mo, Dragon 7 Mo, Squelette Arbalétrier, Golem, Mimic)
+// sont chargés à la demande à l'entrée du donjon + préchargés doucement en tâche de fond après stabilisation.
+const OVERWORLD_STAGE1_MODELS: readonly ModelKey[] = [
   'building_inn',
   'building_forge',
   'building_house_1',
   'building_house_2',
   'building_well',
   'building_market_stand',
+  'building_mill',
+  'building_bell_tower',
+  'building_gazebo',
+  'building_tower',
+  'building_bridge',
   'prop_quest_board',
   'prop_quest_poster_1',
   'prop_quest_poster_2',
   'char_npc_start_mai',
-  'char_npc_mayor',
   'char_npc_forge',
   'char_npc_innkeeper',
   'char_little_spirit',
   'char_companion_fox',
-  'nature_oak_tree',
-  'nature_oak_tree_2',
-  'nature_rock',
-  'nature_rock_moss',
-  'nature_bush',
-  'nature_grass_1',
-  'nature_grass_2',
-  'nature_flower_1',
-  'nature_mushroom_1',
+  'ship_sail',
+  'ship_pirate',
   'dungeon_entrance',
   'dungeon_chest_new',
-  'dungeon_chest_closed',
-  'ship_sail',
+  'dungeon_chest_new_gold',
+  'nature_oak_tree',
+  'nature_oak_tree_2',
+  'nature_twisted_tree',
+  'nature_swamp_willow',
+  'nature_snow_pine',
+  'nature_palm_tree',
+  'nature_cactus',
+  'nature_rock',
+  'nature_rock_moss',
+  'nature_snow_rock',
+  'nature_bush',
+  'nature_flowers',
+  'nature_barrel',
+  'nature_bonfire',
+  'nature_grass_1',
+  'nature_grass_2',
+  'nature_grass_3',
+  'nature_grass_4',
+  'nature_grass_5',
+  'nature_grass_6',
+  'nature_flower_1',
+  'nature_flower_2',
+  'nature_flower_3',
+  'nature_flower_4',
+  'nature_flower_5',
+  'nature_flower_6',
+  'nature_mushroom_1',
+  'nature_mushroom_2',
+  'nature_mushroom_3',
+  'nature_mushroom_4',
+  'nature_mushroom_5',
   'char_enemy_slime_new',
   'char_enemy_slime_frog',
-  'char_enemy_goblin_new',
   'char_enemy_wolf',
+  'char_enemy_goblin_new',
+  'char_enemy_goblin_rat',
+  'char_enemy_skeleton_crossbow',
+  'item_skeleton_crossbow',
+  'char_enemy_ice_golem',
+  'char_enemy_mimic',
+  'char_enemy_spider',
+  'char_enemy_snake',
+  'char_enemy_crab',
+  'char_enemy_knight',
+  'char_enemy_shark',
+  'item_coin',
+  'item_potion',
+  'item_key',
+  'item_sword_gold',
+  'item_crown',
+  'item_fishbone',
 ];
+
+const DUNGEON_SHARED_MODELS: readonly ModelKey[] = [
+  'dungeon_arch',
+  'dungeon_pillar',
+  'dungeon_torch',
+  'dungeon_crystal',
+  'dungeon_chest_new',
+  'dungeon_chest_new_gold',
+  'nature_barrel',
+  'nature_mushroom_1',
+  'nature_mushroom_2',
+  'nature_mushroom_3',
+  'nature_mushroom_4',
+  'nature_mushroom_5',
+];
+
+function getDungeonRequiredModels(zoneId: ZoneId): ModelKey[] {
+  if (zoneId === 'overworld') return [];
+  const dungeon = DUNGEONS[zoneId];
+  const keys = new Set<ModelKey>(DUNGEON_SHARED_MODELS);
+  if (zoneId === 'dungeon_ghost_cave') {
+    keys.add('prop_gothic_throne');
+    keys.add('prop_cheese_1');
+    keys.add('prop_cheese_2');
+    keys.add('prop_cheese_3');
+    keys.add('char_boss_rat_king_new');
+    keys.add('char_mouse_1');
+    keys.add('char_mouse_2');
+    keys.add('char_mouse_3');
+    keys.add('char_enemy_skeleton_crossbow');
+    keys.add('char_enemy_mimic');
+    keys.add('char_enemy_spider');
+  } else if (dungeon?.theme === 'dragon_lair') {
+    keys.add('char_boss_dragon_new');
+    keys.add('char_boss_dragon');
+    keys.add('char_enemy_knight');
+    keys.add('char_enemy_snake');
+    keys.add('char_enemy_skeleton_crossbow');
+  } else {
+    keys.add('char_enemy_skeleton_crossbow');
+    keys.add('char_enemy_ice_golem');
+    keys.add('char_enemy_mimic');
+    keys.add('char_enemy_spider');
+    keys.add('char_enemy_snake');
+    keys.add('char_enemy_crab');
+    keys.add('char_enemy_knight');
+    keys.add('char_enemy_shark');
+  }
+  return Array.from(keys);
+}
 
 export interface CatQuestQaHook {
   readonly version: string;
@@ -348,6 +443,7 @@ function bootstrap(): void {
   const maxAniso = sceneManager.getMaxAnisotropy();
   textures.setMaxAnisotropy(maxAniso);
   sharedModelRegistry.setMaxAnisotropy(maxAniso);
+  sharedModelRegistry.attachRenderer(sceneManager.renderer);
 
   const worldRenderer = new WorldRenderer(
     sceneManager.scene,
@@ -357,7 +453,11 @@ function bootstrap(): void {
     },
   );
   const shipRenderer = new ShipRenderer(sceneManager.scene);
-  const entityRenderer = new EntityRenderer(sceneManager.scene, textures);
+  const entityRenderer = new EntityRenderer(
+    sceneManager.scene,
+    textures,
+    sceneManager.camera,
+  );
   const effectsRenderer = new EffectsRenderer(sceneManager.scene, textures);
   const weatherController = new WeatherCycleController({
     initialCondition: 'clear',
@@ -916,7 +1016,7 @@ function bootstrap(): void {
   applyAllGraphicsOptions();
   sceneManager.setZoneLighting(engine.state.zoneId);
   worldRenderer.loadZone(engine.state.zoneId, engine.state);
-  sceneManager.enqueueTextureWarmup(textures.collectLoadedTextures(), true);
+  sceneManager.enqueueTextureWarmup(textures.collectLoadedTextures(engine.state.zoneId), true);
 
   syncStaticSpeakerPortraits();
   syncHeroVisuals(true);
@@ -941,29 +1041,128 @@ function bootstrap(): void {
     sceneManager.enqueueTextureWarmup(sharedModelRegistry.collectModelTextures(key));
   });
 
-  // Préchargement asynchrone priorisé des modèles 3D (.glb) avec reconstruction progressive par chunks
-  void sharedModelRegistry.preloadPrioritized(PRIORITY_START_MODELS, 5).then(() => {
-    if (disposed) return;
-    const runStep = (fn: () => void): void => {
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(() => {
-          if (!disposed) fn();
+  let idlePreloadTimerId: number | null = null;
+  const loadedDungeonZones = new Set<ZoneId>();
+
+  const runNextFrame = (fn: () => void): void => {
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        if (!disposed) fn();
+      });
+    } else {
+      fn();
+    }
+  };
+
+  /**
+   * Charge à la demande les textures PBR et modèles 3D lourds d'un donjon (Roi Rat, Dragon, etc.)
+   * sans bloquer le démarrage de l'overworld.
+   */
+  const ensureDungeonAssetsLoaded = (zoneId: ZoneId): void => {
+    if (zoneId === 'overworld') return;
+    const dungeon = DUNGEONS[zoneId];
+    if (!dungeon) return;
+
+    void textures.ensureDungeonSurfacesLoaded(dungeon.theme).then((changed) => {
+      if (disposed || !changed) return;
+      worldRenderer.refreshTextures(engine.state);
+      sceneManager.enqueueTextureWarmup(textures.collectLoadedTextures(engine.state.zoneId), true);
+    });
+
+    if (loadedDungeonZones.has(zoneId)) return;
+    loadedDungeonZones.add(zoneId);
+
+    const neededModels = getDungeonRequiredModels(zoneId).filter(
+      (mk) => !sharedModelRegistry.isLoaded(mk),
+    );
+    if (neededModels.length === 0) return;
+
+    void sharedModelRegistry.preload(neededModels, 3, 8).then(() => {
+      if (disposed) return;
+      if (engine.state.zoneId === zoneId) {
+        worldRenderer.refresh3DModels(engine.state);
+        runNextFrame(() => {
+          entityRenderer.refresh3DModels(engine.state);
+          for (const mk of neededModels) {
+            sceneManager.enqueueTextureWarmup(sharedModelRegistry.collectModelTextures(mk), true);
+          }
+          sceneManager.compileShadersAsync();
         });
-      } else {
-        fn();
       }
-    };
+    });
+  };
+
+  const isCombatBusy = (): boolean => {
+    const st = engine.state;
+    if (st.screen !== 'playing') return false;
+    if (st.player.attackAnimTimer > 0 || st.player.dodgeTimer > 0) return true;
+    for (let i = 0; i < st.enemies.length; i++) {
+      const eState = st.enemies[i].state;
+      if (
+        eState === 'chase' ||
+        eState === 'windup' ||
+        eState === 'recover' ||
+        eState === 'staggered' ||
+        eState === 'reveal'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Vague 1 : Préchargement des modèles 3D visibles de l'overworld uniquement (avec yield inter-fichiers)
+  // puis mise à jour progressive en place sans jamais reconstruire le terrain ni geler la boucle.
+  void sharedModelRegistry.preload(OVERWORLD_STAGE1_MODELS, 4, 10).then(() => {
+    if (disposed) return;
     worldRenderer.refresh3DModels(engine.state);
-    runStep(() => {
+    runNextFrame(() => {
       entityRenderer.refresh3DModels(engine.state);
       sceneManager.enqueueTextureWarmup(sharedModelRegistry.collectModelTextures());
-      runStep(() => {
+      runNextFrame(() => {
         sceneManager.compileShadersAsync();
       });
     });
+
+    // Vague 2 (arrière-plan intelligent, 1 modèle à la fois avec suspension automatique en plein combat) :
+    // précharge les modèles restants (donjons/boss/landmarks lointains) uniquement hors des pics d'action.
+    const stage1Set = new Set<ModelKey>(OVERWORLD_STAGE1_MODELS);
+    const deferredModels = (Object.keys(MODEL_CATALOG) as ModelKey[]).filter(
+      (k) => !stage1Set.has(k) && !sharedModelRegistry.isLoaded(k),
+    );
+    if (deferredModels.length > 0 && typeof window !== 'undefined') {
+      let deferredIdx = 0;
+      const stepDeferredPreload = (): void => {
+        idlePreloadTimerId = null;
+        if (disposed) return;
+        while (
+          deferredIdx < deferredModels.length &&
+          sharedModelRegistry.isLoaded(deferredModels[deferredIdx])
+        ) {
+          deferredIdx++;
+        }
+        if (deferredIdx >= deferredModels.length) {
+          if (engine.state.zoneId === 'overworld') {
+            worldRenderer.refresh3DModels(engine.state);
+            entityRenderer.refresh3DModels(engine.state);
+          }
+          return;
+        }
+        if (isCombatBusy()) {
+          idlePreloadTimerId = window.setTimeout(stepDeferredPreload, 280);
+          return;
+        }
+        const nextKey = deferredModels[deferredIdx++];
+        void sharedModelRegistry.preload([nextKey], 1, 0).then(() => {
+          if (disposed) return;
+          idlePreloadTimerId = window.setTimeout(stepDeferredPreload, 110);
+        });
+      };
+      idlePreloadTimerId = window.setTimeout(stepDeferredPreload, 1800);
+    }
   });
 
-  // Chargement asynchrone des assets HD actifs (Héros 2D modulaire, Portraits, VFX & Textures PBR)
+  // Chargement asynchrone des assets HD actifs (Héros 2D modulaire, Portraits, VFX & Textures PBR WebP/PNG)
   void textures.loadAllHdAssets().then(() => {
     if (disposed) return;
     heroFullPreviewCache.clear();
@@ -971,7 +1170,7 @@ function bootstrap(): void {
     entityRenderer.refreshTextures(engine.state);
     effectsRenderer.refreshTextures();
     sceneManager.setHeatDistortion(0, textures.getVfxTexture('heat_distortion_normal'));
-    sceneManager.enqueueTextureWarmup(textures.collectLoadedTextures(), true);
+    sceneManager.enqueueTextureWarmup(textures.collectLoadedTextures(engine.state.zoneId), true);
     syncStaticSpeakerPortraits();
     syncHeroVisuals(true);
     modalsController.setMapImage(textures.getMiniMapUrl());
@@ -1017,6 +1216,8 @@ function bootstrap(): void {
       clearTransientRenderers();
       sceneManager.setZoneLighting(engine.state.zoneId);
       worldRenderer.loadZone(engine.state.zoneId, engine.state);
+      ensureDungeonAssetsLoaded(engine.state.zoneId);
+      sceneManager.enqueueTextureWarmup(textures.collectLoadedTextures(engine.state.zoneId), true);
       const initialZoom =
         engine.state.dialogue.active || engine.state.inVillage ? 0.85 : 1.0;
       sceneManager.snapCameraTo(
@@ -1522,6 +1723,7 @@ function bootstrap(): void {
       engine.loadZone(zoneId, { x: x ?? defaultPos.x, z: z ?? defaultPos.z }, true);
       sceneManager.setZoneLighting(engine.state.zoneId);
       worldRenderer.loadZone(engine.state.zoneId, engine.state);
+      ensureDungeonAssetsLoaded(engine.state.zoneId);
       syncAtmosphereAndAudio(0.016, true);
     },
     setHeroPoseForTest: (opts: {
@@ -1578,6 +1780,10 @@ function bootstrap(): void {
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId);
       rafId = null;
+    }
+    if (idlePreloadTimerId !== null) {
+      window.clearTimeout(idlePreloadTimerId);
+      idlePreloadTimerId = null;
     }
     unsubscribeModelWarmup();
     inputManager.detach();

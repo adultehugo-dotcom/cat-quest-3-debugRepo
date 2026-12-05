@@ -54,6 +54,19 @@ export class MinimapController {
 
   private lastVisible = false;
   private lastZoneTitle = '';
+  private lastZoneId: ZoneId | '' = '';
+  private lastIslandId = '';
+  private lastInVillage = false;
+  private lastShipMode = '';
+  private lastOpenedChestCount = -1;
+  private lastAliveEnemyCount = -1;
+  private lastQuestZoneId = '';
+  private lastQuestX = NaN;
+  private lastQuestZ = NaN;
+  private lastDrawFocusX = NaN;
+  private lastDrawFocusZ = NaN;
+  private lastDrawHeading = NaN;
+  private lastRadarEnemyHash = NaN;
   private smoothViewHalf = 46;
   private pixelWidth = 176;
   private pixelHeight = 148;
@@ -157,16 +170,80 @@ export class MinimapController {
       this.forceRedraw = true;
     }
 
+    // Déclencheurs immédiats sur changement d'état pertinent (zéro allocation)
+    const isSailing = state.zoneId === 'overworld' && state.ship.mode !== 'parked';
+    const focusX = isSailing ? state.ship.position.x : state.player.x;
+    const focusZ = isSailing ? state.ship.position.z : state.player.z;
+    const heading = isSailing ? state.ship.angle : state.player.aimAngle;
+
+    let aliveEnemies = 0;
+    let radarEnemyHash = 0;
+    const radarRange = isSailing ? 95 : 58;
+    const enemies = state.enemies;
+    for (let i = 0, len = enemies.length; i < len; i++) {
+      const e = enemies[i];
+      if (e.state === 'dead' || e.hp <= 0) continue;
+      aliveEnemies++;
+      const edx = e.x - focusX;
+      const edz = e.z - focusZ;
+      if (edx >= -radarRange && edx <= radarRange && edz >= -radarRange && edz <= radarRange) {
+        radarEnemyHash += Math.round(e.x * 4) * 31 + Math.round(e.z * 4);
+      }
+    }
+
+    const openedChests = state.openedChestIds.length;
+    const qZone = state.questTarget ? state.questTarget.zoneId : '';
+    const qX = state.questTarget ? state.questTarget.x : 0;
+    const qZ = state.questTarget ? state.questTarget.z : 0;
+
+    if (
+      state.zoneId !== this.lastZoneId ||
+      state.islandId !== this.lastIslandId ||
+      state.inVillage !== this.lastInVillage ||
+      state.ship.mode !== this.lastShipMode ||
+      openedChests !== this.lastOpenedChestCount ||
+      aliveEnemies !== this.lastAliveEnemyCount ||
+      qZone !== this.lastQuestZoneId ||
+      qX !== this.lastQuestX ||
+      qZ !== this.lastQuestZ ||
+      Math.hypot(focusX - this.lastDrawFocusX, focusZ - this.lastDrawFocusZ) > 2.5
+    ) {
+      this.lastZoneId = state.zoneId;
+      this.lastIslandId = state.islandId;
+      this.lastInVillage = state.inVillage;
+      this.lastShipMode = state.ship.mode;
+      this.lastOpenedChestCount = openedChests;
+      this.lastAliveEnemyCount = aliveEnemies;
+      this.lastQuestZoneId = qZone;
+      this.lastQuestX = qX;
+      this.lastQuestZ = qZ;
+      this.forceRedraw = true;
+    }
+
     if (!this.ctx) return;
 
-    // 30 Hz max pour éviter la ré-upload GPU du canvas 2D 60 fois par seconde sans perte visuelle
+    const targetHalf = isSailing ? 78 : 44;
+    const hasSceneMotion =
+      Math.abs(focusX - this.lastDrawFocusX) > 0.015 ||
+      Math.abs(focusZ - this.lastDrawFocusZ) > 0.015 ||
+      Math.abs(heading - this.lastDrawHeading) > 0.012 ||
+      (state.zoneId === 'overworld' && Math.abs(targetHalf - this.smoothViewHalf) > 0.08) ||
+      radarEnemyHash !== this.lastRadarEnemyHash;
+
+    // 30 Hz pendant les déplacements/combats actifs ; cadence réduite au repos complet
+    // pour éviter les ré-uploads GPU inutiles du canvas 2D lorsque la carte est immobile.
+    const minInterval = hasSceneMotion ? 0.033 : state.questTarget ? 0.095 : 0.25;
     this.redrawAccum += clampedDt;
-    if (!this.forceRedraw && this.redrawAccum < 0.033) {
+    if (!this.forceRedraw && this.redrawAccum < minInterval) {
       return;
     }
     const drawDt = this.redrawAccum > 0 ? this.redrawAccum : clampedDt;
     this.redrawAccum = 0;
     this.forceRedraw = false;
+    this.lastDrawFocusX = focusX;
+    this.lastDrawFocusZ = focusZ;
+    this.lastDrawHeading = heading;
+    this.lastRadarEnemyHash = radarEnemyHash;
 
     if (state.zoneId === 'overworld') {
       this.renderOverworldMinimap(state, drawDt);

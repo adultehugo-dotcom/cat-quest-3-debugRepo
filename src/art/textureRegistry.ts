@@ -8,6 +8,7 @@ import type {
   EquipSlot,
   PropKind,
   SpeakerPortraitId,
+  ZoneId,
 } from '../game/types';
 import type { HeroDirection8 } from '../game/heroDirection';
 import {
@@ -657,31 +658,15 @@ export class TextureRegistry {
       );
     }
 
-    // 4. Surfaces PBR des sols et murs (overworld + donjons)
+    // 4. Surfaces PBR des sols de l'overworld uniquement au démarrage (WebP -76 % avec repli PNG).
+    //    Les surfaces PBR de donjons (`dungeon_ghost`, `dungeon_dragon`) sont chargées à la demande
+    //    via `ensureDungeonSurfacesLoaded()` pour alléger le démarrage sans aucune perte visuelle.
+    const OVERWORLD_SURFACE_KEYS = new Set<HdSurfaceKey>(['grass', 'forest', 'snow', 'path']);
     for (const [surfKey, channels] of Object.entries(HD_SURFACE_FILES) as Array<
       [HdSurfaceKey, Partial<Record<HdPbrChannel, string>>]
     >) {
-      const bucket: Partial<Record<HdPbrChannel, THREE.Texture>> = {};
-      this.hdSurfaces.set(surfKey, bucket);
-      for (const [channel, path] of Object.entries(channels) as Array<
-        [HdPbrChannel, string | undefined]
-      >) {
-        if (!path) continue;
-        const isDataMap = channel !== 'albedo';
-        tasks.push(
-          loadTextureSafe(loader, path, {
-            isDataMap,
-            repeat: true,
-            anisotropy: this.maxAnisotropy,
-          }).then((tex) => {
-            if (tex) {
-              bucket[channel] = tex;
-              return true;
-            }
-            return false;
-          }),
-        );
-      }
+      if (!OVERWORLD_SURFACE_KEYS.has(surfKey)) continue;
+      tasks.push(this.loadSurfaceChannels(loader, surfKey, channels));
     }
 
     // 5. Textures VFX CC0 (flipbooks sorts, traînées, distorsion thermique)
@@ -1998,26 +1983,123 @@ export class TextureRegistry {
     return promise;
   }
 
+  private async loadSurfaceChannels(
+    loader: THREE.TextureLoader,
+    surfKey: HdSurfaceKey,
+    channels: Partial<Record<HdPbrChannel, string>>,
+  ): Promise<boolean> {
+    let bucket = this.hdSurfaces.get(surfKey);
+    if (!bucket) {
+      bucket = {};
+      this.hdSurfaces.set(surfKey, bucket);
+    }
+    const channelTasks: Array<Promise<boolean>> = [];
+    for (const [channel, pngPath] of Object.entries(channels) as Array<
+      [HdPbrChannel, string | undefined]
+    >) {
+      if (!pngPath || bucket[channel]) continue;
+      const isDataMap = channel !== 'albedo';
+      const opts = { isDataMap, repeat: true, anisotropy: this.maxAnisotropy };
+      // Préfère le sidecar WebP haute fidélité (-76 % sur le disque/réseau) avec repli transparent vers PNG
+      const webpPath = pngPath.endsWith('.png') ? pngPath.replace(/\.png$/i, '.webp') : pngPath;
+      channelTasks.push(
+        (async () => {
+          let tex = webpPath !== pngPath ? await loadTextureSafe(loader, webpPath, opts) : null;
+          if (!tex) {
+            tex = await loadTextureSafe(loader, pngPath, opts);
+          }
+          if (tex) {
+            bucket![channel] = tex;
+            return true;
+          }
+          return false;
+        })(),
+      );
+    }
+    if (channelTasks.length === 0) return true;
+    const results = await Promise.all(channelTasks);
+    return results.some(Boolean);
+  }
+
+  /**
+   * Charge à la demande les surfaces PBR HD de donjon (`dungeon_ghost` / `dungeon_dragon`, WebP avec repli PNG)
+   * afin de ne pas surcharger le démarrage overworld tout en garantissant un rendu 100 % identique en donjon.
+   */
+  public async ensureDungeonSurfacesLoaded(theme?: DungeonThemeId): Promise<boolean> {
+    const keys: HdSurfaceKey[] =
+      theme === 'dragon_lair'
+        ? ['dungeon_dragon']
+        : theme
+          ? ['dungeon_ghost', 'dungeon_dragon']
+          : ['dungeon_ghost', 'dungeon_dragon'];
+    const pendingKeys = keys.filter((k) => {
+      const b = this.hdSurfaces.get(k);
+      return !b || !b.albedo || !b.normal || !b.roughness;
+    });
+    if (pendingKeys.length === 0) return false;
+
+    const loader = new THREE.TextureLoader();
+    const results = await Promise.all(
+      pendingKeys.map((k) => this.loadSurfaceChannels(loader, k, HD_SURFACE_FILES[k])),
+    );
+    if (results.some(Boolean)) {
+      for (const set of this.dungeonPbrCache.values()) {
+        this.retiredTextures.push(set.map, set.normalMap, set.roughnessMap, set.emissiveMap);
+      }
+      this.dungeonPbrCache.clear();
+      for (const set of this.wallPbrCache.values()) {
+        this.retiredTextures.push(set.map, set.normalMap, set.roughnessMap);
+      }
+      this.wallPbrCache.clear();
+      this.bumpRevision();
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Collecte les textures actuellement actives (héros, VFX, équipements, surfaces PBR, cartes)
    * afin de les pré-uploader progressivement sur le GPU via `renderer.initTexture()`.
+   * Lorsque `zoneId` est fourni, priorise les textures de la zone active en tête de liste.
    */
-  public collectLoadedTextures(): THREE.Texture[] {
+  public collectLoadedTextures(zoneId?: ZoneId): THREE.Texture[] {
     const out: THREE.Texture[] = [];
-    for (const tex of this.hdHeroSheets.values()) out.push(tex);
-    for (const tex of this.vfxTextures.values()) out.push(tex);
-    for (const set of this.overworldPbrCache.values()) {
-      out.push(set.map, set.normalMap, set.roughnessMap);
+    const seen = new Set<THREE.Texture>();
+    const push = (tex: THREE.Texture | null | undefined): void => {
+      if (tex && !seen.has(tex)) {
+        seen.add(tex);
+        out.push(tex);
+      }
+    };
+
+    // 1. Priorité absolue : terrain / murs de la zone active
+    if (!zoneId || zoneId === 'overworld') {
+      for (const set of this.overworldPbrCache.values()) {
+        push(set.map);
+        push(set.normalMap);
+        push(set.roughnessMap);
+      }
     }
-    for (const set of this.dungeonPbrCache.values()) {
-      out.push(set.map, set.normalMap, set.roughnessMap, set.emissiveMap);
+    if (!zoneId || zoneId !== 'overworld') {
+      for (const set of this.dungeonPbrCache.values()) {
+        push(set.map);
+        push(set.normalMap);
+        push(set.roughnessMap);
+        push(set.emissiveMap);
+      }
+      for (const set of this.wallPbrCache.values()) {
+        push(set.map);
+        push(set.normalMap);
+        push(set.roughnessMap);
+      }
     }
-    for (const set of this.wallPbrCache.values()) {
-      out.push(set.map, set.normalMap, set.roughnessMap);
-    }
-    for (const tex of this.hdEquipment.values()) out.push(tex);
-    for (const tex of this.hdCharacters.values()) out.push(tex);
-    for (const tex of this.cache.values()) out.push(tex);
+
+    // 2. Héros 2D + VFX sorts (zéro micro-freeze au 1er sort ou coup)
+    for (const tex of this.hdHeroSheets.values()) push(tex);
+    for (const tex of this.vfxTextures.values()) push(tex);
+    for (const tex of this.hdEquipment.values()) push(tex);
+    for (const tex of this.hdCharacters.values()) push(tex);
+    for (const tex of this.cache.values()) push(tex);
     return out;
   }
 

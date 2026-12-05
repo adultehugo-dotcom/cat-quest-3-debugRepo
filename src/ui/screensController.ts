@@ -68,26 +68,30 @@ function encodeSvg(svg: string): string {
 const DEFAULT_PORTRAITS: Record<SpeakerPortraitId, string> = {
   miaou_sprit: encodeSvg(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
-      <rect width="96" height="96" fill="#23375e"/>
-      <circle cx="48" cy="48" r="36" fill="rgba(123,227,255,0.22)"/>
-      <path d="M24 46 L29 20 L43 34 L53 34 L67 20 L72 46 C74 64 62 76 48 76 C34 76 22 64 24 46 Z" fill="#9deeff" stroke="#2b1e16" stroke-width="3"/>
-      <polygon points="48,14 52,24 62,25 54,31 56,41 48,35 40,41 42,31 34,25 44,24" fill="#ffe166" stroke="#2b1e16" stroke-width="2" transform="translate(0 -4) scale(0.55) translate(39 6)"/>
-      <circle cx="38" cy="52" r="4.5" fill="#1e2d52"/>
-      <circle cx="58" cy="52" r="4.5" fill="#1e2d52"/>
-      <circle cx="39.5" cy="50.5" r="1.5" fill="#fff"/>
-      <circle cx="59.5" cy="50.5" r="1.5" fill="#fff"/>
-      <path d="M43 62 Q48 67 53 62" fill="none" stroke="#1e2d52" stroke-width="2.8" stroke-linecap="round"/>
+      <rect width="96" height="96" fill="#182c4f"/>
+      <circle cx="48" cy="52" r="36" fill="rgba(123,227,255,0.25)"/>
+      <ellipse cx="48" cy="18" rx="19" ry="5.5" fill="none" stroke="#ffe166" stroke-width="3.5"/>
+      <path d="M48 24 C63 34 70 46 68 60 C66 72 56 80 48 86 C42 78 30 70 28 58 C26 45 34 34 48 24 Z" fill="#a8f2ff" stroke="#2c699a" stroke-width="2.5"/>
+      <ellipse cx="24" cy="54" rx="6.5" ry="11" fill="#bef7ff" stroke="#2c699a" stroke-width="2"/>
+      <ellipse cx="72" cy="54" rx="6.5" ry="11" fill="#bef7ff" stroke="#2c699a" stroke-width="2"/>
+      <ellipse cx="40" cy="49" rx="4.2" ry="5.8" fill="#ffe875" stroke="#1b3358" stroke-width="2"/>
+      <ellipse cx="56" cy="49" rx="4.2" ry="5.8" fill="#ffe875" stroke="#1b3358" stroke-width="2"/>
+      <circle cx="40" cy="48" r="1.8" fill="#ffffff"/>
+      <circle cx="56" cy="48" r="1.8" fill="#ffffff"/>
     </svg>`,
   ),
   mayor_moustache: encodeSvg(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
-      <rect width="96" height="96" fill="#4f6d43"/>
-      <path d="M22 48 L28 24 L42 36 L54 36 L68 24 L74 48 C76 66 64 78 48 78 C32 78 20 66 22 48 Z" fill="#d9c6a3" stroke="#2b1e16" stroke-width="3"/>
-      <rect x="26" y="14" width="44" height="17" rx="4" fill="#2b2638" stroke="#2b1e16" stroke-width="2.6"/>
-      <rect x="20" y="29" width="56" height="6" rx="3" fill="#f2be42" stroke="#2b1e16" stroke-width="2.2"/>
-      <circle cx="38" cy="50" r="4" fill="#2b1e16"/>
-      <circle cx="58" cy="50" r="4" fill="#2b1e16"/>
-      <path d="M24 63 Q36 55 48 62 Q60 55 72 63 Q60 72 48 66 Q36 72 24 63 Z" fill="#ffffff" stroke="#2b1e16" stroke-width="2.4"/>
+      <rect width="96" height="96" fill="#543828"/>
+      <path d="M36 20 C24 24 18 42 18 68 L34 68 C34 46 38 30 46 22 Z" fill="#522c1e" stroke="#2b1710" stroke-width="2.5"/>
+      <ellipse cx="46" cy="16" rx="10" ry="6" fill="#f0f4f8" stroke="#2b1710" stroke-width="2"/>
+      <path d="M26 92 L34 66 L62 66 L70 92 Z" fill="#c41e28" stroke="#2b1710" stroke-width="2.5"/>
+      <path d="M36 66 L48 86 L60 66" fill="none" stroke="#f2f4f7" stroke-width="4"/>
+      <ellipse cx="48" cy="46" rx="16" ry="19" fill="#f5d6c3" stroke="#2b1710" stroke-width="2.5"/>
+      <path d="M30 42 C30 24 66 24 66 42 C66 52 63 60 60 64 C61 50 58 38 48 36 C38 38 35 50 36 64 C33 60 30 52 30 42 Z" fill="#5c3222" stroke="#2b1710" stroke-width="2.2"/>
+      <ellipse cx="42" cy="46" rx="3.2" ry="2.4" fill="#3b1d12"/>
+      <ellipse cx="54" cy="46" rx="3.2" ry="2.4" fill="#3b1d12"/>
+      <path d="M44 56 Q48 59 52 56" fill="none" stroke="#c95b55" stroke-width="2.2" stroke-linecap="round"/>
     </svg>`,
   ),
   kit_chat: encodeSvg(

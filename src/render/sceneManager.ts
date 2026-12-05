@@ -105,8 +105,10 @@ interface TorchSpec {
  */
 export class DioramaSSAOPass extends SSAOPass {
   public readonly resolutionScale: number;
+  public readonly usesBilateralBlur = true;
   private readonly hiddenDuringSsao: THREE.Object3D[] = [];
   private readonly walkStack: THREE.Object3D[] = [];
+  private readonly bilateralTempTarget: THREE.WebGLRenderTarget;
 
   constructor(
     scene: THREE.Scene,
@@ -126,12 +128,94 @@ export class DioramaSSAOPass extends SSAOPass {
     this.minDistance = 0.0018;
     this.maxDistance = 0.045;
 
+    // Cible intermédiaire demi-résolution pour le flou bilatéral séparable (H puis V)
+    this.bilateralTempTarget = this.ssaoRenderTarget.clone();
+    this.bilateralTempTarget.texture.minFilter = THREE.LinearFilter;
+    this.bilateralTempTarget.texture.magFilter = THREE.LinearFilter;
+
     // Filtrage bilinéaire lisse pour l'upscaling 50 % -> 100 % sans aliasing ni halo
     if (this.blurRenderTarget?.texture) {
       this.blurRenderTarget.texture.minFilter = THREE.LinearFilter;
       this.blurRenderTarget.texture.magFilter = THREE.LinearFilter;
       this.blurRenderTarget.texture.needsUpdate = true;
     }
+
+    // Remplace le box-blur uniforme 5×5 (25 taps aveugles) par un véritable flou bilatéral
+    // séparable guidé par profondeur linéarisée + normales (2×9 taps = 18 taps, zéro halo de silhouette)
+    const perspCam = camera as THREE.PerspectiveCamera;
+    this.blurMaterial.uniforms.tDepth = { value: this.normalRenderTarget.depthTexture };
+    this.blurMaterial.uniforms.tNormal = { value: this.normalRenderTarget.texture };
+    this.blurMaterial.uniforms.uDirection = { value: new THREE.Vector2(1, 0) };
+    this.blurMaterial.uniforms.cameraNear = { value: perspCam.near ?? 0.1 };
+    this.blurMaterial.uniforms.cameraFar = { value: perspCam.far ?? 500 };
+    this.blurMaterial.uniforms.uDepthSharpness = { value: 180.0 };
+    this.blurMaterial.fragmentShader = /* glsl */ `
+      precision highp float;
+      uniform sampler2D tDiffuse;
+      uniform highp sampler2D tDepth;
+      uniform highp sampler2D tNormal;
+      uniform vec2 resolution;
+      uniform vec2 uDirection;
+      uniform float cameraNear;
+      uniform float cameraFar;
+      uniform float uDepthSharpness;
+      varying vec2 vUv;
+
+      #include <packing>
+
+      float getLinearDepth(const in vec2 uv) {
+        float fragZ = texture2D(tDepth, uv).x;
+        float viewZ = perspectiveDepthToViewZ(fragZ, cameraNear, cameraFar);
+        return viewZToOrthographicDepth(viewZ, cameraNear, cameraFar);
+      }
+
+      void accumulateTap(
+        const in vec2 tapUv,
+        const in float spatialW,
+        const in float centerDepth,
+        const in vec3 centerNormal,
+        inout float sum,
+        inout float weightSum
+      ) {
+        vec2 clampedUv = clamp(tapUv, vec2(0.0), vec2(1.0));
+        float d = getLinearDepth(clampedUv);
+        vec3 n = unpackRGBToNormal(texture2D(tNormal, clampedUv).xyz);
+        float depthDiff = abs(centerDepth - d) * uDepthSharpness;
+        float normalW = pow(max(0.0, dot(centerNormal, n)), 4.0);
+        float w = spatialW * exp(-depthDiff * depthDiff) * (0.15 + 0.85 * normalW);
+        sum += texture2D(tDiffuse, clampedUv).r * w;
+        weightSum += w;
+      }
+
+      void main() {
+        float centerAo = texture2D(tDiffuse, vUv).r;
+        float centerRawDepth = texture2D(tDepth, vUv).x;
+        if (centerRawDepth >= 0.9999) {
+          gl_FragColor = vec4(1.0);
+          return;
+        }
+        float centerDepth = getLinearDepth(vUv);
+        vec3 centerNormal = unpackRGBToNormal(texture2D(tNormal, vUv).xyz);
+        vec2 stepUv = uDirection / max(resolution, vec2(1.0));
+
+        // Noyau gaussien 9 taps (-4..+4) pondéré par proximité profondeur & normale (flou bilatéral)
+        float sum = centerAo * 0.227027;
+        float weightSum = 0.227027;
+
+        accumulateTap(vUv + stepUv * 1.0, 0.1945946, centerDepth, centerNormal, sum, weightSum);
+        accumulateTap(vUv - stepUv * 1.0, 0.1945946, centerDepth, centerNormal, sum, weightSum);
+        accumulateTap(vUv + stepUv * 2.0, 0.1216216, centerDepth, centerNormal, sum, weightSum);
+        accumulateTap(vUv - stepUv * 2.0, 0.1216216, centerDepth, centerNormal, sum, weightSum);
+        accumulateTap(vUv + stepUv * 3.0, 0.054054, centerDepth, centerNormal, sum, weightSum);
+        accumulateTap(vUv - stepUv * 3.0, 0.054054, centerDepth, centerNormal, sum, weightSum);
+        accumulateTap(vUv + stepUv * 4.0, 0.016216, centerDepth, centerNormal, sum, weightSum);
+        accumulateTap(vUv - stepUv * 4.0, 0.016216, centerDepth, centerNormal, sum, weightSum);
+
+        float filtered = sum / max(weightSum, 0.0001);
+        gl_FragColor = vec4(vec3(filtered), 1.0);
+      }
+    `;
+    this.blurMaterial.needsUpdate = true;
 
     // Remplace le shader de composition pour contrôler finement la force & le plancher d'AO
     this.copyMaterial.uniforms.uAoStrength = { value: 0.48 };
@@ -155,10 +239,73 @@ export class DioramaSSAOPass extends SSAOPass {
     this.copyMaterial.needsUpdate = true;
   }
 
+  public override render(
+    renderer: THREE.WebGLRenderer,
+    writeBuffer: THREE.WebGLRenderTarget,
+    readBuffer: THREE.WebGLRenderTarget,
+  ): void {
+    // 1. Passe normales + profondeur à 50 % de résolution (objets opaques uniquement)
+    this.overrideVisibility();
+    this.renderOverride(renderer, this.normalMaterial, this.normalRenderTarget, 0x7777ff, 1.0);
+    this.restoreVisibility();
+
+    // 2. Calcul SSAO à 50 % de résolution
+    this.ssaoMaterial.uniforms['kernelRadius'].value = this.kernelRadius;
+    this.ssaoMaterial.uniforms['minDistance'].value = this.minDistance;
+    this.ssaoMaterial.uniforms['maxDistance'].value = this.maxDistance;
+    this.renderPass(renderer, this.ssaoMaterial, this.ssaoRenderTarget);
+
+    // 3. Flou bilatéral séparable 2 passes (Horizontal -> Vertical) préservant les arêtes
+    const perspCam = this.camera as THREE.PerspectiveCamera;
+    this.blurMaterial.uniforms['cameraNear'].value = perspCam.near ?? 0.1;
+    this.blurMaterial.uniforms['cameraFar'].value = perspCam.far ?? 500;
+    this.blurMaterial.uniforms['tDepth'].value = this.normalRenderTarget.depthTexture;
+    this.blurMaterial.uniforms['tNormal'].value = this.normalRenderTarget.texture;
+
+    this.blurMaterial.uniforms['tDiffuse'].value = this.ssaoRenderTarget.texture;
+    this.blurMaterial.uniforms['uDirection'].value.set(1, 0);
+    this.renderPass(renderer, this.blurMaterial, this.bilateralTempTarget);
+
+    this.blurMaterial.uniforms['tDiffuse'].value = this.bilateralTempTarget.texture;
+    this.blurMaterial.uniforms['uDirection'].value.set(0, 1);
+    this.renderPass(renderer, this.blurMaterial, this.blurRenderTarget);
+
+    // 4. Composition & upscaling bilinéaire sur le buffer principal
+    const target = (this.renderToScreen ? null : readBuffer) as unknown as THREE.WebGLRenderTarget;
+    switch (this.output) {
+      case SSAOPass.OUTPUT.SSAO:
+        this.copyMaterial.uniforms['tDiffuse'].value = this.ssaoRenderTarget.texture;
+        this.copyMaterial.blending = THREE.NoBlending;
+        this.renderPass(renderer, this.copyMaterial, target);
+        break;
+      case SSAOPass.OUTPUT.Blur:
+        this.copyMaterial.uniforms['tDiffuse'].value = this.blurRenderTarget.texture;
+        this.copyMaterial.blending = THREE.NoBlending;
+        this.renderPass(renderer, this.copyMaterial, target);
+        break;
+      case SSAOPass.OUTPUT.Depth:
+        this.renderPass(renderer, this.depthRenderMaterial, target);
+        break;
+      case SSAOPass.OUTPUT.Normal:
+        this.copyMaterial.uniforms['tDiffuse'].value = this.normalRenderTarget.texture;
+        this.copyMaterial.blending = THREE.NoBlending;
+        this.renderPass(renderer, this.copyMaterial, target);
+        break;
+      case SSAOPass.OUTPUT.Default:
+      default:
+        this.copyMaterial.uniforms['tDiffuse'].value = this.blurRenderTarget.texture;
+        this.copyMaterial.blending = THREE.CustomBlending;
+        this.renderPass(renderer, this.copyMaterial, target);
+        break;
+    }
+    void writeBuffer;
+  }
+
   public override setSize(width: number, height: number): void {
     const scaledW = Math.max(1, Math.floor(width * this.resolutionScale));
     const scaledH = Math.max(1, Math.floor(height * this.resolutionScale));
     super.setSize(scaledW, scaledH);
+    this.bilateralTempTarget.setSize(scaledW, scaledH);
     if (this.ssaoMaterial?.uniforms?.['cameraProjectionMatrix']) {
       this.ssaoMaterial.uniforms['cameraProjectionMatrix'].value.copy(
         (this.camera as THREE.PerspectiveCamera).projectionMatrix,
@@ -167,6 +314,11 @@ export class DioramaSSAOPass extends SSAOPass {
         (this.camera as THREE.PerspectiveCamera).projectionMatrixInverse,
       );
     }
+  }
+
+  public override dispose(): void {
+    this.bilateralTempTarget.dispose();
+    super.dispose();
   }
 
   public getEffectiveResolution(): { width: number; height: number } {
@@ -180,38 +332,47 @@ export class DioramaSSAOPass extends SSAOPass {
   }
 
   private shouldExclude(obj: THREE.Object3D): boolean {
-    if (obj.userData && obj.userData.skipSSAO === true) return true;
-    if (
-      (obj as THREE.Points).isPoints ||
-      (obj as THREE.Line).isLine ||
-      (obj as THREE.Sprite).isSprite
-    ) {
-      return true;
-    }
+    const ud = obj.userData;
+    if (ud && ud.skipSSAO === true) return true;
 
     const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh && mesh.material) {
-      const material = mesh.material;
-      if (Array.isArray(material)) {
-        for (let i = 0; i < material.length; i++) {
-          const mat = material[i];
-          if (mat.transparent || mat.alphaTest > 0 || mat.depthWrite === false) {
-            return true;
-          }
-        }
-      } else if (
-        material.transparent ||
-        material.alphaTest > 0 ||
-        material.depthWrite === false
-      ) {
-        return true;
-      }
+    if (!mesh.isMesh) {
+      return Boolean(
+        (obj as THREE.Points).isPoints ||
+          (obj as THREE.Line).isLine ||
+          (obj as THREE.Sprite).isSprite,
+      );
     }
-    return false;
+
+    const material = mesh.material;
+    if (!material) return false;
+
+    if (Array.isArray(material)) {
+      if (!obj.matrixAutoUpdate && ud && ud._ssaoArrMat === material) {
+        return ud._ssaoArrExclude as boolean;
+      }
+      let exclude = false;
+      for (let i = 0; i < material.length; i++) {
+        const mat = material[i];
+        if (mat.transparent || mat.alphaTest > 0 || mat.depthWrite === false) {
+          exclude = true;
+          break;
+        }
+      }
+      if (!obj.matrixAutoUpdate && ud) {
+        ud._ssaoArrMat = material;
+        ud._ssaoArrExclude = exclude;
+      }
+      return exclude;
+    }
+
+    return Boolean(
+      material.transparent || material.alphaTest > 0 || material.depthWrite === false,
+    );
   }
 
   // Appelé dynamiquement par SSAOPass.render() — parcours itératif sans allocation,
-  // coupe immédiatement les sous-arbres déjà invisibles ou exclus (skipSSAO).
+  // coupe immédiatement les sous-arbres déjà invisibles, exclus (skipSSAO) ou purement squelettiques (THREE.Bone).
   public overrideVisibility(): void {
     const hidden = this.hiddenDuringSsao;
     const stack = this.walkStack;
@@ -231,8 +392,9 @@ export class DioramaSSAOPass extends SSAOPass {
       }
       const children = obj.children;
       for (let i = children.length - 1; i >= 0; i--) {
-        if (children[i].visible) {
-          stack.push(children[i]);
+        const child = children[i];
+        if (child.visible && !(child as THREE.Bone).isBone) {
+          stack.push(child);
         }
       }
     }

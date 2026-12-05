@@ -22,7 +22,6 @@ import {
   lerp,
   normalize,
   resolveCircleAABB,
-  resolveCircleCircle,
 } from './math';
 import {
   applyStatusEffect,
@@ -1037,7 +1036,7 @@ export function updateHazardZones(
 
 export interface EnemyUpdateOptions {
   rng?: () => number;
-  resolvePosition?: (x: number, z: number, radius: number) => Vec2;
+  resolvePosition?: (x: number, z: number, radius: number, out?: Vec2) => Vec2;
   clampTelegraphPoint?: (x: number, z: number) => Vec2;
 }
 
@@ -1045,14 +1044,18 @@ export interface EnemyUpdateResult {
   bossEnteredPhaseTwo: EnemyInstance | null;
 }
 
-function clampOutsideVillage(x: number, z: number, radius: number): Vec2 {
-  const paddedRect = {
-    minX: VILLAGE_SAFE_ZONE.minX - 0.5,
-    maxX: VILLAGE_SAFE_ZONE.maxX + 0.5,
-    minZ: VILLAGE_SAFE_ZONE.minZ - 0.5,
-    maxZ: VILLAGE_SAFE_ZONE.maxZ + 0.5,
-  };
-  return resolveCircleAABB(x, z, radius, paddedRect);
+const PADDED_VILLAGE_RECT = {
+  minX: VILLAGE_SAFE_ZONE.minX - 0.5,
+  maxX: VILLAGE_SAFE_ZONE.maxX + 0.5,
+  minZ: VILLAGE_SAFE_ZONE.minZ - 0.5,
+  maxZ: VILLAGE_SAFE_ZONE.maxZ + 0.5,
+};
+
+let _sepBufX = new Float64Array(64);
+let _sepBufZ = new Float64Array(64);
+
+function clampOutsideVillage(x: number, z: number, radius: number, out?: Vec2): Vec2 {
+  return resolveCircleAABB(x, z, radius, PADDED_VILLAGE_RECT, out);
 }
 
 /**
@@ -1067,20 +1070,26 @@ export function updateEnemies(
   events: GameEvent[],
   options?: EnemyUpdateOptions,
 ): EnemyUpdateResult {
-  let bossEnteredPhaseTwo: EnemyInstance | null = null;
+  let bossEnteredPhaseTwo: EnemyInstance | null;
+  bossEnteredPhaseTwo = null;
   if (dt <= 0) return { bossEnteredPhaseTwo };
 
   const playerInVillage =
     zoneId === 'overworld' && isInsideVillage(player.x, player.z);
 
+  const posOut: Vec2 = { x: 0, z: 0 };
+  const dirOut: Vec2 = { x: 0, z: 0 };
   const resolvePos = (x: number, z: number, radius: number): Vec2 => {
-    let pos: Vec2 = options?.resolvePosition
-      ? options.resolvePosition(x, z, radius)
-      : { x, z };
-    if (zoneId === 'overworld') {
-      pos = clampOutsideVillage(pos.x, pos.z, radius);
+    if (options?.resolvePosition) {
+      options.resolvePosition(x, z, radius, posOut);
+    } else {
+      posOut.x = x;
+      posOut.z = z;
     }
-    return pos;
+    if (zoneId === 'overworld') {
+      clampOutsideVillage(posOut.x, posOut.z, radius, posOut);
+    }
+    return posOut;
   };
 
   for (const enemy of enemies) {
@@ -1320,7 +1329,7 @@ export function updateEnemies(
         // Retour tranquille vers le camp d'origine
         const dHome = dist(enemy.x, enemy.z, enemy.homeX, enemy.homeZ);
         if (dHome > 0.6) {
-          const dir = normalize(enemy.homeX - enemy.x, enemy.homeZ - enemy.z);
+          const dir = normalize(enemy.homeX - enemy.x, enemy.homeZ - enemy.z, dirOut);
           const stepSpeed = Math.min(dHome / dt, def.speed * 0.65);
           const next = resolvePos(
             enemy.x + dir.x * stepSpeed * dt,
@@ -1410,7 +1419,7 @@ export function updateEnemies(
       // Déplacement vers le joueur (s'arrête à courte distance pour ne pas superposer les sprites)
       const desiredStopDist = Math.max(1.2, enemy.radius + 0.55);
       if (dPlayer > desiredStopDist) {
-        const dir = normalize(player.x - enemy.x, player.z - enemy.z);
+        const dir = normalize(player.x - enemy.x, player.z - enemy.z, dirOut);
         const next = resolvePos(
           enemy.x + dir.x * effectiveSpeed * dt,
           enemy.z + dir.z * effectiveSpeed * dt,
@@ -1476,20 +1485,61 @@ export function updateEnemies(
   }
 
   // Séparation douce entre ennemis vivants pour éviter les empilements
-  for (let i = 0; i < enemies.length; i++) {
-    const a = enemies[i];
-    if (a.state === 'dead') continue;
-    for (let j = i + 1; j < enemies.length; j++) {
-      const b = enemies[j];
-      if (b.state === 'dead') continue;
-      const push = resolveCircleCircle(a.x, a.z, a.radius * 0.85, b.x, b.z, b.radius * 0.85);
-      if (push.x !== 0 || push.z !== 0) {
-        const posA = resolvePos(a.x + push.x * 0.5, a.z + push.z * 0.5, a.radius);
-        const posB = resolvePos(b.x - push.x * 0.5, b.z - push.z * 0.5, b.radius);
-        a.x = posA.x;
-        a.z = posA.z;
-        b.x = posB.x;
-        b.z = posB.z;
+  // Accumulation sans allocation dans des buffers typés, puis 1 seul resolvePos par ennemi déplacé
+  const nEnemies = enemies.length;
+  if (nEnemies > 1) {
+    if (_sepBufX.length < nEnemies) {
+      _sepBufX = new Float64Array(Math.max(nEnemies * 2, 64));
+      _sepBufZ = new Float64Array(Math.max(nEnemies * 2, 64));
+    } else {
+      _sepBufX.fill(0, 0, nEnemies);
+      _sepBufZ.fill(0, 0, nEnemies);
+    }
+
+    let anyDisplaced = false;
+    for (let i = 0; i < nEnemies; i++) {
+      const a = enemies[i];
+      if (a.state === 'dead') continue;
+      const ra = a.radius * 0.85;
+      for (let j = i + 1; j < nEnemies; j++) {
+        const b = enemies[j];
+        if (b.state === 'dead') continue;
+        const minDist = ra + b.radius * 0.85;
+        const dx = a.x - b.x;
+        if (dx >= minDist || dx <= -minDist) continue;
+        const dz = a.z - b.z;
+        if (dz >= minDist || dz <= -minDist) continue;
+        const dSq = dx * dx + dz * dz;
+        if (dSq >= minDist * minDist) continue;
+
+        let pushX = 0;
+        let pushZ = 0;
+        if (dSq < 1e-12) {
+          pushX = minDist * 0.5;
+        } else {
+          const d = Math.sqrt(dSq);
+          const halfOverlap = ((minDist - d) / d) * 0.5;
+          pushX = dx * halfOverlap;
+          pushZ = dz * halfOverlap;
+        }
+        _sepBufX[i] += pushX;
+        _sepBufZ[i] += pushZ;
+        _sepBufX[j] -= pushX;
+        _sepBufZ[j] -= pushZ;
+        anyDisplaced = true;
+      }
+    }
+
+    if (anyDisplaced) {
+      for (let i = 0; i < nEnemies; i++) {
+        const sx = _sepBufX[i];
+        const sz = _sepBufZ[i];
+        if (sx !== 0 || sz !== 0) {
+          const e = enemies[i];
+          const pos = resolvePos(e.x + sx, e.z + sz, e.radius);
+          e.x = pos.x;
+          e.z = pos.z;
+        }
       }
     }
   }

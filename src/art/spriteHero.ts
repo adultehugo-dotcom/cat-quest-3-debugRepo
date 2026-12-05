@@ -1793,6 +1793,39 @@ const SOCKET_Z_STEP = 0.002;
  * n'importe quel état (`idle`, `walk`, `jump`, `attack`, `roll`, `hurt`, `death`)
  * et index de frame 30 FPS.
  */
+function setHeroSocketPose(
+  dst: HeroSocketPose,
+  facing: 1 | -1,
+  x: number,
+  y: number,
+  z: number,
+  rot = 0,
+): void {
+  dst.x = x * facing;
+  dst.y = y;
+  dst.z = z;
+  dst.rot = rot * facing;
+  dst.sx = facing;
+  dst.sy = 1;
+}
+
+export function createHeroFrameSockets(): HeroFrameSockets {
+  const zero = (): HeroSocketPose => ({ x: 0, y: 0, z: 0, rot: 0, sx: 1, sy: 1 });
+  return {
+    head: zero(),
+    torso: zero(),
+    leftHand: zero(),
+    rightHand: zero(),
+    leftFoot: zero(),
+    rightFoot: zero(),
+    weapon: zero(),
+    shield: zero(),
+    cape: zero(),
+    lanternBelt: zero(),
+    lanternHand: zero(),
+  };
+}
+
 export function sampleHeroFrameSockets(
   state: HeroAnimState,
   frameIndex: number,
@@ -1801,6 +1834,7 @@ export function sampleHeroFrameSockets(
     blocking?: boolean;
     facingSign?: 1 | -1;
   },
+  out?: HeroFrameSockets,
 ): HeroFrameSockets {
   const safeCount = Math.max(1, Math.floor(frameCount));
   const clampedFrame = Math.max(0, Math.min(safeCount - 1, Math.floor(frameIndex)));
@@ -1914,6 +1948,23 @@ export function sampleHeroFrameSockets(
     shieldRot = -0.22;
   }
 
+  const walkSwing = state === 'walk' ? Math.sin(phase) : 0;
+
+  if (out) {
+    setHeroSocketPose(out.head, facing, 0, headY, SOCKET_Z_STEP * 3, headRot);
+    setHeroSocketPose(out.torso, facing, 0, 0.38 + bodyY, SOCKET_Z_STEP * 1, bodyRot);
+    setHeroSocketPose(out.leftHand, facing, shieldX, shieldY, SOCKET_Z_STEP * 2, shieldRot);
+    setHeroSocketPose(out.rightHand, facing, weaponX, weaponY, SOCKET_Z_STEP * 4, weaponRot);
+    setHeroSocketPose(out.leftFoot, facing, leftFootX, leftFootY, 0, walkSwing * 0.18);
+    setHeroSocketPose(out.rightFoot, facing, rightFootX, rightFootY, SOCKET_Z_STEP * 2, -walkSwing * 0.18);
+    setHeroSocketPose(out.weapon, facing, weaponX, weaponY, SOCKET_Z_STEP * 5, weaponRot);
+    setHeroSocketPose(out.shield, facing, shieldX, shieldY, SOCKET_Z_STEP * 3, shieldRot);
+    setHeroSocketPose(out.cape, facing, -0.04, 0.52 + bodyY, -SOCKET_Z_STEP * 2, bodyRot * 0.4);
+    setHeroSocketPose(out.lanternBelt, facing, 0.16, 0.28 + bodyY, SOCKET_Z_STEP * 5, walkSwing * 0.15);
+    setHeroSocketPose(out.lanternHand, facing, 0.29, 0.40 + bodyY, SOCKET_Z_STEP * 7, 0.08 + walkSwing * 0.22);
+    return out;
+  }
+
   const make = (x: number, y: number, z: number, rot = 0): HeroSocketPose => ({
     x: x * facing,
     y,
@@ -1922,8 +1973,6 @@ export function sampleHeroFrameSockets(
     sx: facing,
     sy: 1,
   });
-
-  const walkSwing = state === 'walk' ? Math.sin(phase) : 0;
 
   return {
     head: make(0, headY, SOCKET_Z_STEP * 3, headRot),

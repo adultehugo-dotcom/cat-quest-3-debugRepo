@@ -1114,11 +1114,20 @@ export function solveHeroEarPose(
   time: number,
   state: HeroAnimState,
   helmetId?: string,
+  out?: HeroEarPose,
 ): HeroEarPose {
   const cal = helmetId ? getEquipmentCalibration(helmetId) : null;
   const visibility = cal?.helmetOcclusion?.earVisibility ?? 1.0;
 
   if (state === 'death') {
+    if (out) {
+      out.leftRotZ = 0.34;
+      out.rightRotZ = -0.34;
+      out.leftScaleY = 0.82;
+      out.rightScaleY = 0.82;
+      out.visibility = visibility;
+      return out;
+    }
     return {
       leftRotZ: 0.34,
       rightRotZ: -0.34,
@@ -1129,6 +1138,14 @@ export function solveHeroEarPose(
   }
   if (state === 'attack' || state === 'roll' || state === 'hurt') {
     // Oreilles légèrement couchées en arrière pendant l'effort / esquive
+    if (out) {
+      out.leftRotZ = 0.22;
+      out.rightRotZ = -0.22;
+      out.leftScaleY = 0.9;
+      out.rightScaleY = 0.9;
+      out.visibility = visibility;
+      return out;
+    }
     return {
       leftRotZ: 0.22,
       rightRotZ: -0.22,
@@ -1147,11 +1164,23 @@ export function solveHeroEarPose(
   const smoothR = rightWindow * rightWindow * (3 - 2 * rightWindow);
 
   const walkDamp = state === 'walk' ? 0.55 : 1.0;
+  const leftRotZ = (slowBreath + smoothL * 0.14) * walkDamp;
+  const rightRotZ = (-slowBreath - smoothR * 0.13) * walkDamp;
+  const leftScaleY = 1 - smoothL * 0.05;
+  const rightScaleY = 1 - smoothR * 0.05;
+  if (out) {
+    out.leftRotZ = leftRotZ;
+    out.rightRotZ = rightRotZ;
+    out.leftScaleY = leftScaleY;
+    out.rightScaleY = rightScaleY;
+    out.visibility = visibility;
+    return out;
+  }
   return {
-    leftRotZ: (slowBreath + smoothL * 0.14) * walkDamp,
-    rightRotZ: (-slowBreath - smoothR * 0.13) * walkDamp,
-    leftScaleY: 1 - smoothL * 0.05,
-    rightScaleY: 1 - smoothR * 0.05,
+    leftRotZ,
+    rightRotZ,
+    leftScaleY,
+    rightScaleY,
     visibility,
   };
 }

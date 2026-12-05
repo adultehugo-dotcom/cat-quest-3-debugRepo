@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   MAX_FORGE_UPGRADE_LEVEL,
+  type ActiveStatusEffect,
   type EnemyInstance,
   type EnemyTypeId,
   type EquipSlot,
@@ -10,6 +11,17 @@ import {
 import { hasStatus } from '../game/statusEffects';
 import { ENEMIES } from '../data/enemiesData';
 import { getEquipmentDefinition, getWeaponCombatProfile } from '../data/equipmentData';
+import {
+  type GoblinSegmentedRig,
+  type SlimeSegmentedRig,
+  type WolfSegmentedRig,
+  extractGoblinSegmentedRig,
+  extractSlimeSegmentedRig,
+  extractWolfSegmentedRig,
+  updateGoblinSegmentedRig,
+  updateSlimeSegmentedRig,
+  updateWolfSegmentedRig,
+} from './proceduralRigBuilder';
 import {
   type EnemyAnimState,
   type HeroAnimState,
@@ -26,8 +38,10 @@ import {
 } from '../art/hdAssets';
 import {
   type HeroBeltLanternState,
+  type HeroFrameSockets,
   type PaperFlipOvershootState,
   createHeroBeltLanternState,
+  createHeroFrameSockets,
   createPaperFlipOvershootState,
   sampleHeroFrameSockets,
   stepHeroBeltLantern,
@@ -167,22 +181,18 @@ function resolveEnemyModelSpec(typeId: EnemyTypeId, baseScale: number): EnemyMod
       return {
         key: 'char_enemy_slime_new',
         targetHeight: Math.max(1.28, baseScale * 0.68),
-        tintHex: 0xf07167,
-        tintStrength: 0.24,
       };
     case 'mouse_goblin':
       return {
         key: 'char_enemy_goblin_new',
-        targetHeight: Math.max(1.48, baseScale * 0.74),
-        tintHex: 0xa68a64,
-        tintStrength: 0.18,
+        targetHeight: Math.max(1.52, baseScale * 0.76),
       };
     case 'thorn_wolf':
       return {
         key: 'char_enemy_wolf',
-        targetHeight: Math.max(1.65, baseScale * 0.72),
-        tintHex: 0x4b6e52,
-        tintStrength: 0.35,
+        targetHeight: Math.max(1.58, baseScale * 0.7),
+        tintHex: 0x5c7c60,
+        tintStrength: 0.1,
       };
     case 'fishbone_skeleton':
       return {
@@ -195,14 +205,14 @@ function resolveEnemyModelSpec(typeId: EnemyTypeId, baseScale: number): EnemyMod
     case 'frost_golem':
       return {
         key: 'char_enemy_ice_golem',
-        targetHeight: Math.max(2.85, baseScale * 0.9),
+        targetHeight: Math.max(2.9, baseScale * 0.92),
         tintHex: 0x7dd3fc,
-        tintStrength: 0.22,
+        tintStrength: 0.12,
       };
     case 'mimic':
       return {
         key: 'char_enemy_mimic',
-        targetHeight: Math.max(1.42, baseScale * 0.86),
+        targetHeight: Math.max(1.26, baseScale * 0.82),
       };
     case 'corsair_crab':
       return {
@@ -242,9 +252,9 @@ function resolveEnemyModelSpec(typeId: EnemyTypeId, baseScale: number): EnemyMod
     case 'boss_rat_king':
       return {
         key: 'char_boss_rat_king_new',
-        targetHeight: Math.max(3.45, baseScale * 0.88),
+        targetHeight: Math.max(3.35, baseScale * 0.88),
         tintHex: 0x9f7aea,
-        tintStrength: 0.24,
+        tintStrength: 0.08,
         hasCrown: true,
       };
     case 'boss_corsair_captain':
@@ -265,9 +275,9 @@ function resolveEnemyModelSpec(typeId: EnemyTypeId, baseScale: number): EnemyMod
     case 'boss_sand_sphinx':
       return {
         key: 'char_enemy_wolf',
-        targetHeight: Math.max(3.65, baseScale * 0.88),
+        targetHeight: Math.max(3.35, baseScale * 0.84),
         tintHex: 0xe0a938,
-        tintStrength: 0.55,
+        tintStrength: 0.42,
         hasCrown: true,
       };
     case 'boss_frost_colossus':
@@ -275,14 +285,12 @@ function resolveEnemyModelSpec(typeId: EnemyTypeId, baseScale: number): EnemyMod
         key: 'char_enemy_ice_golem',
         targetHeight: Math.max(4.15, baseScale * 0.92),
         tintHex: 0x93c5fd,
-        tintStrength: 0.32,
+        tintStrength: 0.18,
       };
     case 'boss_dragon_claw':
       return {
         key: 'char_boss_dragon_new',
-        targetHeight: Math.max(4.95, baseScale * 0.98),
-        tintHex: 0xc53030,
-        tintStrength: 0.18,
+        targetHeight: Math.max(2.35, baseScale * 0.48),
       };
     default:
       return { key: 'char_enemy_goblin_new', targetHeight: 1.65 };
@@ -291,22 +299,42 @@ function resolveEnemyModelSpec(typeId: EnemyTypeId, baseScale: number): EnemyMod
 
 function collectClonedStandardMaterials(root: THREE.Object3D): THREE.MeshStandardMaterial[] {
   const mats: THREE.MeshStandardMaterial[] = [];
+  const seenStd = new Set<THREE.MeshStandardMaterial>();
+  const clonedMap = new Map<THREE.Material, THREE.Material>();
+
+  const ensureUniqueInstanceMat = (m: THREE.Material): THREE.Material => {
+    if (m.userData?.clonedForInstance) {
+      return m;
+    }
+    let cloned = clonedMap.get(m);
+    if (!cloned) {
+      cloned = m.clone();
+      cloned.userData = { ...cloned.userData, clonedForInstance: true };
+      clonedMap.set(m, cloned);
+    }
+    return cloned;
+  };
+
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
     if (Array.isArray(mesh.material)) {
-      const cloned = mesh.material.map((m) => m.clone());
+      const cloned = mesh.material.map(ensureUniqueInstanceMat);
       mesh.material = cloned;
       for (const m of cloned) {
-        if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-          mats.push(m as THREE.MeshStandardMaterial);
+        const std = m as THREE.MeshStandardMaterial;
+        if (std.isMeshStandardMaterial && !seenStd.has(std)) {
+          seenStd.add(std);
+          mats.push(std);
         }
       }
     } else if (mesh.material) {
-      const cloned = mesh.material.clone();
+      const cloned = ensureUniqueInstanceMat(mesh.material);
       mesh.material = cloned;
-      if ((cloned as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-        mats.push(cloned as THREE.MeshStandardMaterial);
+      const std = cloned as THREE.MeshStandardMaterial;
+      if (std.isMeshStandardMaterial && !seenStd.has(std)) {
+        seenStd.add(std);
+        mats.push(std);
       }
     }
   });
@@ -316,6 +344,9 @@ function collectClonedStandardMaterials(root: THREE.Object3D): THREE.MeshStandar
 interface EnemyVisual {
   id: string;
   typeId: EnemyTypeId;
+  modelKey: ModelKey;
+  isFallback: boolean;
+  needsModelUpgrade: boolean;
   phase: 1 | 2;
   activeState: EnemyAnimState;
   lastStateName: EnemyInstance['state'];
@@ -326,6 +357,7 @@ interface EnemyVisual {
   baseColors: THREE.Color[];
   mixer: THREE.AnimationMixer | null;
   clipsByState: Partial<Record<EnemyAnimState, THREE.AnimationClip>>;
+  hasEmbeddedClips: boolean;
   activeAction: THREE.AnimationAction | null;
   shadowMesh: THREE.Mesh;
   shadowMat: THREE.MeshBasicMaterial;
@@ -346,11 +378,18 @@ interface EnemyVisual {
   phase2TransitionTimer: number;
   mimicLidNode?: THREE.Object3D | null;
   mimicLidBaseRotX?: number;
+  mimicTongueNode?: THREE.Object3D | null;
+  mimicTongueBaseRotX?: number;
+  mimicTongueMeshes?: THREE.Object3D[];
+  slimeRig?: SlimeSegmentedRig | null;
+  goblinRig?: GoblinSegmentedRig | null;
+  wolfRig?: WolfSegmentedRig | null;
   iceCoreNode?: THREE.Object3D | null;
   ratSwarm?: RatKingSwarmVisual | null;
   lastTintHex: number | null;
   lastEmissiveHex: number;
   lastEmissiveInt: number;
+  isCulled: boolean;
 }
 
 const ALL_HERO_ANIM_STATES: readonly HeroAnimState[] = [
@@ -364,25 +403,35 @@ const ALL_HERO_ANIM_STATES: readonly HeroAnimState[] = [
   'jump',
 ];
 
+const EMPTY_ACTIVE_STATUSES: readonly ActiveStatusEffect[] = [];
+
+const GLOW_FROST = { hex: 0x42ccff, intensity: 0.48 } as const;
+const GLOW_SKELETON = { hex: 0x8e72ff, intensity: 0.28 } as const;
+const GLOW_LAVA_KNIGHT = { hex: 0xff5a1f, intensity: 0.45 } as const;
+const GLOW_RAT_KING = { hex: 0x9e66ff, intensity: 0.34 } as const;
+const GLOW_SWAMP_HYDRA = { hex: 0x4ade80, intensity: 0.38 } as const;
+const GLOW_SAND_SPHINX = { hex: 0xf5b942, intensity: 0.34 } as const;
+const GLOW_DRAGON_CLAW = { hex: 0xff5a28, intensity: 0.36 } as const;
+
 function getEnemyBaseGlow(
   typeId: EnemyTypeId,
-): { hex: number; intensity: number } | null {
+): { readonly hex: number; readonly intensity: number } | null {
   switch (typeId) {
     case 'frost_golem':
     case 'boss_frost_colossus':
-      return { hex: 0x42ccff, intensity: 0.48 };
+      return GLOW_FROST;
     case 'fishbone_skeleton':
-      return { hex: 0x8e72ff, intensity: 0.28 };
+      return GLOW_SKELETON;
     case 'lava_knight':
-      return { hex: 0xff5a1f, intensity: 0.45 };
+      return GLOW_LAVA_KNIGHT;
     case 'boss_rat_king':
-      return { hex: 0x9e66ff, intensity: 0.34 };
+      return GLOW_RAT_KING;
     case 'boss_swamp_hydra':
-      return { hex: 0x4ade80, intensity: 0.38 };
+      return GLOW_SWAMP_HYDRA;
     case 'boss_sand_sphinx':
-      return { hex: 0xf5b942, intensity: 0.34 };
+      return GLOW_SAND_SPHINX;
     case 'boss_dragon_claw':
-      return { hex: 0xff5a28, intensity: 0.36 };
+      return GLOW_DRAGON_CLAW;
     default:
       return null;
   }
@@ -501,6 +550,48 @@ export class EntityRenderer {
   private readonly heroRigRoot = new THREE.Group();
   private readonly heroBones: Record<HeroBoneId, THREE.Group>;
   private readonly heroPoseScratch: HeroSkeletonPose = createHeroSkeletonPose();
+  private readonly heroSocketsScratch: HeroFrameSockets = createHeroFrameSockets();
+  private readonly heroSocketOptsScratch = {
+    blocking: false,
+    facingSign: 1 as 1 | -1,
+  };
+  private readonly heroBoneOptsScratch = {
+    blocking: false,
+    time: 0,
+    weaponId: undefined as string | undefined,
+    comboStep: 0 as 0 | 1 | 2,
+    stridePhase: 0,
+    speedRatio: 1,
+    deathProgress: 0,
+  };
+  private readonly heroEarPoseScratch = {
+    leftRotZ: 0,
+    rightRotZ: 0,
+    leftScaleY: 1,
+    rightScaleY: 1,
+    visibility: 1,
+  };
+  private readonly heroMaskInputScratch: {
+    equipped: Partial<Record<EquipSlot, string>>;
+    heroState: HeroAnimState;
+    bonePose: HeroSkeletonPose;
+    showSocketEquip: boolean;
+  } = {
+    equipped: {},
+    heroState: 'idle',
+    bonePose: this.heroPoseScratch,
+    showSocketEquip: false,
+  };
+  private readonly heroLanternInputScratch = {
+    lanternBoost: 0,
+    inDungeon: false,
+    isOnDeck: false,
+    isDead: false,
+    vx: 0,
+    vz: 0,
+    facingSign: 1 as 1 | -1,
+    windIntensity: 0.2,
+  };
   private readonly lanternBeltAnchor = new THREE.Group();
   private readonly lanternHandAnchor = new THREE.Group();
   private readonly playerLanternLight: THREE.PointLight;
@@ -620,18 +711,51 @@ export class EntityRenderer {
   private hasPrevCompPos = false;
   private companionTeleportTimer = 0;
 
-  // Ennemis dynamiques par ID (Set & scratch réutilisés pour zéro allocation par frame)
+  // Ennemis dynamiques par ID (Set, cache inter-zones & files de priorité réutilisés pour zéro allocation par frame)
   private readonly enemies = new Map<string, EnemyVisual>();
+  private readonly cachedEnemyVisuals = new Map<string, EnemyVisual>();
   private readonly seenEnemyIds = new Set<string>();
+  private readonly pendingVisibleCandIndices: number[] = [];
+  private readonly pendingVisibleCandScores: number[] = [];
+  private readonly pendingOffscreenCandIndices: number[] = [];
+  private readonly pendingOffscreenCandScores: number[] = [];
+  private camera: THREE.PerspectiveCamera | null = null;
+  private customAspectRatio: number | null = null;
+  private lastInstantiationsInFrame = 0;
   private readonly pipColorsScratch: number[] = [];
   private equipCutoutEntries: Array<[HeroEquipCutoutKey, HeroEquipCutoutEntry]> | null = null;
   private readonly statusPipGeo: THREE.CircleGeometry;
+  private readonly sharedEnemyHpBgMat = new THREE.MeshBasicMaterial({
+    color: 0x2b1e16,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  private readonly sharedEnemyFrostRingMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.55 * 1.35, 0.94 * 1.35, 1.0 * 1.35),
+    transparent: true,
+    opacity: 0.68,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
   private readonly prismaticColorScratch = new THREE.Color();
+  private readonly enemyTimingScratch = {
+    elapsedSec: 0,
+    durationSec: 1,
+    progress: 0,
+    oneShot: false,
+  };
   private animTime = 0;
 
-  constructor(scene: THREE.Scene, textures: TextureRegistry) {
+  constructor(
+    scene: THREE.Scene,
+    textures: TextureRegistry,
+    camera?: THREE.PerspectiveCamera | null,
+  ) {
     this.scene = scene;
     this.textures = textures;
+    this.camera = camera ?? null;
     this.rootGroup.name = 'EntitiesRoot';
     this.scene.add(this.rootGroup);
 
@@ -1071,6 +1195,7 @@ export class EntityRenderer {
       castShadow: true,
       receiveShadow: true,
       createMixer: true,
+      enableLod: enemy.isBoss ? false : undefined,
     });
     const modelRoot = inst.root;
     modelPivot.add(modelRoot);
@@ -1112,19 +1237,54 @@ export class EntityRenderer {
       }
     }
 
-    // Sous-nœuds articulés (couvercle du Mimic / noyau du Golem de Glace)
+    // Sous-nœuds articulés (os couvercle/langue du Mimic riggé, squelette du Gobelin, noyau du Golem de Glace)
     let mimicLidNode: THREE.Object3D | null = null;
     let mimicLidBaseRotX = 0;
+    let mimicTongueNode: THREE.Object3D | null = null;
+    let mimicTongueBaseRotX = 0;
+    const mimicTongueMeshes: THREE.Object3D[] = [];
+    let slimeRig: SlimeSegmentedRig | null = null;
+    let goblinRig: GoblinSegmentedRig | null = null;
+    let wolfRig: WolfSegmentedRig | null = null;
     let iceCoreNode: THREE.Object3D | null = null;
     if (enemy.typeId === 'mimic') {
+      let fallbackLid: THREE.Object3D | null = null;
       modelRoot.traverse((obj) => {
-        if (mimicLidNode) return;
         const lower = obj.name.toLowerCase();
-        if (lower === 'chest_lid' || lower.includes('lid') || lower.includes('jaw')) {
+        if (lower === 'chest_lid' || lower === 'lid_06') {
           mimicLidNode = obj;
           mimicLidBaseRotX = obj.rotation.x;
+        } else if (!fallbackLid && (lower.includes('lid') || lower.includes('jaw'))) {
+          fallbackLid = obj;
+        }
+        if (!mimicTongueNode && (lower === 'tonguebase_01' || lower === 'tongue1_02')) {
+          mimicTongueNode = obj;
+          mimicTongueBaseRotX = obj.rotation.x;
+        }
+        if (
+          (obj as THREE.Mesh).isMesh &&
+          (lower.includes('tongue') ||
+            lower.includes('eye') ||
+            lower === 'object_7' ||
+            lower === 'object_15')
+        ) {
+          mimicTongueMeshes.push(obj);
         }
       });
+      if (!mimicLidNode && fallbackLid) {
+        mimicLidNode = fallbackLid;
+        mimicLidBaseRotX = (fallbackLid as THREE.Object3D).rotation.x;
+      }
+      if (enemy.state === 'disguised') {
+        if (mimicTongueNode) (mimicTongueNode as THREE.Object3D).scale.setScalar(0.001);
+        for (const m of mimicTongueMeshes) m.visible = false;
+      }
+    } else if (enemy.typeId === 'slime_yarn') {
+      slimeRig = extractSlimeSegmentedRig(modelRoot);
+    } else if (enemy.typeId === 'mouse_goblin') {
+      goblinRig = extractGoblinSegmentedRig(modelRoot);
+    } else if (enemy.typeId === 'thorn_wolf' || enemy.typeId === 'boss_sand_sphinx') {
+      wolfRig = extractWolfSegmentedRig(modelRoot);
     } else if (enemy.typeId === 'frost_golem' || enemy.typeId === 'boss_frost_colossus') {
       iceCoreNode = modelRoot.getObjectByName('ice_core') ?? null;
     }
@@ -1147,34 +1307,57 @@ export class EntityRenderer {
           sharedModelRegistry.findAnimationClip(inst.animations, ['2h_ranged_shoot', '1h_ranged_shoot', 'shoot', 'attack']) ??
           clipsByState.windup;
         clipsByState.hurt =
-          sharedModelRegistry.findAnimationClip(inst.animations, ['hit_a', 'hit', 'hurt']) ??
+          sharedModelRegistry.findAnimationClip(inst.animations, ['hit_a', 'hit', 'hurt'], false) ??
           clipsByState.idle;
         clipsByState.death =
-          sharedModelRegistry.findAnimationClip(inst.animations, ['death_a', 'death', 'die']) ??
+          sharedModelRegistry.findAnimationClip(inst.animations, ['death_a', 'death', 'die'], false) ??
+          undefined;
+      } else if (enemy.typeId === 'boss_dragon_claw') {
+        // Utilise exclusivement le clip sur place `Walk` (le clip `Landing` déplace Root Bone_149 à Z = -150 hors de l'arène)
+        const walkClip =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['walk', 'idle', 'hover'], false) ??
+          inst.animations[0];
+        clipsByState.idle = walkClip;
+        clipsByState.move = walkClip;
+        clipsByState.windup = walkClip;
+        clipsByState.attack = walkClip;
+        clipsByState.hurt = walkClip;
+        clipsByState.death =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['death', 'die'], false) ??
           undefined;
       } else {
         clipsByState.idle =
-          sharedModelRegistry.findAnimationClip(inst.animations, ['idle', 'stand', 'breath']) ??
+          sharedModelRegistry.findAnimationClip(inst.animations, ['idle', 'stand', 'breath', 'metarig']) ??
           undefined;
         clipsByState.move =
-          sharedModelRegistry.findAnimationClip(inst.animations, ['run', 'walk', 'gallop', 'swim', 'fly']) ??
+          sharedModelRegistry.findAnimationClip(inst.animations, ['run', 'walk', 'gallop', 'swim', 'fly', 'jump', 'metarig']) ??
           clipsByState.idle;
         clipsByState.attack =
-          sharedModelRegistry.findAnimationClip(inst.animations, ['attack', 'bite', 'slash', 'punch', 'hit']) ??
+          sharedModelRegistry.findAnimationClip(inst.animations, ['bite_front', 'attack', 'bite', 'slash', 'punch', 'jump', 'metarig']) ??
           clipsByState.move;
-        clipsByState.windup = clipsByState.attack ?? clipsByState.idle;
+        clipsByState.windup =
+          sharedModelRegistry.findAnimationClip(inst.animations, ['jump', 'windup', 'prepare', 'attack', 'bite_front'], false) ??
+          clipsByState.attack ??
+          clipsByState.idle;
         clipsByState.hurt =
-          sharedModelRegistry.findAnimationClip(inst.animations, ['hit', 'hurt', 'react']) ??
+          sharedModelRegistry.findAnimationClip(inst.animations, ['hitrecieve', 'hit', 'hurt', 'react'], false) ??
           clipsByState.idle;
         clipsByState.death =
-          sharedModelRegistry.findAnimationClip(inst.animations, ['death', 'die']) ??
+          sharedModelRegistry.findAnimationClip(inst.animations, ['death', 'die'], false) ??
           undefined;
       }
     }
 
     let activeAction: THREE.AnimationAction | null = null;
-    if (inst.mixer && clipsByState.idle) {
+    if (inst.mixer && clipsByState.idle && !slimeRig) {
       activeAction = inst.mixer.clipAction(clipsByState.idle);
+      if (
+        enemy.typeId === 'boss_dragon_claw' ||
+        enemy.typeId === 'frost_golem' ||
+        enemy.typeId === 'boss_frost_colossus'
+      ) {
+        activeAction.timeScale = 0.45;
+      }
       activeAction.play();
     }
 
@@ -1191,13 +1374,7 @@ export class EntityRenderer {
     shadowMesh.userData.skipSSAO = true;
     root.add(shadowMesh);
 
-    const frostRingMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.55 * 1.35, 0.94 * 1.35, 1.0 * 1.35),
-      transparent: true,
-      opacity: 0.68,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    const frostRingMat = this.sharedEnemyFrostRingMat;
     const frostRing = new THREE.Mesh(this.auraRingGeo, frostRingMat);
     frostRing.position.y = 0.05;
     frostRing.scale.set(enemy.radius * 1.15, 1, enemy.radius * 1.15);
@@ -1230,13 +1407,7 @@ export class EntityRenderer {
     hpGroup.position.set(0, spec.targetHeight + 0.55, 0);
     hpGroup.rotation.x = SPRITE_TILT_X;
 
-    const hpBgMat = new THREE.MeshBasicMaterial({
-      color: 0x2b1e16,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    const hpBgMat = this.sharedEnemyHpBgMat;
     const hpBgMesh = new THREE.Mesh(this.hpBgGeo, hpBgMat);
     hpBgMesh.renderOrder = 10;
     hpBgMesh.userData.skipSSAO = true;
@@ -1287,6 +1458,9 @@ export class EntityRenderer {
     return {
       id: enemy.id,
       typeId: enemy.typeId,
+      modelKey: spec.key,
+      isFallback: inst.isFallback,
+      needsModelUpgrade: false,
       phase: enemy.phase,
       activeState: 'idle',
       lastStateName: enemy.state,
@@ -1297,6 +1471,7 @@ export class EntityRenderer {
       baseColors,
       mixer: inst.mixer,
       clipsByState,
+      hasEmbeddedClips: Object.keys(clipsByState).length > 0,
       activeAction,
       shadowMesh,
       shadowMat,
@@ -1317,11 +1492,18 @@ export class EntityRenderer {
       phase2TransitionTimer: 0,
       mimicLidNode,
       mimicLidBaseRotX,
+      mimicTongueNode,
+      mimicTongueBaseRotX,
+      mimicTongueMeshes,
+      slimeRig,
+      goblinRig,
+      wolfRig,
       iceCoreNode,
       ratSwarm: null,
       lastTintHex: -1,
       lastEmissiveHex: -1,
       lastEmissiveInt: -1,
+      isCulled: false,
     };
   }
 
@@ -1426,12 +1608,16 @@ export class EntityRenderer {
       mat.dispose();
     }
     vis.shadowMat.dispose();
-    vis.hpBgMat.dispose();
+    if (vis.hpBgMat !== this.sharedEnemyHpBgMat) {
+      vis.hpBgMat.dispose();
+    }
     vis.hpFillMat.dispose();
     for (const pipMat of vis.statusPipMats) {
       pipMat.dispose();
     }
-    vis.frostRingMat.dispose();
+    if (vis.frostRingMat !== this.sharedEnemyFrostRingMat) {
+      vis.frostRingMat.dispose();
+    }
     vis.bossAuraMat?.dispose();
     if (vis.ratSwarm) {
       for (const d of vis.ratSwarm.disposables) {
@@ -1442,15 +1628,70 @@ export class EntityRenderer {
   }
 
   /**
-   * Recharge à chaud Miaou-sprit et tous les ennemis/boss 3D dès la résolution de
-   * `sharedModelRegistry.preloadAll()` (swap fluide fallback -> vrai `.glb`).
+   * Recharge à chaud Miaou-sprit et planifie la mise à niveau progressive (budgetée par frame)
+   * des ennemis/boss 3D dès la résolution de `sharedModelRegistry.preloadAll()`, évitant tout
+   * pic de 15–30 ms lié à la destruction et recréation synchrone de 15 ennemis sur une seule frame.
    */
+  public setCamera(camera: THREE.PerspectiveCamera | null): void {
+    this.camera = camera;
+  }
+
+  public setViewportAspect(aspect: number | null): void {
+    this.customAspectRatio = aspect;
+  }
+
+  public getLastFrameInstantiationCount(): number {
+    return this.lastInstantiationsInFrame;
+  }
+
+  public getFrustumBoundsAt(
+    dzFocus: number,
+    cullZoom = 1,
+    pad = 0.8,
+  ): {
+    minDz: number;
+    maxDz: number;
+    maxAbsDx: number;
+    maxRadial: number;
+    aspectHorizScale: number;
+  } {
+    const camAspect =
+      this.customAspectRatio !== null && this.customAspectRatio > 0
+        ? this.customAspectRatio
+        : this.camera && this.camera.aspect > 0
+          ? this.camera.aspect
+          : 16 / 9;
+    const camFovDeg =
+      this.camera && this.camera.fov > 0
+        ? this.camera.fov
+        : camAspect < 1.2
+          ? Math.min(54, 38 / Math.max(0.65, camAspect * 0.85))
+          : 38;
+    const halfVertTan = Math.tan(THREE.MathUtils.degToRad(camFovDeg * 0.5));
+    const halfHorizTan = halfVertTan * camAspect;
+    const refHalfHorizTan16x9 =
+      Math.tan(THREE.MathUtils.degToRad(19)) * (16 / 9);
+    const aspectHorizScale = Math.max(
+      0.75,
+      halfHorizTan / refHalfHorizTan16x9,
+    );
+    const camDepthAtZ =
+      (25.3 + Math.max(0, -dzFocus) * 0.686) * cullZoom;
+    const minDz = -26.5 * cullZoom - pad;
+    const maxDz = 14.5 * cullZoom + pad;
+    const maxAbsDx = camDepthAtZ * halfHorizTan + 4.0 * cullZoom + pad;
+    const maxRadial = 34.5 * cullZoom + pad;
+    return { minDz, maxDz, maxAbsDx, maxRadial, aspectHorizScale };
+  }
+
   public refresh3DModels(state?: GameState): void {
     this.rebuildCompanion3DModel();
     for (const vis of this.enemies.values()) {
-      this.disposeEnemyVisual(vis);
+      vis.needsModelUpgrade = true;
     }
-    this.enemies.clear();
+    for (const vis of this.cachedEnemyVisuals.values()) {
+      vis.needsModelUpgrade = true;
+    }
     if (state) {
       this.updateCompanion(state, 0);
       this.updateEnemies(state, 0);
@@ -1481,6 +1722,60 @@ export class EntityRenderer {
       this.updateCompanion(state, 0);
       this.updateEnemies(state, 0);
     }
+  }
+
+  private syncBoneEquipment(
+    key: HeroEquipCutoutKey,
+    itemId: string,
+    showSocketEquip: boolean,
+    rev: number,
+  ): void {
+    const entry = this.equipCutouts[key];
+    if (!showSocketEquip || !itemId) {
+      entry.pivot.visible = false;
+      return;
+    }
+    if (entry.lastItemId !== itemId || entry.lastRevision !== rev) {
+      entry.lastItemId = itemId;
+      entry.lastRevision = rev;
+      const resolved = this.textures.getNormalizedEquipmentOverlay(itemId);
+      if (resolved) {
+        entry.calibration = resolved.calibration;
+        entry.fit = resolved.fit;
+        entry.material.map = resolved.texture;
+        entry.material.roughness = resolved.calibration.pbr.roughness;
+        entry.material.metalness = resolved.calibration.pbr.metalness;
+        entry.material.emissiveMap =
+          resolved.calibration.pbr.emissiveHex !== undefined ? resolved.texture : null;
+        entry.material.needsUpdate = true;
+      } else {
+        entry.calibration = null;
+        entry.fit = null;
+        entry.material.map = null;
+        entry.material.emissiveMap = null;
+        entry.material.needsUpdate = true;
+      }
+    }
+    if (!entry.material.map || !entry.calibration || !entry.fit) {
+      entry.pivot.visible = false;
+      return;
+    }
+    const cal = entry.calibration;
+    const fit = entry.fit;
+    const mirrorSign =
+      entry.mirrorMode === 'left'
+        ? (cal.leftMirrorSign ?? 1)
+        : entry.mirrorMode === 'right'
+          ? (cal.rightMirrorSign ?? 1)
+          : 1;
+
+    entry.pivot.visible = true;
+    entry.pivot.position.set(cal.offsetX, cal.offsetY, cal.offsetZ);
+    entry.pivot.rotation.z = cal.baseRotZ;
+    entry.pivot.scale.set(mirrorSign, 1, 1);
+
+    entry.mesh.position.set(fit.meshOffsetX, fit.meshOffsetY, 0);
+    entry.mesh.scale.set(fit.quadW, fit.quadH, 1);
   }
 
   private updatePlayer(
@@ -1843,22 +2138,26 @@ export class EntityRenderer {
 
     // 1. Résolution de la pose hiérarchique des 16 os du squelette (zéro allocation)
     const isBlocking = (p.shieldHp ?? 0) > 0 && (p.shieldTimer ?? 0) > 0;
+    this.heroBoneOptsScratch.blocking = isBlocking;
+    this.heroBoneOptsScratch.time = this.animTime;
+    this.heroBoneOptsScratch.weaponId = p.equipped.weapon;
+    this.heroBoneOptsScratch.comboStep = p.comboStep;
+    this.heroBoneOptsScratch.stridePhase = this.walkStridePhase;
+    this.heroBoneOptsScratch.speedRatio = Math.max(0.2, this.smoothedSpeedRatio);
+    this.heroBoneOptsScratch.deathProgress = deathProgress;
     const bonePose = solveHeroBoneTransformsInto(
       this.heroPoseScratch,
       heroState,
       frameIdx,
       activeClipSource.frameCount,
-      {
-        blocking: isBlocking,
-        time: this.animTime,
-        weaponId: p.equipped.weapon,
-        comboStep: p.comboStep,
-        stridePhase: this.walkStridePhase,
-        speedRatio: Math.max(0.2, this.smoothedSpeedRatio),
-        deathProgress,
-      },
+      this.heroBoneOptsScratch,
     );
-    const earPose = solveHeroEarPose(this.animTime, heroState, p.equipped.helmet);
+    const earPose = solveHeroEarPose(
+      this.animTime,
+      heroState,
+      p.equipped.helmet,
+      this.heroEarPoseScratch,
+    );
     for (const boneId of HERO_BONE_ORDER) {
       const b = bonePose[boneId];
       const node = this.heroBones[boneId];
@@ -1872,61 +2171,11 @@ export class EntityRenderer {
     // Restent visibles & articulées pendant TOUTES les animations (roulade & séquence de mort incluses)
     const showSocketEquip = activeClipSource.mode === 'uv-grid';
     const rev = this.textures.revision;
-    const syncBoneEquipment = (key: HeroEquipCutoutKey, itemId: string): void => {
-      const entry = this.equipCutouts[key];
-      if (!showSocketEquip || !itemId) {
-        entry.pivot.visible = false;
-        return;
-      }
-      if (entry.lastItemId !== itemId || entry.lastRevision !== rev) {
-        entry.lastItemId = itemId;
-        entry.lastRevision = rev;
-        const resolved = this.textures.getNormalizedEquipmentOverlay(itemId);
-        if (resolved) {
-          entry.calibration = resolved.calibration;
-          entry.fit = resolved.fit;
-          entry.material.map = resolved.texture;
-          entry.material.roughness = resolved.calibration.pbr.roughness;
-          entry.material.metalness = resolved.calibration.pbr.metalness;
-          entry.material.emissiveMap =
-            resolved.calibration.pbr.emissiveHex !== undefined ? resolved.texture : null;
-          entry.material.needsUpdate = true;
-        } else {
-          entry.calibration = null;
-          entry.fit = null;
-          entry.material.map = null;
-          entry.material.emissiveMap = null;
-          entry.material.needsUpdate = true;
-        }
-      }
-      if (!entry.material.map || !entry.calibration || !entry.fit) {
-        entry.pivot.visible = false;
-        return;
-      }
-      const cal = entry.calibration;
-      const fit = entry.fit;
-      const mirrorSign =
-        entry.mirrorMode === 'left'
-          ? (cal.leftMirrorSign ?? 1)
-          : entry.mirrorMode === 'right'
-            ? (cal.rightMirrorSign ?? 1)
-            : 1;
 
-      entry.pivot.visible = true;
-      entry.pivot.position.set(cal.offsetX, cal.offsetY, cal.offsetZ);
-      entry.pivot.rotation.z = cal.baseRotZ;
-      entry.pivot.scale.set(mirrorSign, 1, 1);
-
-      // Positionne le quad de façon à ce que le pivot mécanique (ex. poignée d'épée)
-      // coïncide exactement avec l'origine (0, 0) du socket de l'os parent !
-      entry.mesh.position.set(fit.meshOffsetX, fit.meshOffsetY, 0);
-      entry.mesh.scale.set(fit.quadW, fit.quadH, 1);
-    };
-
-    syncBoneEquipment('armor', p.equipped.armor);
-    syncBoneEquipment('helmet', p.equipped.helmet);
-    syncBoneEquipment('shield', p.equipped.shield);
-    syncBoneEquipment('weapon', p.equipped.weapon);
+    this.syncBoneEquipment('armor', p.equipped.armor, showSocketEquip, rev);
+    this.syncBoneEquipment('helmet', p.equipped.helmet, showSocketEquip, rev);
+    this.syncBoneEquipment('shield', p.equipped.shield, showSocketEquip, rev);
+    this.syncBoneEquipment('weapon', p.equipped.weapon, showSocketEquip, rev);
 
     // Tri Z dynamique des couches d'équipement 2D + cape selon les 8 directions (dos vs face/profil)
     if (dirDesc.isBackView) {
@@ -1952,16 +2201,15 @@ export class EntityRenderer {
     }
 
     // Masquage anatomique 3D (désactivé sur vue de dos pour préserver la silhouette dorsale tigrée)
+    this.heroMaskInputScratch.equipped = p.equipped;
+    this.heroMaskInputScratch.heroState = heroState;
+    this.heroMaskInputScratch.bonePose = bonePose;
+    this.heroMaskInputScratch.showSocketEquip =
+      !dirDesc.isBackView &&
+      showSocketEquip &&
+      (this.equipCutouts.armor.pivot.visible || this.equipCutouts.helmet.pivot.visible);
     const mask = computeHeroEquipmentMaskState(
-      {
-        equipped: p.equipped,
-        heroState,
-        bonePose,
-        showSocketEquip:
-          !dirDesc.isBackView &&
-          showSocketEquip &&
-          (this.equipCutouts.armor.pivot.visible || this.equipCutouts.helmet.pivot.visible),
-      },
+      this.heroMaskInputScratch,
       this.heroMaskScratch,
     );
     const torsoActive = !dirDesc.isBackView && mask.torsoMasked && this.equipCutouts.armor.pivot.visible;
@@ -2019,24 +2267,26 @@ export class EntityRenderer {
     // - Rangée et invisible dans les lieux lumineux
     // - Dans les lieux sombres (nuit, tempête, brouillard, donjon) : commence ÉTEINTE à la
     //   ceinture puis s'allume progressivement en ~2.0 secondes
+    this.heroSocketOptsScratch.blocking = isBlocking;
+    this.heroSocketOptsScratch.facingSign = targetFlip;
     const sockets = sampleHeroFrameSockets(
       heroState,
       frameIdx,
       activeClipSource.frameCount,
-      { blocking: isBlocking, facingSign: targetFlip },
+      this.heroSocketOptsScratch,
+      this.heroSocketsScratch,
     );
+    this.heroLanternInputScratch.lanternBoost = weather?.lanternBoost ?? 0;
+    this.heroLanternInputScratch.inDungeon = inDungeon;
+    this.heroLanternInputScratch.isOnDeck = isOnDeck;
+    this.heroLanternInputScratch.isDead = isDead;
+    this.heroLanternInputScratch.vx = isDead ? 0 : p.vx;
+    this.heroLanternInputScratch.vz = isDead ? 0 : p.vz;
+    this.heroLanternInputScratch.facingSign = targetFlip;
+    this.heroLanternInputScratch.windIntensity = weather?.windIntensity ?? 0.2;
     stepHeroBeltLantern(
       this.beltLantern,
-      {
-        lanternBoost: weather?.lanternBoost ?? 0,
-        inDungeon,
-        isOnDeck,
-        isDead,
-        vx: isDead ? 0 : p.vx,
-        vz: isDead ? 0 : p.vz,
-        facingSign: targetFlip,
-        windIntensity: weather?.windIntensity ?? 0.2,
-      },
+      this.heroLanternInputScratch,
       dt,
     );
 
@@ -2555,21 +2805,250 @@ export class EntityRenderer {
     );
   }
 
-  private switchEnemyAnimation(vis: EnemyVisual, nextState: EnemyAnimState): void {
-    if (!vis.mixer) return;
+  private switchEnemyAnimation(
+    vis: EnemyVisual,
+    nextState: EnemyAnimState,
+    instantSnap = false,
+    isChilled = false,
+  ): void {
+    if (!vis.mixer || vis.slimeRig) return;
     const clip = vis.clipsByState[nextState] ?? vis.clipsByState.idle;
     if (!clip) return;
     const nextAction = vis.mixer.clipAction(clip);
-    if (vis.activeAction === nextAction) return;
+    const isSingleClipRig =
+      vis.typeId === 'frost_golem' ||
+      vis.typeId === 'boss_frost_colossus' ||
+      (vis.typeId === 'boss_dragon_claw' && nextState === 'idle');
+    const baseTimeScale =
+      vis.typeId === 'boss_dragon_claw'
+        ? nextState === 'idle'
+          ? 0.45
+          : nextState === 'attack'
+            ? 1.25
+            : nextState === 'windup'
+              ? 0.85
+              : 1.0
+        : isSingleClipRig
+          ? nextState === 'idle'
+            ? 0.42
+            : nextState === 'windup'
+              ? 0.32
+              : nextState === 'attack'
+                ? 1.55
+                : 1.0
+          : 1.0;
+    const chillFactor = isChilled && nextState !== 'death' ? 0.55 : 1.0;
+    nextAction.timeScale = baseTimeScale * chillFactor;
+
+    if (vis.activeAction === nextAction) {
+      if (instantSnap) {
+        nextAction.setEffectiveWeight(1);
+        nextAction.enabled = true;
+      }
+      return;
+    }
     if (nextState === 'death') {
       nextAction.setLoop(THREE.LoopOnce, 1);
       nextAction.clampWhenFinished = true;
     } else {
       nextAction.setLoop(THREE.LoopRepeat, Infinity);
     }
-    nextAction.reset().fadeIn(0.14).play();
-    vis.activeAction?.fadeOut(0.14);
+    if (instantSnap) {
+      if (vis.activeAction && vis.activeAction !== nextAction) {
+        vis.activeAction.stop();
+      }
+      nextAction.reset();
+      nextAction.setEffectiveWeight(1);
+      nextAction.play();
+    } else {
+      nextAction.reset().fadeIn(0.14).play();
+      vis.activeAction?.fadeOut(0.14);
+    }
     vis.activeAction = nextAction;
+  }
+
+  /**
+   * Calcule sans allocation le temps écoulé et la progression normalisée `[0, 1]`
+   * de l'état IA courant de l'ennemi à partir de ses compteurs (`stateTimer`, `staggeredTimer`,
+   * `hitFlashTimer`, `deathTimer`).
+   */
+  private computeEnemyAiStateElapsedSec(
+    enemy: EnemyInstance,
+    isDead: boolean,
+    animSeed: number,
+    out: {
+      elapsedSec: number;
+      durationSec: number;
+      progress: number;
+      oneShot: boolean;
+    },
+  ): void {
+    if (isDead) {
+      if ((enemy.deathDuration ?? 0) > 0) {
+        const dur = Math.max(0.05, enemy.deathDuration ?? 0.35);
+        const elapsed = Math.max(0, dur - Math.max(0, enemy.deathTimer ?? 0));
+        out.durationSec = dur;
+        out.elapsedSec = elapsed;
+        out.progress = Math.max(0, Math.min(1, elapsed / dur));
+        out.oneShot = true;
+      } else {
+        out.durationSec = 1;
+        out.elapsedSec = 1;
+        out.progress = 1;
+        out.oneShot = true;
+      }
+      return;
+    }
+
+    const phaseMult = enemy.isBoss && enemy.phase === 2 ? 1.3 : 1;
+
+    if (enemy.state === 'windup') {
+      const def = ENEMIES[enemy.typeId];
+      const patterns = def?.patterns;
+      let pat = patterns && patterns.length > 0 ? patterns[0] : undefined;
+      if (patterns && enemy.activePatternId) {
+        for (let i = 0; i < patterns.length; i++) {
+          if (patterns[i].id === enemy.activePatternId) {
+            pat = patterns[i];
+            break;
+          }
+        }
+      }
+      const baseDur = pat?.windupDuration ?? 0.55;
+      const totalDur = Math.max(0.05, Math.max(baseDur / phaseMult, enemy.stateTimer));
+      const elapsed = Math.max(0, totalDur - Math.max(0, enemy.stateTimer));
+      out.durationSec = totalDur;
+      out.elapsedSec = elapsed;
+      out.progress = Math.max(0, Math.min(1, elapsed / totalDur));
+      out.oneShot = true;
+      return;
+    }
+
+    if (enemy.state === 'recover') {
+      const def = ENEMIES[enemy.typeId];
+      const patterns = def?.patterns;
+      let pat = patterns && patterns.length > 0 ? patterns[0] : undefined;
+      if (patterns && patterns.length > 0) {
+        if (enemy.activePatternId) {
+          for (let i = 0; i < patterns.length; i++) {
+            if (patterns[i].id === enemy.activePatternId) {
+              pat = patterns[i];
+              break;
+            }
+          }
+        } else {
+          const lastIdx =
+            (((enemy.attackPatternIndex ?? 1) - 1) % patterns.length +
+              patterns.length) %
+            patterns.length;
+          pat = patterns[lastIdx];
+        }
+      }
+      const baseDur = pat?.recoverDuration ?? 0.5;
+      const totalDur = Math.max(0.05, Math.max(baseDur / phaseMult, enemy.stateTimer));
+      const elapsed = Math.max(0, totalDur - Math.max(0, enemy.stateTimer));
+      out.durationSec = totalDur;
+      out.elapsedSec = elapsed;
+      out.progress = Math.max(0, Math.min(1, elapsed / totalDur));
+      out.oneShot = true;
+      return;
+    }
+
+    if (enemy.state === 'reveal') {
+      const totalDur = Math.max(0.52, enemy.stateTimer);
+      const elapsed = Math.max(0, totalDur - Math.max(0, enemy.stateTimer));
+      out.durationSec = totalDur;
+      out.elapsedSec = elapsed;
+      out.progress = Math.max(0, Math.min(1, elapsed / totalDur));
+      out.oneShot = true;
+      return;
+    }
+
+    if (
+      enemy.state === 'staggered' ||
+      (enemy.staggeredTimer ?? 0) > 0 ||
+      (enemy.hitFlashTimer > 0 && enemy.state === 'idle')
+    ) {
+      const rem =
+        (enemy.staggeredTimer ?? 0) > 0
+          ? (enemy.staggeredTimer ?? 0)
+          : enemy.state === 'staggered'
+            ? enemy.stateTimer
+            : enemy.hitFlashTimer;
+      const baseDur =
+        (enemy.staggeredTimer ?? 0) > 0 || enemy.state === 'staggered'
+          ? 0.42
+          : 0.15;
+      const totalDur = Math.max(0.05, Math.max(baseDur, rem));
+      const elapsed = Math.max(0, totalDur - Math.max(0, rem));
+      out.durationSec = totalDur;
+      out.elapsedSec = elapsed;
+      out.progress = Math.max(0, Math.min(1, elapsed / totalDur));
+      out.oneShot = true;
+      return;
+    }
+
+    out.durationSec = 1;
+    out.elapsedSec = this.animTime + animSeed;
+    out.progress = out.elapsedSec % 1;
+    out.oneShot = false;
+  }
+
+  /**
+   * Synchronise immédiatement la tête de lecture de l'`AnimationAction` active
+   * avec le temps exact écoulé dans l'état IA lors de l'entrée ou du retour dans le frustum.
+   */
+  private syncEnemyMixerToAiPhase(
+    vis: EnemyVisual,
+    enemy: EnemyInstance,
+    isDead: boolean,
+  ): void {
+    const action = vis.activeAction;
+    if (!vis.mixer || !action) return;
+    const clip = action.getClip();
+    const clipDur = clip.duration;
+    if (!(clipDur > 0)) {
+      vis.mixer.update(0);
+      return;
+    }
+    this.computeEnemyAiStateElapsedSec(
+      enemy,
+      isDead,
+      vis.animSeed,
+      this.enemyTimingScratch,
+    );
+    const { elapsedSec, progress, oneShot } = this.enemyTimingScratch;
+    if (oneShot) {
+      const clampedProg = Math.max(0, Math.min(0.999, progress));
+      action.time = clampedProg * clipDur;
+    } else {
+      const effScale =
+        Math.abs(action.timeScale) > 1e-4 ? Math.abs(action.timeScale) : 1.0;
+      action.time = (((elapsedSec * effScale) % clipDur) + clipDur) % clipDur;
+    }
+    vis.mixer.update(0);
+  }
+
+  private stashEnemyVisualInCache(id: string, vis: EnemyVisual): void {
+    if (vis.activeState === 'death') {
+      this.disposeEnemyVisual(vis);
+      return;
+    }
+    vis.root.visible = false;
+    vis.isCulled = true;
+    this.cachedEnemyVisuals.delete(id);
+    this.cachedEnemyVisuals.set(id, vis);
+    const MAX_CACHED_ENEMY_VISUALS = 96;
+    if (this.cachedEnemyVisuals.size > MAX_CACHED_ENEMY_VISUALS) {
+      const oldestKey = this.cachedEnemyVisuals.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldestVis = this.cachedEnemyVisuals.get(oldestKey);
+        if (oldestVis) {
+          this.disposeEnemyVisual(oldestVis);
+        }
+        this.cachedEnemyVisuals.delete(oldestKey);
+      }
+    }
   }
 
   private updateEnemies(state: GameState, dt: number): void {
@@ -2583,44 +3062,294 @@ export class EntityRenderer {
     let bestEnemyLightInt = 0;
     let bestEnemyLightRange = 10;
 
-    const focusX =
-      state.zoneId === 'overworld' && state.ship.mode === 'sailing'
-        ? state.ship.position.x
-        : state.player.x;
-    const focusZ =
-      state.zoneId === 'overworld' && state.ship.mode === 'sailing'
-        ? state.ship.position.z
-        : state.player.z;
+    const isSailing =
+      state.zoneId === 'overworld' && state.ship.mode === 'sailing';
+    const shipSpeedFactor = isSailing
+      ? Math.min(1, state.ship.speed / 12.5)
+      : 0;
+    const focusX = isSailing
+      ? state.ship.position.x +
+        Math.sin(state.ship.angle) * shipSpeedFactor * 4.5
+      : state.player.x;
+    const focusZ = isSailing
+      ? state.ship.position.z +
+        Math.cos(state.ship.angle) * shipSpeedFactor * 4.5
+      : state.player.z;
+    const cullZoom = isSailing ? 1.0 + shipSpeedFactor * 0.25 : 1.0;
     const cin = state.cinematic;
+
+    // Paramètres réels du frustum caméra (compatibles 16:9, 21:9, 32:9 et formats étroits)
+    const camAspect =
+      this.customAspectRatio !== null && this.customAspectRatio > 0
+        ? this.customAspectRatio
+        : this.camera && this.camera.aspect > 0
+          ? this.camera.aspect
+          : 16 / 9;
+    const camFovDeg =
+      this.camera && this.camera.fov > 0
+        ? this.camera.fov
+        : camAspect < 1.2
+          ? Math.min(54, 38 / Math.max(0.65, camAspect * 0.85))
+          : 38;
+    const halfVertTan = Math.tan(THREE.MathUtils.degToRad(camFovDeg * 0.5));
+    const halfHorizTan = halfVertTan * camAspect;
+    const refHalfHorizTan16x9 =
+      Math.tan(THREE.MathUtils.degToRad(19)) * (16 / 9);
+    const aspectHorizScale = Math.max(
+      0.75,
+      halfHorizTan / refHalfHorizTan16x9,
+    );
+
+    const MAX_ENEMY_MODEL_UPGRADES_PER_FRAME = 2;
+    let modelUpgradesThisFrame = 0;
+    const MAX_ENEMY_INSTANTIATIONS_PER_FRAME = 4;
+    const MAX_OFFSCREEN_PREINSTANTIATIONS_PER_FRAME = 2;
+    let instantiationsThisFrame = 0;
+    const instantiationDist =
+      (state.zoneId === 'overworld' ? 44 : 42) * cullZoom;
+    const instantiationDistSq = instantiationDist * instantiationDist;
+
+    // Pré-passe 0-allocation : restauration depuis le cache inter-zones et collecte
+    // des candidats à l'instanciation priorisés (visibles et menaces immédiates d'abord).
+    const visCandIndices = this.pendingVisibleCandIndices;
+    const visCandScores = this.pendingVisibleCandScores;
+    const offCandIndices = this.pendingOffscreenCandIndices;
+    const offCandScores = this.pendingOffscreenCandScores;
+    visCandIndices.length = 0;
+    visCandScores.length = 0;
+    offCandIndices.length = 0;
+    offCandScores.length = 0;
 
     for (let idx = 0; idx < state.enemies.length; idx++) {
       const enemy = state.enemies[idx];
-      seenIds.add(enemy.id);
       let vis = this.enemies.get(enemy.id);
-      if (!vis) {
-        vis = this.createEnemyVisual(enemy);
-        this.enemies.set(enemy.id, vis);
+      if (!vis && this.cachedEnemyVisuals.size > 0) {
+        const cached = this.cachedEnemyVisuals.get(enemy.id);
+        if (cached) {
+          this.cachedEnemyVisuals.delete(enemy.id);
+          if (cached.typeId === enemy.typeId) {
+            this.enemies.set(enemy.id, cached);
+            vis = cached;
+          } else {
+            this.disposeEnemyVisual(cached);
+          }
+        }
       }
+      if (vis) continue;
 
       const isDead = enemy.state === 'dead' || enemy.hp <= 0;
       const isBossInDeathCin =
         isDead && cin && cin.kind === 'boss_death' && cin.bossId === enemy.id;
       const isBossInIntroCin =
         !isDead && cin && cin.kind === 'boss_intro' && cin.bossId === enemy.id;
+      const isCinematicTarget =
+        Boolean(isBossInIntroCin) ||
+        Boolean(isBossInDeathCin) ||
+        (cin !== null && cin.bossId === enemy.id);
+      const bypassCulling =
+        enemy.isBoss ||
+        isCinematicTarget ||
+        cin !== null ||
+        state.screen === 'title';
 
-      // Ne met à jour le squelette AnimationMixer que dans le rayon visible (<= 60u) ou pour un boss/cinématique
-      if (dt > 0 && vis.mixer) {
-        const dxFocus = enemy.x - focusX;
-        const dzFocus = enemy.z - focusZ;
-        if (
-          enemy.isBoss ||
-          isBossInIntroCin ||
-          isBossInDeathCin ||
-          dxFocus * dxFocus + dzFocus * dzFocus <= 3600
-        ) {
-          vis.mixer.update(dt);
+      const dxFocus = enemy.x - focusX;
+      const dzFocus = enemy.z - focusZ;
+      const dxNorm = dxFocus / aspectHorizScale;
+      const normDistFocusSq = dxNorm * dxNorm + dzFocus * dzFocus;
+
+      if (!bypassCulling && normDistFocusSq > instantiationDistSq) {
+        continue;
+      }
+
+      // Le boss ou une cible cinématique n'est jamais retardé lorsque la mise en scène l'exige
+      if (enemy.isBoss || isCinematicTarget) {
+        const bossVis = this.createEnemyVisual(enemy);
+        this.enemies.set(enemy.id, bossVis);
+        instantiationsThisFrame++;
+        continue;
+      }
+
+      const pad = enemy.radius || 0.8;
+      const minDz = -26.5 * cullZoom - pad;
+      const maxDz = 14.5 * cullZoom + pad;
+      const camDepthAtZ =
+        (25.3 + Math.max(0, -dzFocus) * 0.686) * cullZoom;
+      const maxAbsDx = camDepthAtZ * halfHorizTan + 4.0 * cullZoom + pad;
+      const maxRadial = 34.5 * cullZoom + pad;
+      const inFrustum =
+        bypassCulling ||
+        (dzFocus >= minDz &&
+          dzFocus <= maxDz &&
+          Math.abs(dxFocus) <= maxAbsDx &&
+          normDistFocusSq <= maxRadial * maxRadial);
+
+      const dxPlayer = enemy.x - state.player.x;
+      const dzPlayer = enemy.z - state.player.z;
+      const distPlayerSq = dxPlayer * dxPlayer + dzPlayer * dzPlayer;
+      const threatBonus =
+        enemy.state === 'windup' ||
+        enemy.state === 'recover' ||
+        enemy.state === 'reveal'
+          ? -100000
+          : enemy.state === 'chase' || enemy.aggroed
+            ? -50000
+            : 0;
+      const score = distPlayerSq + threatBonus;
+
+      if (inFrustum) {
+        visCandIndices.push(idx);
+        visCandScores.push(score);
+      } else if (!isDead) {
+        offCandIndices.push(idx);
+        offCandScores.push(normDistFocusSq + threatBonus);
+      }
+    }
+
+    // Instanciation plafonnée des candidats visibles par ordre de priorité (menaces immédiates & proximité)
+    while (
+      instantiationsThisFrame < MAX_ENEMY_INSTANTIATIONS_PER_FRAME &&
+      visCandIndices.length > 0
+    ) {
+      let bestPos = 0;
+      let bestScore = visCandScores[0];
+      for (let i = 1; i < visCandScores.length; i++) {
+        if (visCandScores[i] < bestScore) {
+          bestScore = visCandScores[i];
+          bestPos = i;
         }
       }
+      const enemyIdx = visCandIndices[bestPos];
+      const lastPos = visCandIndices.length - 1;
+      visCandIndices[bestPos] = visCandIndices[lastPos];
+      visCandScores[bestPos] = visCandScores[lastPos];
+      visCandIndices.length = lastPos;
+      visCandScores.length = lastPos;
+
+      const enemy = state.enemies[enemyIdx];
+      const newVis = this.createEnemyVisual(enemy);
+      this.enemies.set(enemy.id, newVis);
+      instantiationsThisFrame++;
+    }
+
+    // Pré-instanciation hors-écran plafonnée (max 2/frame et dans la limite du plafond global par frame)
+    let offscreenPreInstantiationsThisFrame = 0;
+    while (
+      instantiationsThisFrame < MAX_ENEMY_INSTANTIATIONS_PER_FRAME &&
+      offscreenPreInstantiationsThisFrame <
+        MAX_OFFSCREEN_PREINSTANTIATIONS_PER_FRAME &&
+      offCandIndices.length > 0
+    ) {
+      let bestPos = 0;
+      let bestScore = offCandScores[0];
+      for (let i = 1; i < offCandScores.length; i++) {
+        if (offCandScores[i] < bestScore) {
+          bestScore = offCandScores[i];
+          bestPos = i;
+        }
+      }
+      const enemyIdx = offCandIndices[bestPos];
+      const lastPos = offCandIndices.length - 1;
+      offCandIndices[bestPos] = offCandIndices[lastPos];
+      offCandScores[bestPos] = offCandScores[lastPos];
+      offCandIndices.length = lastPos;
+      offCandScores.length = lastPos;
+
+      const enemy = state.enemies[enemyIdx];
+      const preVis = this.createEnemyVisual(enemy);
+      preVis.root.visible = false;
+      preVis.isCulled = true;
+      preVis.root.position.set(enemy.x, 0, enemy.z);
+      this.enemies.set(enemy.id, preVis);
+      instantiationsThisFrame++;
+      offscreenPreInstantiationsThisFrame++;
+    }
+
+    this.lastInstantiationsInFrame = instantiationsThisFrame;
+
+    for (let idx = 0; idx < state.enemies.length; idx++) {
+      const enemy = state.enemies[idx];
+      seenIds.add(enemy.id);
+
+      const isDead = enemy.state === 'dead' || enemy.hp <= 0;
+      const isBossInDeathCin =
+        isDead && cin && cin.kind === 'boss_death' && cin.bossId === enemy.id;
+      const isBossInIntroCin =
+        !isDead && cin && cin.kind === 'boss_intro' && cin.bossId === enemy.id;
+      const bypassCulling =
+        enemy.isBoss ||
+        Boolean(isBossInIntroCin) ||
+        Boolean(isBossInDeathCin) ||
+        cin !== null ||
+        state.screen === 'title';
+
+      const dxFocus = enemy.x - focusX;
+      const dzFocus = enemy.z - focusZ;
+      const distFocusSq = dxFocus * dxFocus + dzFocus * dzFocus;
+      const dxNorm = dxFocus / aspectHorizScale;
+      const normDistFocusSq = dxNorm * dxNorm + dzFocus * dzFocus;
+      let vis = this.enemies.get(enemy.id);
+
+      // 1. Rayon d'instanciation (~44 u Overworld / ~42 u Donjon mis à l'échelle du zoom maritime et du ratio horizontal)
+      if (!bypassCulling && normDistFocusSq > instantiationDistSq) {
+        if (vis) {
+          vis.root.visible = false;
+          vis.isCulled = true;
+        }
+        continue;
+      }
+
+      // 2. Culling visuel selon le frustum trapézoïdal 2.5D réel de la caméra (tenant compte de camera.aspect et camera.fov) + hystérésis (+2.5 u)
+      const wasCulled = vis ? vis.isCulled : true;
+      const hyst = wasCulled ? 0 : 2.5;
+      const pad = (enemy.radius || 0.8) + hyst;
+      const minDz = -26.5 * cullZoom - pad;
+      const maxDz = 14.5 * cullZoom + pad;
+      const camDepthAtZ =
+        (25.3 + Math.max(0, -dzFocus) * 0.686) * cullZoom;
+      const maxAbsDx = camDepthAtZ * halfHorizTan + 4.0 * cullZoom + pad;
+      const maxRadial = 34.5 * cullZoom + pad;
+      const inFrustum =
+        bypassCulling ||
+        (dzFocus >= minDz &&
+          dzFocus <= maxDz &&
+          Math.abs(dxFocus) <= maxAbsDx &&
+          normDistFocusSq <= maxRadial * maxRadial);
+
+      if (!inFrustum) {
+        if (vis) {
+          vis.root.visible = false;
+          vis.isCulled = true;
+        }
+        continue;
+      }
+
+      if (!vis) {
+        // L'ennemi sera instancié dès la frame suivante dans le cadre du budget par frame
+        continue;
+      }
+
+      const justEnteredFrustum = wasCulled;
+      if (
+        (vis.needsModelUpgrade ||
+          (vis.isFallback && sharedModelRegistry.isLoaded(vis.modelKey))) &&
+        modelUpgradesThisFrame < MAX_ENEMY_MODEL_UPGRADES_PER_FRAME &&
+        instantiationsThisFrame < MAX_ENEMY_INSTANTIATIONS_PER_FRAME
+      ) {
+        if (vis.isFallback && sharedModelRegistry.isLoaded(vis.modelKey)) {
+          const prevYaw = vis.facingYaw;
+          this.disposeEnemyVisual(vis);
+          vis = this.createEnemyVisual(enemy);
+          vis.facingYaw = prevYaw;
+          vis.modelPivot.rotation.y = prevYaw;
+          this.enemies.set(enemy.id, vis);
+          modelUpgradesThisFrame++;
+          instantiationsThisFrame++;
+          this.lastInstantiationsInFrame = instantiationsThisFrame;
+        } else {
+          vis.needsModelUpgrade = false;
+        }
+      }
+      vis.isCulled = false;
 
       if (vis.phase !== enemy.phase) {
         if (vis.phase === 1 && enemy.phase === 2 && enemy.typeId === 'boss_dragon_claw') {
@@ -2634,101 +3363,110 @@ export class EntityRenderer {
 
       // Nuée InstancedMesh de 3 variantes de souris (36 souris en 3 draw calls) + 3 variantes de Fromages 3D en cinématique
       if (enemy.typeId === 'boss_rat_king' && (!isDead || isBossInDeathCin)) {
-        if (!vis.ratSwarm) {
+        const shouldDeferSwarmOneFrame =
+          !vis.ratSwarm &&
+          !isBossInIntroCin &&
+          !isBossInDeathCin &&
+          cin === null &&
+          instantiationsThisFrame >= 2 &&
+          distFocusSq > 22 * 22;
+        if (!vis.ratSwarm && !shouldDeferSwarmOneFrame) {
           vis.ratSwarm = this.createRatKingSwarmVisual();
           vis.root.add(vis.ratSwarm.group);
         }
         const swarm = vis.ratSwarm;
-        swarm.group.visible = true;
-        const cProg = cin ? Math.min(1, cin.elapsed / Math.max(0.1, cin.duration)) : 0;
-        const phaseMult = enemy.phase === 2 ? 1.55 : 1.0;
-        const attackExpand =
-          enemy.state === 'recover' ? 1.45 : enemy.state === 'windup' ? 0.78 : 1.0;
+        if (swarm) {
+          swarm.group.visible = true;
+          const cProg = cin ? Math.min(1, cin.elapsed / Math.max(0.1, cin.duration)) : 0;
+          const phaseMult = enemy.phase === 2 ? 1.55 : 1.0;
+          const attackExpand =
+            enemy.state === 'recover' ? 1.45 : enemy.state === 'windup' ? 0.78 : 1.0;
 
-        for (let v = 0; v < swarm.mouseBatches.length; v++) {
-          const batch = swarm.mouseBatches[v];
-          const baseSc = swarm.mouseScaleFactors[v];
-          const baseOffY = swarm.mouseOffsetYs[v];
-          for (let i = 0; i < RAT_SWARM_PER_VARIANT; i++) {
-            const gIdx = v * RAT_SWARM_PER_VARIANT + i;
-            const a0 = swarm.mouseSeeds[gIdx * 3];
-            const r0 = swarm.mouseSeeds[gIdx * 3 + 1];
-            const spd = swarm.mouseSeeds[gIdx * 3 + 2] * phaseMult;
+          for (let v = 0; v < swarm.mouseBatches.length; v++) {
+            const batch = swarm.mouseBatches[v];
+            const baseSc = swarm.mouseScaleFactors[v];
+            const baseOffY = swarm.mouseOffsetYs[v];
+            for (let i = 0; i < RAT_SWARM_PER_VARIANT; i++) {
+              const gIdx = v * RAT_SWARM_PER_VARIANT + i;
+              const a0 = swarm.mouseSeeds[gIdx * 3];
+              const r0 = swarm.mouseSeeds[gIdx * 3 + 1];
+              const spd = swarm.mouseSeeds[gIdx * 3 + 2] * phaseMult;
 
-            let mx = 0;
-            let my = baseOffY;
-            let mz = 0;
-            let yaw = 0;
-            let sc = baseSc;
+              let mx = 0;
+              let my = baseOffY;
+              let mz = 0;
+              let yaw = 0;
+              let sc = baseSc;
 
-            if (isBossInDeathCin) {
-              // Fuite radiale paniquée des souris lors de la cinématique de fin
-              const fleeDist = r0 + cProg * 11.5;
-              const angle = a0 + cProg * spd * 0.45;
-              mx = Math.cos(angle) * fleeDist;
-              mz = Math.sin(angle) * fleeDist;
-              my = baseOffY + Math.abs(Math.sin(this.animTime * 18 + gIdx)) * 0.24;
-              yaw = Math.atan2(mx, mz);
-              sc = baseSc * Math.max(0.02, 1 - Math.max(0, cProg - 0.55) / 0.45);
-            } else if (isBossInIntroCin) {
-              // Éruption tourbillonnante autour du trône gothique au début du combat
-              const swirlRadius = 1.15 + cProg * (r0 * 1.15);
-              const angle = a0 + this.animTime * spd * 1.35;
-              mx = Math.cos(angle) * swirlRadius;
-              mz = Math.sin(angle) * swirlRadius;
-              my = baseOffY + Math.abs(Math.sin(this.animTime * 14 + gIdx)) * 0.22;
-              yaw = angle + (spd >= 0 ? Math.PI : 0);
-            } else {
-              // Combat actif : meute dynamique qui orbite et surgit lors des attaques du Roi Rat
-              const orbitR = r0 * attackExpand + Math.sin(this.animTime * 2.4 + gIdx) * 0.35;
-              const angle = a0 + this.animTime * spd;
-              mx = Math.cos(angle) * orbitR;
-              mz = Math.sin(angle) * orbitR;
-              my = baseOffY + Math.abs(Math.sin(this.animTime * 13 * phaseMult + gIdx)) * 0.16;
-              yaw = angle + (spd >= 0 ? Math.PI : 0);
+              if (isBossInDeathCin) {
+                // Fuite radiale paniquée des souris lors de la cinématique de fin
+                const fleeDist = r0 + cProg * 11.5;
+                const angle = a0 + cProg * spd * 0.45;
+                mx = Math.cos(angle) * fleeDist;
+                mz = Math.sin(angle) * fleeDist;
+                my = baseOffY + Math.abs(Math.sin(this.animTime * 18 + gIdx)) * 0.24;
+                yaw = Math.atan2(mx, mz);
+                sc = baseSc * Math.max(0.02, 1 - Math.max(0, cProg - 0.55) / 0.45);
+              } else if (isBossInIntroCin) {
+                // Éruption tourbillonnante autour du trône gothique au début du combat
+                const swirlRadius = 1.15 + cProg * (r0 * 1.15);
+                const angle = a0 + this.animTime * spd * 1.35;
+                mx = Math.cos(angle) * swirlRadius;
+                mz = Math.sin(angle) * swirlRadius;
+                my = baseOffY + Math.abs(Math.sin(this.animTime * 14 + gIdx)) * 0.22;
+                yaw = angle + (spd >= 0 ? Math.PI : 0);
+              } else {
+                // Combat actif : meute dynamique qui orbite et surgit lors des attaques du Roi Rat
+                const orbitR = r0 * attackExpand + Math.sin(this.animTime * 2.4 + gIdx) * 0.35;
+                const angle = a0 + this.animTime * spd;
+                mx = Math.cos(angle) * orbitR;
+                mz = Math.sin(angle) * orbitR;
+                my = baseOffY + Math.abs(Math.sin(this.animTime * 13 * phaseMult + gIdx)) * 0.16;
+                yaw = angle + (spd >= 0 ? Math.PI : 0);
+              }
+
+              _swarmDummy.position.set(mx, my, mz);
+              _swarmDummy.rotation.set(0, yaw, 0);
+              _swarmDummy.scale.setScalar(sc);
+              _swarmDummy.updateMatrix();
+              batch.setMatrixAt(i, _swarmDummy.matrix);
             }
-
-            _swarmDummy.position.set(mx, my, mz);
-            _swarmDummy.rotation.set(0, yaw, 0);
-            _swarmDummy.scale.setScalar(sc);
-            _swarmDummy.updateMatrix();
-            batch.setMatrixAt(i, _swarmDummy.matrix);
+            batch.instanceMatrix.needsUpdate = true;
           }
-          batch.instanceMatrix.needsUpdate = true;
-        }
 
-        // Chorégraphie des 3 variantes de Fromages 3D en cinématique de début & de fin
-        if (isBossInIntroCin || isBossInDeathCin) {
-          swarm.cheeseGroup.visible = true;
-          for (let c = 0; c < swarm.cheeses.length; c++) {
-            const cObj = swarm.cheeses[c];
-            const baseAngle = (c / swarm.cheeses.length) * Math.PI * 2;
-            if (isBossInDeathCin) {
-              const scatter = 1.8 + cProg * 5.6;
-              const bounce = Math.abs(Math.sin(cProg * Math.PI * 2.5 + c * 0.9)) * (1.25 - cProg * 0.75);
-              cObj.position.set(
-                Math.cos(baseAngle + cProg * 0.6) * scatter,
-                Math.max(0.05, bounce),
-                Math.sin(baseAngle + cProg * 0.6) * scatter,
-              );
-              cObj.rotation.set(cProg * 4.5 + c, cProg * 6.5 + c, cProg * 3.2);
-              const fadeScale = cProg > 0.75 ? Math.max(0.05, 1 - (cProg - 0.75) / 0.25) : 1;
-              cObj.scale.setScalar(fadeScale);
-            } else {
-              // Cinématique d'intro : festin royal de fromages flottants/tournoyants devant le trône
-              const introAngle = baseAngle + this.animTime * 1.15;
-              const introR = 2.0 + Math.sin(cProg * Math.PI) * 0.65;
-              cObj.position.set(
-                Math.cos(introAngle) * introR,
-                0.28 + Math.sin(this.animTime * 3.6 + c) * 0.22 + cProg * 0.35,
-                Math.sin(introAngle) * introR,
-              );
-              cObj.rotation.set(0, introAngle * 1.4, Math.sin(this.animTime * 2.5 + c) * 0.14);
-              cObj.scale.setScalar(0.85 + Math.sin(cProg * Math.PI) * 0.25);
+          // Chorégraphie des 3 variantes de Fromages 3D en cinématique de début & de fin
+          if (isBossInIntroCin || isBossInDeathCin) {
+            swarm.cheeseGroup.visible = true;
+            for (let c = 0; c < swarm.cheeses.length; c++) {
+              const cObj = swarm.cheeses[c];
+              const baseAngle = (c / swarm.cheeses.length) * Math.PI * 2;
+              if (isBossInDeathCin) {
+                const scatter = 1.8 + cProg * 5.6;
+                const bounce = Math.abs(Math.sin(cProg * Math.PI * 2.5 + c * 0.9)) * (1.25 - cProg * 0.75);
+                cObj.position.set(
+                  Math.cos(baseAngle + cProg * 0.6) * scatter,
+                  Math.max(0.05, bounce),
+                  Math.sin(baseAngle + cProg * 0.6) * scatter,
+                );
+                cObj.rotation.set(cProg * 4.5 + c, cProg * 6.5 + c, cProg * 3.2);
+                const fadeScale = cProg > 0.75 ? Math.max(0.05, 1 - (cProg - 0.75) / 0.25) : 1;
+                cObj.scale.setScalar(fadeScale);
+              } else {
+                // Cinématique d'intro : festin royal de fromages flottants/tournoyants devant le trône
+                const introAngle = baseAngle + this.animTime * 1.15;
+                const introR = 2.0 + Math.sin(cProg * Math.PI) * 0.65;
+                cObj.position.set(
+                  Math.cos(introAngle) * introR,
+                  0.28 + Math.sin(this.animTime * 3.6 + c) * 0.22 + cProg * 0.35,
+                  Math.sin(introAngle) * introR,
+                );
+                cObj.rotation.set(0, introAngle * 1.4, Math.sin(this.animTime * 2.5 + c) * 0.14);
+                cObj.scale.setScalar(0.85 + Math.sin(cProg * Math.PI) * 0.25);
+              }
             }
+          } else {
+            swarm.cheeseGroup.visible = false;
           }
-        } else {
-          swarm.cheeseGroup.visible = false;
         }
       } else if (vis.ratSwarm) {
         vis.ratSwarm.group.visible = false;
@@ -2737,7 +3475,14 @@ export class EntityRenderer {
       if (isDead) {
         if (vis.activeState !== 'death') {
           vis.activeState = 'death';
-          this.switchEnemyAnimation(vis, 'death');
+          this.switchEnemyAnimation(vis, 'death', justEnteredFrustum, false);
+        }
+        if (vis.mixer) {
+          if (justEnteredFrustum) {
+            this.syncEnemyMixerToAiPhase(vis, enemy, true);
+          } else if (dt > 0) {
+            vis.mixer.update(dt);
+          }
         }
         if (isBossInDeathCin && cin) {
           const cProg = Math.min(1, cin.elapsed / Math.max(0.1, cin.duration));
@@ -2773,9 +3518,12 @@ export class EntityRenderer {
       vis.root.position.set(enemy.x, 0, enemy.z);
       vis.modelPivot.rotation.z = 0;
 
+      const isStaggered = enemy.state === 'staggered' || (enemy.staggeredTimer ?? 0) > 0;
+      const isChilled = enemy.slowTimer > 0 || hasStatus(enemy, 'chill');
+
       const moveSpeed = Math.hypot(enemy.vx ?? 0, enemy.vz ?? 0);
       let enemyState: EnemyAnimState = 'idle';
-      if (enemy.state === 'staggered' || (enemy.staggeredTimer ?? 0) > 0) {
+      if (isStaggered) {
         enemyState = 'hurt';
       } else if (enemy.state === 'windup') {
         enemyState = 'windup';
@@ -2786,17 +3534,28 @@ export class EntityRenderer {
       } else if (enemy.state === 'chase' || moveSpeed > 0.25) {
         enemyState = 'move';
       }
-      if (vis.activeState !== enemyState) {
+      if (vis.activeState !== enemyState || justEnteredFrustum) {
         vis.activeState = enemyState;
-        this.switchEnemyAnimation(vis, enemyState);
+        this.switchEnemyAnimation(vis, enemyState, justEnteredFrustum, isChilled);
+      } else if (vis.activeAction) {
+        this.switchEnemyAnimation(vis, enemyState, false, isChilled);
       }
       vis.lastStateName = enemy.state;
+
+      // 3. Actualisation de l'AnimationMixer uniquement dans le frustum avec synchronisation exacte de phase IA lors de l'entrée/retour
+      if (vis.mixer) {
+        if (justEnteredFrustum) {
+          this.syncEnemyMixerToAiPhase(vis, enemy, false);
+        } else if (dt > 0) {
+          vis.mixer.update(dt);
+        }
+      }
 
       const isMimic = enemy.typeId === 'mimic';
       const isMimicDisguised = isMimic && enemy.state === 'disguised';
       const isMimicReveal = isMimic && enemy.state === 'reveal';
 
-      // Orientation 3D naturelle (un Mimic déguisé reste orienté comme un vrai coffre)
+      // Orientation 3D naturelle (synchronisée instantanément lors de la réentrée dans le frustum)
       if (!isMimicDisguised) {
         const lookDx =
           moveSpeed > 0.3 ? (enemy.vx ?? 0) : state.player.x - enemy.x;
@@ -2804,22 +3563,39 @@ export class EntityRenderer {
           moveSpeed > 0.3 ? (enemy.vz ?? 0) : state.player.z - enemy.z;
         if (Math.hypot(lookDx, lookDz) > 0.05) {
           const targetYaw = Math.atan2(lookDx, lookDz);
-          let diff = targetYaw - vis.facingYaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          vis.facingYaw += diff * Math.min(1, dt * 10);
+          if (justEnteredFrustum) {
+            vis.facingYaw = targetYaw;
+          } else {
+            let diff = targetYaw - vis.facingYaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            vis.facingYaw += diff * Math.min(1, dt * 10);
+          }
         }
       } else {
         vis.facingYaw = 0;
       }
       vis.modelPivot.rotation.y = vis.facingYaw;
 
-      // Squash & stretch 3D expressif + cinématique Mimic (déguisement, révélation, morsure)
+      // Squash & stretch 3D expressif + animations procédurales de secours (gobelin/loup/bossrat/mimic)
       let scaleXZ = 1;
       let scaleY = 1;
       let hopY = 0;
-      const isStaggered = enemy.state === 'staggered' || (enemy.staggeredTimer ?? 0) > 0;
-      const isChilled = enemy.slowTimer > 0 || hasStatus(enemy, 'chill');
+      let pitchX = 0;
+      const hasSkeletalClips =
+        (vis.mixer !== null && vis.hasEmbeddedClips) ||
+        Boolean(vis.slimeRig || vis.goblinRig || vis.wolfRig);
+
+      if (isMimic) {
+        if (vis.mimicTongueNode) {
+          vis.mimicTongueNode.scale.setScalar(isMimicDisguised ? 0.001 : 1);
+        }
+        if (vis.mimicTongueMeshes) {
+          for (let mIdx = 0; mIdx < vis.mimicTongueMeshes.length; mIdx++) {
+            vis.mimicTongueMeshes[mIdx].visible = !isMimicDisguised;
+          }
+        }
+      }
 
       if (isMimicDisguised) {
         // Presque immobile comme un vrai coffre, avec un très léger frémissement suspect toutes les ~3,8 s
@@ -2835,6 +3611,9 @@ export class EntityRenderer {
         } else if (vis.mimicLidNode) {
           vis.mimicLidNode.rotation.x = vis.mimicLidBaseRotX ?? 0;
         }
+        if (vis.mimicTongueNode) {
+          vis.mimicTongueNode.rotation.x = vis.mimicTongueBaseRotX ?? 0;
+        }
       } else if (isMimicReveal) {
         const rProg = 1 - Math.max(0, Math.min(1, enemy.stateTimer / 0.52));
         const leapArc = Math.sin(rProg * Math.PI);
@@ -2845,57 +3624,167 @@ export class EntityRenderer {
           vis.mimicLidNode.rotation.x =
             (vis.mimicLidBaseRotX ?? 0) - Math.sin(Math.min(1, rProg * 1.55) * Math.PI * 0.5) * 1.28;
         }
+        if (vis.mimicTongueNode) {
+          vis.mimicTongueNode.rotation.x =
+            (vis.mimicTongueBaseRotX ?? 0) + Math.sin(this.animTime * 22) * 0.45;
+        }
       } else if (isStaggered) {
-        const wobble = Math.sin(this.animTime * 16) * 0.06;
-        scaleXZ = 1.08 + wobble;
-        scaleY = 0.86 - wobble * 0.5;
+        if (!vis.wolfRig && !vis.slimeRig) {
+          const wobble = Math.sin(this.animTime * 16) * 0.06;
+          scaleXZ = 1.08 + wobble;
+          scaleY = 0.86 - wobble * 0.5;
+          pitchX = -0.14 + Math.sin(this.animTime * 18) * 0.08;
+        }
         if (vis.mimicLidNode) {
           vis.mimicLidNode.rotation.x =
             (vis.mimicLidBaseRotX ?? 0) - 0.65 + Math.sin(this.animTime * 14) * 0.14;
         }
       } else if (enemy.state === 'windup') {
-        const pulse = 1 + Math.sin(this.animTime * 22) * 0.06;
-        scaleXZ = 1.1 * pulse;
-        scaleY = 0.9 / pulse;
+        if (!vis.wolfRig && !vis.slimeRig) {
+          const pulse = 1 + Math.sin(this.animTime * 22) * 0.06;
+          scaleXZ = 1.1 * pulse;
+          scaleY = 0.9 / pulse;
+          pitchX = hasSkeletalClips ? -0.06 : -0.18;
+        }
         if (vis.mimicLidNode) {
           vis.mimicLidNode.rotation.x =
             (vis.mimicLidBaseRotX ?? 0) - 1.22 + Math.sin(this.animTime * 28) * 0.08;
         }
-      } else if (enemy.state === 'recover' && isMimic) {
-        const snap = Math.abs(Math.sin(this.animTime * 16));
-        scaleXZ = 1.14;
-        scaleY = 0.88;
-        if (vis.mimicLidNode) {
-          vis.mimicLidNode.rotation.x = (vis.mimicLidBaseRotX ?? 0) - (0.18 + snap * 0.65);
+        if (vis.mimicTongueNode) {
+          vis.mimicTongueNode.rotation.x =
+            (vis.mimicTongueBaseRotX ?? 0) + Math.sin(this.animTime * 26) * 0.35;
+        }
+      } else if (enemy.state === 'recover') {
+        this.computeEnemyAiStateElapsedSec(
+          enemy,
+          false,
+          vis.animSeed,
+          this.enemyTimingScratch,
+        );
+        const recoverProg = this.enemyTimingScratch.progress;
+        if (isMimic) {
+          const snap = Math.sin(recoverProg * Math.PI);
+          scaleXZ = 1.14;
+          scaleY = 0.88;
+          pitchX = 0.14;
+          if (vis.mimicLidNode) {
+            vis.mimicLidNode.rotation.x = (vis.mimicLidBaseRotX ?? 0) - (0.18 + snap * 0.65);
+          }
+          if (vis.mimicTongueNode) {
+            vis.mimicTongueNode.rotation.x =
+              (vis.mimicTongueBaseRotX ?? 0) + Math.sin(recoverProg * Math.PI * 2) * 0.42;
+          }
+        } else if (!vis.wolfRig && !vis.slimeRig) {
+          // Élan d'attaque vers l'avant synchronisé avec la progression réelle de l'état IA `recover`
+          const lunge = Math.sin(recoverProg * Math.PI);
+          pitchX = hasSkeletalClips ? 0.08 * lunge : 0.24 * lunge;
+          scaleXZ = 1.04 + lunge * 0.04;
+          scaleY = 0.96 - lunge * 0.03;
         }
       } else if (enemy.state === 'chase') {
-        const pace =
-          enemy.typeId === 'slime_yarn' || enemy.typeId === 'swamp_toad'
-            ? 7.5
-            : isMimic
-              ? 8.8
-              : 9.5;
-        const hop = Math.abs(Math.sin(this.animTime * pace + vis.animSeed));
-        const amp =
-          enemy.typeId === 'slime_yarn' || enemy.typeId === 'swamp_toad'
-            ? 0.32
-            : isMimic
+        if (!vis.wolfRig && !vis.slimeRig) {
+          const pace =
+            enemy.typeId === 'slime_yarn' || enemy.typeId === 'swamp_toad'
+              ? 7.5
+              : isMimic
+                ? 8.8
+                : enemy.typeId === 'thorn_wolf'
+                  ? 12.0
+                  : 9.5;
+          const hop = Math.abs(Math.sin(this.animTime * pace + vis.animSeed));
+          const amp =
+            enemy.typeId === 'slime_yarn' || enemy.typeId === 'swamp_toad'
               ? 0.28
-              : 0.1;
-        scaleXZ = 1.05 - hop * 0.08;
-        scaleY = 0.95 + hop * 0.1;
-        hopY = hop * amp;
+              : isMimic
+                ? 0.28
+                : enemy.typeId === 'thorn_wolf'
+                  ? 0.25
+                  : hasSkeletalClips
+                    ? 0.06
+                    : 0.16;
+          scaleXZ = 1.05 - hop * 0.08;
+          scaleY = 0.95 + hop * 0.1;
+          hopY = hop * amp;
+          if (!hasSkeletalClips) {
+            if (enemy.typeId === 'thorn_wolf') {
+              // Galop félin/lupin : bascule avant-arrière synchronisée avec la foulée
+              const stridePhase = this.animTime * pace + vis.animSeed;
+              pitchX = Math.cos(stridePhase) * 0.18;
+              vis.modelPivot.rotation.z = Math.sin(stridePhase * 0.5) * 0.06;
+            } else {
+              pitchX = 0.09 + Math.sin(this.animTime * pace + vis.animSeed) * 0.07;
+              vis.modelPivot.rotation.z = Math.sin(this.animTime * pace * 0.5 + vis.animSeed) * 0.07;
+            }
+          }
+        }
         if (vis.mimicLidNode) {
+          const hop = Math.abs(Math.sin(this.animTime * 8.8 + vis.animSeed));
           vis.mimicLidNode.rotation.x = (vis.mimicLidBaseRotX ?? 0) - (0.35 + hop * 0.68);
         }
+        if (vis.mimicTongueNode) {
+          vis.mimicTongueNode.rotation.x =
+            (vis.mimicTongueBaseRotX ?? 0) + Math.sin(this.animTime * 14 + vis.animSeed) * 0.3;
+        }
       } else {
-        const breath = Math.sin(this.animTime * 2.8 + vis.animSeed) * 0.025;
-        scaleXZ = 1 - breath * 0.5;
-        scaleY = 1 + breath;
+        if (!vis.wolfRig && !vis.slimeRig) {
+          const breath = Math.sin(this.animTime * 2.8 + vis.animSeed) * 0.025;
+          scaleXZ = 1 - breath * 0.5;
+          scaleY = 1 + breath;
+          if (enemy.typeId === 'thorn_wolf') {
+            pitchX = Math.sin(this.animTime * 2.6 + vis.animSeed) * 0.035;
+            vis.modelPivot.rotation.z = Math.cos(this.animTime * 1.9 + vis.animSeed) * 0.025;
+          } else if (enemy.typeId === 'boss_rat_king') {
+            // Ronronnement lourd d'armure mécanique à vapeur
+            pitchX = Math.sin(this.animTime * 3.4 + vis.animSeed) * 0.04;
+            vis.modelPivot.rotation.z = Math.cos(this.animTime * 2.2 + vis.animSeed) * 0.03;
+          }
+        }
         if (vis.mimicLidNode) {
           vis.mimicLidNode.rotation.x =
             (vis.mimicLidBaseRotX ?? 0) - (0.42 + Math.sin(this.animTime * 4.5) * 0.18);
         }
+        if (vis.mimicTongueNode) {
+          vis.mimicTongueNode.rotation.x =
+            (vis.mimicTongueBaseRotX ?? 0) + Math.sin(this.animTime * 6 + vis.animSeed) * 0.16;
+        }
+      }
+
+      // Animation biomécanique par rigs & segments (Slime 9 os hydrostatiques, Gobelin 19 os, Loup quadrupède 24 os)
+      if (vis.slimeRig) {
+        updateSlimeSegmentedRig(
+          vis.slimeRig,
+          isStaggered ? 'staggered' : enemy.state,
+          this.animTime,
+          vis.animSeed,
+          moveSpeed,
+          enemy.stateTimer,
+          enemy.activePatternId,
+        );
+      }
+      if (vis.goblinRig) {
+        updateGoblinSegmentedRig(
+          vis.goblinRig,
+          enemy.state,
+          this.animTime,
+          vis.animSeed,
+          moveSpeed,
+        );
+      }
+      if (vis.wolfRig) {
+        updateWolfSegmentedRig(
+          vis.wolfRig,
+          isStaggered ? 'staggered' : enemy.state,
+          this.animTime,
+          vis.animSeed,
+          moveSpeed,
+          enemy.stateTimer,
+          enemy.activePatternId,
+        );
+      }
+
+      if (enemy.hitFlashTimer > 0 && !isMimicDisguised) {
+        pitchX -= 0.12;
+        vis.modelPivot.rotation.z += Math.sin(this.animTime * 42) * 0.09;
       }
 
       if (vis.iceCoreNode) {
@@ -2926,6 +3815,7 @@ export class EntityRenderer {
         vis.shadowMesh.scale.set(enemy.radius * 1.05, 1, enemy.radius * 0.78);
       }
 
+      vis.modelPivot.rotation.x = pitchX;
       vis.modelPivot.scale.set(scaleXZ, scaleY, scaleXZ);
       vis.modelPivot.position.y = hopY;
 
@@ -3052,7 +3942,7 @@ export class EntityRenderer {
       }
 
       const isActiveHudBoss = enemy.isBoss && state.activeBossId === enemy.id;
-      const activeStatuses = enemy.activeStatuses ?? [];
+      const activeStatuses = enemy.activeStatuses ?? EMPTY_ACTIVE_STATUSES;
       const hasAnyStatusPip = activeStatuses.length > 0 || isStaggered;
       const showHpBar =
         !isActiveHudBoss &&
@@ -3119,8 +4009,8 @@ export class EntityRenderer {
 
     for (const [id, vis] of this.enemies.entries()) {
       if (!seenIds.has(id)) {
-        this.disposeEnemyVisual(vis);
         this.enemies.delete(id);
+        this.stashEnemyVisualInCache(id, vis);
       }
     }
   }
@@ -3260,8 +4150,8 @@ export class EntityRenderer {
   }
 
   public clear(): void {
-    for (const vis of this.enemies.values()) {
-      this.disposeEnemyVisual(vis);
+    for (const [id, vis] of this.enemies.entries()) {
+      this.stashEnemyVisualInCache(id, vis);
     }
     this.enemies.clear();
     this.seenEnemyIds.clear();
@@ -3272,6 +4162,10 @@ export class EntityRenderer {
 
   public dispose(): void {
     this.clear();
+    for (const vis of this.cachedEnemyVisuals.values()) {
+      this.disposeEnemyVisual(vis);
+    }
+    this.cachedEnemyVisuals.clear();
     clearSpriteLight(SPRITE_LIGHT_SLOT.HERO_LANTERN);
     clearSpriteLight(SPRITE_LIGHT_SLOT.HERO_WEAPON);
     clearSpriteLight(SPRITE_LIGHT_SLOT.COMPANION);

@@ -76,7 +76,6 @@ import {
   isTargetInTelegraph,
   normalize,
   resolveCircleAABB,
-  resolveCircleCircle,
 } from './math';
 import {
   getChillSlowFactor,
@@ -1238,6 +1237,7 @@ export class GameEngine {
         player.z + dz * dt,
         PLAYER_RADIUS,
         false,
+        this.resolvedPlayerPosOut,
       );
       player.x = resolved.x;
       player.z = resolved.z;
@@ -1291,6 +1291,7 @@ export class GameEngine {
           player.z + vz * dt,
           PLAYER_RADIUS,
           false,
+          this.resolvedPlayerPosOut,
         );
         player.x = resolved.x;
         player.z = resolved.z;
@@ -1338,6 +1339,7 @@ export class GameEngine {
               player.z + dz,
               PLAYER_RADIUS,
               false,
+              this.resolvedPlayerPosOut,
             );
             player.x = next.x;
             player.z = next.z;
@@ -1437,8 +1439,8 @@ export class GameEngine {
       this.state.events,
       {
         rng: this.rng,
-        resolvePosition: (x, z, r) =>
-          this.resolvePositionInCurrentZone(x, z, r, true),
+        resolvePosition: (x, z, r, out) =>
+          this.resolvePositionInCurrentZone(x, z, r, true, out ?? this.resolvedEnemyPosOut),
         clampTelegraphPoint: (x, z) => this.clampPointToCurrentZone(x, z),
       },
     );
@@ -3132,11 +3134,22 @@ export class GameEngine {
     }
   }
 
+  private readonly resolvedPlayerPosOut: Vec2 = { x: 0, z: 0 };
+  private readonly resolvedEnemyPosOut: Vec2 = { x: 0, z: 0 };
+  private readonly resolveScratchPos: Vec2 = { x: 0, z: 0 };
+  private readonly paddedVillageRect = {
+    minX: VILLAGE_SAFE_ZONE.minX - 0.5,
+    maxX: VILLAGE_SAFE_ZONE.maxX + 0.5,
+    minZ: VILLAGE_SAFE_ZONE.minZ - 0.5,
+    maxZ: VILLAGE_SAFE_ZONE.maxZ + 0.5,
+  };
+
   private resolvePositionInCurrentZone(
     x: number,
     z: number,
     radius: number,
     isEnemy: boolean,
+    out?: Vec2,
   ): Vec2 {
     if (this.state.zoneId === 'overworld') {
       if (this.state.islandId !== 'felingard') {
@@ -3144,81 +3157,125 @@ export class GameEngine {
         const dx = x - def.centerX;
         const dz = z - def.centerZ;
         const dist = Math.hypot(dx, dz);
-        if (dist < 1e-6) return { x: def.centerX, z: def.centerZ };
-        let pos = {
-          x: def.centerX + dx,
-          z: def.centerZ + dz,
-        };
-        for (const prop of def.props) {
-          if (!prop.collidable || !prop.colliderRadius) continue;
-          const push = resolveCircleCircle(
-            pos.x,
-            pos.z,
-            radius,
-            prop.x,
-            prop.z,
-            prop.colliderRadius,
-          );
-          pos.x += push.x;
-          pos.z += push.z;
+        if (dist < 1e-6) {
+          if (out) {
+            out.x = def.centerX;
+            out.z = def.centerZ;
+            return out;
+          }
+          return { x: def.centerX, z: def.centerZ };
         }
-        const distanceAfterCollisions = Math.hypot(pos.x - def.centerX, pos.z - def.centerZ);
+        let px = def.centerX + dx;
+        let pz = def.centerZ + dz;
+        const props = def.props;
+        for (let i = 0, len = props.length; i < len; i++) {
+          const prop = props[i];
+          const cr = prop.colliderRadius;
+          if (!prop.collidable || !cr) continue;
+          const minDist = radius + cr;
+          const pdx = px - prop.x;
+          if (pdx >= minDist || pdx <= -minDist) continue;
+          const pdz = pz - prop.z;
+          if (pdz >= minDist || pdz <= -minDist) continue;
+          const dSq = pdx * pdx + pdz * pdz;
+          if (dSq < minDist * minDist) {
+            if (dSq < 1e-12) {
+              px += minDist;
+            } else {
+              const d = Math.sqrt(dSq);
+              const s = (minDist - d) / d;
+              px += pdx * s;
+              pz += pdz * s;
+            }
+          }
+        }
+        const distanceAfterCollisions = Math.hypot(px - def.centerX, pz - def.centerZ);
         const maxR = Math.max(
           0,
-          getNewIslandRadiusAtAngle(this.state.islandId, Math.atan2(pos.z - def.centerZ, pos.x - def.centerX)) -
+          getNewIslandRadiusAtAngle(this.state.islandId, Math.atan2(pz - def.centerZ, px - def.centerX)) -
             1.8 -
             radius,
         );
-        if (distanceAfterCollisions <= maxR) return pos;
+        if (distanceAfterCollisions <= maxR) {
+          if (out) {
+            out.x = px;
+            out.z = pz;
+            return out;
+          }
+          return { x: px, z: pz };
+        }
         const scale = maxR / Math.max(distanceAfterCollisions, 1e-6);
-        return {
-          x: def.centerX + (pos.x - def.centerX) * scale,
-          z: def.centerZ + (pos.z - def.centerZ) * scale,
-        };
+        const rx = def.centerX + (px - def.centerX) * scale;
+        const rz = def.centerZ + (pz - def.centerZ) * scale;
+        if (out) {
+          out.x = rx;
+          out.z = rz;
+          return out;
+        }
+        return { x: rx, z: rz };
       }
 
-      let pos = clampToIsland(x, z, 1.8 + radius);
+      const clamped0 = clampToIsland(x, z, 1.8 + radius, this.resolveScratchPos);
+      let px = clamped0.x;
+      let pz = clamped0.z;
 
-      // Collisions bâtiments
-      for (const b of OVERWORLD_DATA.buildings) {
-        const push = resolveCircleCircle(
-          pos.x,
-          pos.z,
-          radius,
-          b.x,
-          b.z,
-          b.colliderRadius,
-        );
-        pos.x += push.x;
-        pos.z += push.z;
+      // Collisions bâtiments (sans allocation d'objet intermédiaire)
+      const buildings = OVERWORLD_DATA.buildings;
+      for (let i = 0, len = buildings.length; i < len; i++) {
+        const b = buildings[i];
+        const minDist = radius + b.colliderRadius;
+        const dx = px - b.x;
+        if (dx >= minDist || dx <= -minDist) continue;
+        const dz = pz - b.z;
+        if (dz >= minDist || dz <= -minDist) continue;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDist * minDist) {
+          if (dSq < 1e-12) {
+            px += minDist;
+          } else {
+            const d = Math.sqrt(dSq);
+            const s = (minDist - d) / d;
+            px += dx * s;
+            pz += dz * s;
+          }
+        }
       }
 
       // Collisions props solides (arbres, rochers, panneaux)
-      for (const prop of OVERWORLD_DATA.props) {
-        if (!prop.collidable || !prop.colliderRadius) continue;
-        const push = resolveCircleCircle(
-          pos.x,
-          pos.z,
-          radius,
-          prop.x,
-          prop.z,
-          prop.colliderRadius,
-        );
-        pos.x += push.x;
-        pos.z += push.z;
+      const props = OVERWORLD_DATA.props;
+      for (let i = 0, len = props.length; i < len; i++) {
+        const prop = props[i];
+        const cr = prop.colliderRadius;
+        if (!prop.collidable || !cr) continue;
+        const minDist = radius + cr;
+        const dx = px - prop.x;
+        if (dx >= minDist || dx <= -minDist) continue;
+        const dz = pz - prop.z;
+        if (dz >= minDist || dz <= -minDist) continue;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDist * minDist) {
+          if (dSq < 1e-12) {
+            px += minDist;
+          } else {
+            const d = Math.sqrt(dSq);
+            const s = (minDist - d) / d;
+            px += dx * s;
+            pz += dz * s;
+          }
+        }
       }
 
       // Les ennemis ne peuvent jamais entrer dans Miaou-bourg
       if (isEnemy) {
-        pos = resolveCircleAABB(pos.x, pos.z, radius, {
-          minX: VILLAGE_SAFE_ZONE.minX - 0.5,
-          maxX: VILLAGE_SAFE_ZONE.maxX + 0.5,
-          minZ: VILLAGE_SAFE_ZONE.minZ - 0.5,
-          maxZ: VILLAGE_SAFE_ZONE.maxZ + 0.5,
-        });
+        const vr = this.paddedVillageRect;
+        if (px + radius > vr.minX && px - radius < vr.maxX && pz + radius > vr.minZ && pz - radius < vr.maxZ) {
+          const safePos = resolveCircleAABB(px, pz, radius, vr, this.resolveScratchPos);
+          px = safePos.x;
+          pz = safePos.z;
+        }
       }
 
-      return clampToIsland(pos.x, pos.z, 1.8 + radius);
+      return clampToIsland(px, pz, 1.8 + radius, out);
     }
 
     // Donjon instancié : murs AABB
@@ -3229,30 +3286,48 @@ export class GameEngine {
     let pz = clamp(z, -halfD, halfD);
 
     // 2 passes pour résoudre proprement les coins de couloirs et piliers
+    const walls = def.walls;
+    const pillars = def.pillars;
+    const minPillarDist = radius + DUNGEON_PILLAR_RADIUS;
+    const minPillarDistSq = minPillarDist * minPillarDist;
     for (let pass = 0; pass < 2; pass++) {
-      for (const wall of def.walls) {
-        const corrected = resolveCircleAABB(px, pz, radius, wall);
+      for (let i = 0, len = walls.length; i < len; i++) {
+        const wall = walls[i];
+        if (px + radius <= wall.minX || px - radius >= wall.maxX || pz + radius <= wall.minZ || pz - radius >= wall.maxZ) {
+          continue;
+        }
+        const corrected = resolveCircleAABB(px, pz, radius, wall, this.resolveScratchPos);
         px = corrected.x;
         pz = corrected.z;
       }
-      for (const pillar of def.pillars) {
-        const push = resolveCircleCircle(
-          px,
-          pz,
-          radius,
-          pillar.x,
-          pillar.z,
-          DUNGEON_PILLAR_RADIUS,
-        );
-        px += push.x;
-        pz += push.z;
+      for (let i = 0, len = pillars.length; i < len; i++) {
+        const pillar = pillars[i];
+        const dx = px - pillar.x;
+        if (dx >= minPillarDist || dx <= -minPillarDist) continue;
+        const dz = pz - pillar.z;
+        if (dz >= minPillarDist || dz <= -minPillarDist) continue;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minPillarDistSq) {
+          if (dSq < 1e-12) {
+            px += minPillarDist;
+          } else {
+            const d = Math.sqrt(dSq);
+            const s = (minPillarDist - d) / d;
+            px += dx * s;
+            pz += dz * s;
+          }
+        }
       }
     }
 
-    return {
-      x: clamp(px, -halfW, halfW),
-      z: clamp(pz, -halfD, halfD),
-    };
+    const rx = clamp(px, -halfW, halfW);
+    const rz = clamp(pz, -halfD, halfD);
+    if (out) {
+      out.x = rx;
+      out.z = rz;
+      return out;
+    }
+    return { x: rx, z: rz };
   }
 
   private clampPointToCurrentZone(x: number, z: number): Vec2 {

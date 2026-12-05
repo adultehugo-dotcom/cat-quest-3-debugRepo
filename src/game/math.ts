@@ -49,14 +49,26 @@ export function dot(ax: number, az: number, bx: number, bz: number): number {
   return ax * bx + az * bz;
 }
 
-export function normalize(x: number, z: number): Vec2 {
+export function normalize(x: number, z: number, out?: Vec2): Vec2 {
   const len = Math.hypot(x, z);
-  if (len < 1e-8) return { x: 0, z: 0 };
+  if (len < 1e-8) {
+    if (out) {
+      out.x = 0;
+      out.z = 0;
+      return out;
+    }
+    return { x: 0, z: 0 };
+  }
+  if (out) {
+    out.x = x / len;
+    out.z = z / len;
+    return out;
+  }
   return { x: x / len, z: z / len };
 }
 
-export function normalizeVec(v: Vec2): Vec2 {
-  return normalize(v.x, v.z);
+export function normalizeVec(v: Vec2, out?: Vec2): Vec2 {
+  return normalize(v.x, v.z, out);
 }
 
 export function clamp(value: number, min: number, max: number): number {
@@ -163,6 +175,7 @@ export function resolveCircleAABB(
   cz: number,
   r: number,
   rect: Pick<WallRect, 'minX' | 'maxX' | 'minZ' | 'maxZ'>,
+  out?: Vec2,
 ): Vec2 {
   const closestX = clamp(cx, rect.minX, rect.maxX);
   const closestZ = clamp(cz, rect.minZ, rect.maxZ);
@@ -171,6 +184,11 @@ export function resolveCircleAABB(
   const dSq = dx * dx + dz * dz;
 
   if (dSq >= r * r) {
+    if (out) {
+      out.x = cx;
+      out.z = cz;
+      return out;
+    }
     return { x: cx, z: cz };
   }
 
@@ -182,18 +200,48 @@ export function resolveCircleAABB(
     const penBottom = rect.maxZ - cz;
     const minPen = Math.min(penLeft, penRight, penTop, penBottom);
 
-    if (minPen === penLeft) return { x: rect.minX - r, z: cz };
-    if (minPen === penRight) return { x: rect.maxX + r, z: cz };
-    if (minPen === penTop) return { x: cx, z: rect.minZ - r };
+    if (minPen === penLeft) {
+      if (out) {
+        out.x = rect.minX - r;
+        out.z = cz;
+        return out;
+      }
+      return { x: rect.minX - r, z: cz };
+    }
+    if (minPen === penRight) {
+      if (out) {
+        out.x = rect.maxX + r;
+        out.z = cz;
+        return out;
+      }
+      return { x: rect.maxX + r, z: cz };
+    }
+    if (minPen === penTop) {
+      if (out) {
+        out.x = cx;
+        out.z = rect.minZ - r;
+        return out;
+      }
+      return { x: cx, z: rect.minZ - r };
+    }
+    if (out) {
+      out.x = cx;
+      out.z = rect.maxZ + r;
+      return out;
+    }
     return { x: cx, z: rect.maxZ + r };
   }
 
   const d = Math.sqrt(dSq);
   const overlap = r - d;
-  return {
-    x: cx + (dx / d) * overlap,
-    z: cz + (dz / d) * overlap,
-  };
+  const nx = cx + (dx / d) * overlap;
+  const nz = cz + (dz / d) * overlap;
+  if (out) {
+    out.x = nx;
+    out.z = nz;
+    return out;
+  }
+  return { x: nx, z: nz };
 }
 
 /**

@@ -8,7 +8,6 @@ import {
   resolveActiveSpriteGrid,
 } from './hdAssets';
 import {
-  CREAM_HIGHLIGHT,
   GOLD_LIGHT,
   GOLD_MID,
   INK_COLOR,
@@ -952,201 +951,149 @@ export function drawEnemyCanvas(
 export function drawCompanionCanvas(): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas(128, 128);
   const cx = 64;
-  const cy = 62;
+  const cy = 64;
 
-  // Halo astral bleu-or
-  const halo = ctx.createRadialGradient(cx, cy, 8, cx, cy, 56);
-  halo.addColorStop(0, 'rgba(130, 240, 255, 0.72)');
-  halo.addColorStop(0.55, 'rgba(255, 224, 102, 0.28)');
-  halo.addColorStop(1, 'rgba(130, 240, 255, 0)');
+  // Halo astral bleu-or du Petit Esprit 3D
+  const halo = ctx.createRadialGradient(cx, cy, 6, cx, cy, 56);
+  halo.addColorStop(0, 'rgba(165, 248, 255, 0.78)');
+  halo.addColorStop(0.55, 'rgba(110, 224, 255, 0.32)');
+  halo.addColorStop(1, 'rgba(110, 224, 255, 0)');
   ctx.fillStyle = halo;
   ctx.beginPath();
   ctx.arc(cx, cy, 56, 0, Math.PI * 2);
   ctx.fill();
 
-  // Petite auréole dorée flottant au-dessus de la tête
+  // Auréole dorée 3D flottant au-dessus de la tête du Petit Esprit
   ctx.beginPath();
-  ctx.ellipse(cx, cy - 38, 18, 5.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, cy - 38, 21, 6, 0, 0, Math.PI * 2);
   ctx.strokeStyle = GOLD_LIGHT;
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 4.5;
   ctx.stroke();
 
-  // Corps fantomatique sans pattes se terminant en volute
+  // Tête & corps de flamme spirituelle éthérée (sans oreilles de chat)
   ctx.beginPath();
-  ctx.moveTo(cx - 26, cy - 12);
-  ctx.quadraticCurveTo(cx - 32, cy + 26, cx - 8, cy + 44);
-  ctx.quadraticCurveTo(cx + 8, cy + 52, cx + 18, cy + 36);
-  ctx.quadraticCurveTo(cx + 4, cy + 34, cx + 26, cy + 16);
-  ctx.quadraticCurveTo(cx + 30, cy - 6, cx + 24, cy - 18);
-  // Oreille droite
-  ctx.lineTo(cx + 26, cy - 34);
-  ctx.lineTo(cx + 10, cy - 24);
-  // Sommet crâne
-  ctx.quadraticCurveTo(cx, cy - 28, cx - 10, cy - 24);
-  // Oreille gauche
-  ctx.lineTo(cx - 26, cy - 34);
+  ctx.moveTo(cx, cy - 30);
+  ctx.bezierCurveTo(cx + 24, cy - 16, cx + 30, cy + 4, cx + 22, cy + 22);
+  ctx.quadraticCurveTo(cx + 12, cy + 38, cx, cy + 48);
+  ctx.quadraticCurveTo(cx - 12, cy + 38, cx - 22, cy + 22);
+  ctx.bezierCurveTo(cx - 30, cy + 4, cx - 24, cy - 16, cx, cy - 30);
   ctx.closePath();
 
-  const ghostGrad = ctx.createLinearGradient(cx, cy - 34, cx, cy + 48);
-  ghostGrad.addColorStop(0, '#eefcff');
-  ghostGrad.addColorStop(0.55, '#8ee8ff');
-  ghostGrad.addColorStop(1, 'rgba(110, 200, 255, 0.48)');
+  const ghostGrad = ctx.createRadialGradient(cx - 4, cy - 4, 4, cx, cy, 38);
+  ghostGrad.addColorStop(0, '#ffffff');
+  ghostGrad.addColorStop(0.55, '#9ef0ff');
+  ghostGrad.addColorStop(1, '#3b9ad9');
   ctx.fillStyle = ghostGrad;
   ctx.fill();
   ctx.strokeStyle = '#29577a';
-  ctx.lineWidth = 3.5;
+  ctx.lineWidth = 3;
   ctx.stroke();
 
-  // Yeux dorés pétillants de joie
-  drawInkEllipse(ctx, cx - 10, cy - 4, 5.5, 6.5, '#1e3554', 1.8);
-  drawInkEllipse(ctx, cx + 10, cy - 4, 5.5, 6.5, '#1e3554', 1.8);
+  // Petits bras flottants d'esprit
+  drawInkEllipse(ctx, cx - 31, cy + 6, 8, 13, '#b5f4ff', 2.4);
+  drawInkEllipse(ctx, cx + 31, cy + 6, 8, 13, '#b5f4ff', 2.4);
+
+  // Grands yeux lumineux dorés d'esprit céleste
+  drawInkEllipse(ctx, cx - 11, cy - 3, 5.8, 7.5, '#193257', 2);
+  drawInkEllipse(ctx, cx + 11, cy - 3, 5.8, 7.5, '#193257', 2);
   ctx.fillStyle = GOLD_LIGHT;
   ctx.beginPath();
-  ctx.arc(cx - 10, cy - 5, 2.5, 0, Math.PI * 2);
-  ctx.arc(cx + 10, cy - 5, 2.5, 0, Math.PI * 2);
+  ctx.ellipse(cx - 11, cy - 3, 4.2, 5.6, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + 11, cy - 3, 4.2, 5.6, 0, 0, Math.PI * 2);
   ctx.fill();
-
-  // Sourire :3 mignon
-  ctx.strokeStyle = '#1e3554';
-  ctx.lineWidth = 2.2;
+  ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.moveTo(cx, cy + 5);
-  ctx.quadraticCurveTo(cx - 4, cy + 9, cx - 8, cy + 6);
-  ctx.moveTo(cx, cy + 5);
-  ctx.quadraticCurveTo(cx + 4, cy + 9, cx + 8, cy + 6);
-  ctx.stroke();
-
-  // Étoiles brillantes autour
-  ctx.fillStyle = GOLD_LIGHT;
-  drawStar(ctx, cx + 36, cy - 18, 4, 7, 2.5);
-  ctx.fill();
-  drawStar(ctx, cx - 36, cy + 10, 4, 5.5, 2);
+  ctx.arc(cx - 12, cy - 5, 2, 0, Math.PI * 2);
+  ctx.arc(cx + 10, cy - 5, 2, 0, Math.PI * 2);
   ctx.fill();
 
   return canvas;
 }
 
 // ============================================================================
-// 3. PNJ Maire Moustache (et Kit-Chat / Aubergiste)
+// 3. PNJ Principal Mai (mayor_moustache) & Kit-Chat / Aubergiste
 // ============================================================================
 
 function drawMayorMoustache(ctx: CanvasRenderingContext2D): void {
   const cx = 96;
-  const baseY = 180;
+  const hy = 68;
 
-  // Bottines distinguées
-  drawInkEllipse(ctx, cx - 14, baseY - 8, 12, 8, '#3b2416', 3.8);
-  drawInkEllipse(ctx, cx + 14, baseY - 8, 12, 8, '#3b2416', 3.8);
-
-  // Manteau bleu marine de Maire bien rondouillet
+  // Longue queue-de-cheval brune cascadant sur le côté gauche + ruban blanc
   ctx.beginPath();
-  ctx.moveTo(cx - 30, baseY - 84);
-  ctx.lineTo(cx + 30, baseY - 84);
-  ctx.quadraticCurveTo(cx + 42, baseY - 40, cx + 34, baseY - 12);
-  ctx.quadraticCurveTo(cx, baseY - 2, cx - 34, baseY - 12);
-  ctx.quadraticCurveTo(cx - 42, baseY - 40, cx - 30, baseY - 84);
+  ctx.moveTo(cx - 4, hy - 44);
+  ctx.bezierCurveTo(cx - 42, hy - 34, cx - 54, hy + 14, cx - 46, hy + 68);
+  ctx.bezierCurveTo(cx - 32, hy + 52, cx - 22, hy + 12, cx - 8, hy - 22);
   ctx.closePath();
-  const coatGrad = ctx.createLinearGradient(cx - 34, baseY - 84, cx + 34, baseY - 10);
-  coatGrad.addColorStop(0, '#3a4f8a');
-  coatGrad.addColorStop(1, '#202e59');
-  ctx.fillStyle = coatGrad;
-  ctx.fill();
-  ctx.strokeStyle = INK_COLOR;
-  ctx.lineWidth = 4.2;
-  ctx.stroke();
-
-  // Écharpe tricolore/royale rouge et or du Maire
-  ctx.beginPath();
-  ctx.moveTo(cx - 24, baseY - 82);
-  ctx.lineTo(cx + 28, baseY - 24);
-  ctx.lineTo(cx + 16, baseY - 14);
-  ctx.lineTo(cx - 32, baseY - 70);
-  ctx.closePath();
-  ctx.fillStyle = '#d63636';
-  ctx.fill();
-  ctx.strokeStyle = GOLD_MID;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  // Parchemin officiel dans la patte droite
-  drawRoundedRect(ctx, cx + 28, baseY - 58, 14, 28, 4);
-  ctx.fillStyle = CREAM_HIGHLIGHT;
-  ctx.fill();
-  ctx.strokeStyle = INK_COLOR;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  drawInkEllipse(ctx, cx + 32, baseY - 44, 9, 8, '#d4cbc0', 3.2);
-
-  // Tête de chat gris-crème distingué
-  const hy = baseY - 110;
-  // Oreilles
-  ctx.beginPath();
-  ctx.moveTo(cx - 28, hy - 14);
-  ctx.lineTo(cx - 34, hy - 42);
-  ctx.lineTo(cx - 10, hy - 22);
-  ctx.moveTo(cx + 28, hy - 14);
-  ctx.lineTo(cx + 34, hy - 42);
-  ctx.lineTo(cx + 10, hy - 22);
-  ctx.fillStyle = '#c9bfb3';
-  ctx.fill();
-  ctx.strokeStyle = INK_COLOR;
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  drawInkEllipse(ctx, cx, hy, 35, 30, '#ded6cc', 4.5);
-
-  // Haut-de-forme majestueux avec ruban doré !
-  drawInkEllipse(ctx, cx, hy - 24, 42, 9, '#2b2433', 4);
-  drawRoundedRect(ctx, cx - 23, hy - 66, 46, 44, 6);
-  ctx.fillStyle = '#382f42';
-  ctx.fill();
-  ctx.strokeStyle = INK_COLOR;
-  ctx.lineWidth = 4;
-  ctx.stroke();
-  // Ruban bordeaux & boucle or
-  ctx.fillStyle = '#c93636';
-  ctx.fillRect(cx - 21, hy - 34, 42, 9);
-  ctx.fillStyle = GOLD_MID;
-  ctx.fillRect(cx - 6, hy - 35, 12, 11);
-
-  // Yeux + monocle doré !
-  drawInkEllipse(ctx, cx - 12, hy - 2, 5.5, 6.5, '#2b1e16', 2);
-  drawInkEllipse(ctx, cx + 12, hy - 2, 5.5, 6.5, '#2b1e16', 2);
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(cx - 13, hy - 4, 2, 0, Math.PI * 2);
-  ctx.arc(cx + 11, hy - 4, 2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Monocle
-  ctx.beginPath();
-  ctx.arc(cx + 12, hy - 2, 11, 0, Math.PI * 2);
-  ctx.strokeStyle = GOLD_MID;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx + 22, hy + 2);
-  ctx.quadraticCurveTo(cx + 28, hy + 18, cx + 22, hy + 30);
-  ctx.strokeStyle = GOLD_MID;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  // ÉNORME MOUSTACHE BLANCHE EN GUIDON (signature du Maire Moustache !)
-  ctx.beginPath();
-  ctx.moveTo(cx, hy + 9);
-  ctx.bezierCurveTo(cx - 16, hy + 2, cx - 44, hy + 26, cx - 46, hy + 10);
-  ctx.bezierCurveTo(cx - 48, hy + 30, cx - 14, hy + 32, cx, hy + 18);
-  ctx.bezierCurveTo(cx + 14, hy + 32, cx + 48, hy + 30, cx + 46, hy + 10);
-  ctx.bezierCurveTo(cx + 44, hy + 26, cx + 16, hy + 2, cx, hy + 9);
-  ctx.closePath();
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = '#4e291b';
   ctx.fill();
   ctx.strokeStyle = INK_COLOR;
   ctx.lineWidth = 3.5;
   ctx.stroke();
 
-  // Petit nez rose au-dessus de la moustache
-  drawInkEllipse(ctx, cx, hy + 7, 5, 3.8, '#d96675', 2);
+  // Ruban blanc noué au sommet de la queue-de-cheval
+  drawInkEllipse(ctx, cx - 4, hy - 42, 16, 8, '#f0f4f8', 3);
+
+  // Épaules & buste kunoichi rouge carmin bordé de blanc
+  drawInkEllipse(ctx, cx, hy + 64, 44, 28, '#f4d2be', 3.5);
+  ctx.beginPath();
+  ctx.moveTo(cx - 24, hy + 34);
+  ctx.lineTo(cx - 36, hy + 96);
+  ctx.lineTo(cx + 36, hy + 96);
+  ctx.lineTo(cx + 24, hy + 34);
+  ctx.lineTo(cx, hy + 72);
+  ctx.closePath();
+  ctx.fillStyle = '#c41e28';
+  ctx.fill();
+  ctx.strokeStyle = '#f2f5f8';
+  ctx.lineWidth = 5;
+  ctx.stroke();
+
+  // Cou & visage fin
+  drawRoundedRect(ctx, cx - 10, hy + 16, 20, 22, 6);
+  ctx.fillStyle = '#ebc2ab';
+  ctx.fill();
+  drawInkEllipse(ctx, cx, hy, 27, 31, '#f7d8c4', 3.5);
+
+  // Chevelure brune et mèches encadrant le visage
+  ctx.beginPath();
+  ctx.moveTo(cx - 28, hy - 6);
+  ctx.bezierCurveTo(cx - 30, hy - 38, cx + 30, hy - 38, cx + 28, hy - 6);
+  ctx.bezierCurveTo(cx + 30, hy + 14, cx + 22, hy + 28, cx + 17, hy + 32);
+  ctx.bezierCurveTo(cx + 20, hy + 8, cx + 16, hy - 14, cx, hy - 16);
+  ctx.bezierCurveTo(cx - 16, hy - 14, cx - 20, hy + 8, cx - 17, hy + 32);
+  ctx.bezierCurveTo(cx - 22, hy + 28, cx - 30, hy + 14, cx - 28, hy - 6);
+  ctx.closePath();
+  ctx.fillStyle = '#5c3121';
+  ctx.fill();
+  ctx.strokeStyle = INK_COLOR;
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+
+  // Sourcils arqués, grands yeux noisette/ambre expressifs et lèvres
+  ctx.strokeStyle = '#33180e';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(cx - 18, hy - 8);
+  ctx.quadraticCurveTo(cx - 11, hy - 12, cx - 5, hy - 7);
+  ctx.moveTo(cx + 5, hy - 7);
+  ctx.quadraticCurveTo(cx + 11, hy - 12, cx + 18, hy - 8);
+  ctx.stroke();
+
+  drawInkEllipse(ctx, cx - 11, hy - 1, 5.2, 4.2, '#4a2315', 1.8);
+  drawInkEllipse(ctx, cx + 11, hy - 1, 5.2, 4.2, '#4a2315', 1.8);
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(cx - 12, hy - 2, 1.7, 0, Math.PI * 2);
+  ctx.arc(cx + 10, hy - 2, 1.7, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sourire doux
+  ctx.beginPath();
+  ctx.moveTo(cx - 6, hy + 16);
+  ctx.quadraticCurveTo(cx, hy + 20, cx + 6, hy + 16);
+  ctx.strokeStyle = '#c85a53';
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
 }
 
 export function drawNpcCanvas(npcId: string): HTMLCanvasElement {
@@ -1419,9 +1366,10 @@ export function drawSpeakerPortraitDataUrl(
   if (hdImg) {
     const { cellW: srcW, cellH: srcH } = getFirstFrameSizeForPortrait(portraitId, hdImg);
     if (portraitId === 'miaou_sprit') {
-      ctx.drawImage(hdImg, srcW * 0.06, srcH * 0.04, srcW * 0.88, srcH * 0.88, 6, 6, size - 12, size - 12);
+      ctx.drawImage(hdImg, srcW * 0.04, srcH * 0.04, srcW * 0.92, srcH * 0.92, 4, 4, size - 8, size - 8);
+    } else if (portraitId === 'mayor_moustache') {
+      ctx.drawImage(hdImg, 0, 0, srcW, srcH * 0.88, 0, 2, size, size - 2);
     } else if (
-      portraitId === 'mayor_moustache' ||
       portraitId === 'kit_chat' ||
       portraitId === 'innkeeper'
     ) {
