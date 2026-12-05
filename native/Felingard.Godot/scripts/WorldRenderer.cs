@@ -51,7 +51,7 @@ public sealed partial class WorldRenderer : Node3D
         if (shader != null)
         {
             _oceanMat = new ShaderMaterial { Shader = shader };
-            var islandArr = new global::Godot.Collections.Array<Vector4>();
+            var islandArr = new global::Godot.Collections.Array();
             foreach (string id in GameConstants.AllIslandIds)
             {
                 if (db.IslandsFile.CoastProfiles.TryGetValue(id, out var p))

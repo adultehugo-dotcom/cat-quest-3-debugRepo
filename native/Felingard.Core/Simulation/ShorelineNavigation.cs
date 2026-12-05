@@ -15,7 +15,7 @@ public readonly record struct ShorelineSample(
     string CoastKind,
     bool IsAccessibleShore);
 
-public readonly record struct HullControlPoint(string Tag, double X, double Z, double LocalRight, double LocalAft);
+public readonly record struct HullControlPoint(int TagId, double X, double Z, double LocalRight, double LocalAft);
 
 public readonly record struct BoatAnchorage(Vec2 Position, double Angle);
 
@@ -317,20 +317,20 @@ public sealed class ShorelineNavigation
         double cos = System.Math.Cos(angle);
         double sin = System.Math.Sin(angle);
 
-        HullControlPoint Make(string tag, double r, double a) =>
-            new(tag, x + r * cos + a * sin, z - r * sin + a * cos, r, a);
+        HullControlPoint Make(int tagId, double r, double a) =>
+            new(tagId, x + r * cos + a * sin, z - r * sin + a * cos, r, a);
 
-        buffer[0] = Make("bow", 0, -l);
-        buffer[1] = Make("bow_starboard", bowW, -l * 0.72);
-        buffer[2] = Make("bow_port", -bowW, -l * 0.72);
-        buffer[3] = Make("fore_starboard", w * 0.9, -l * 0.25);
-        buffer[4] = Make("fore_port", -w * 0.9, -l * 0.25);
-        buffer[5] = Make("aft_starboard", w, l * 0.3);
-        buffer[6] = Make("aft_port", -w, l * 0.3);
-        buffer[7] = Make("stern_starboard", sternW, l * 0.85);
-        buffer[8] = Make("stern_port", -sternW, l * 0.85);
-        buffer[9] = Make("stern", 0, l);
-        buffer[10] = Make("center", 0, 0);
+        buffer[0] = Make(0, 0, -l);
+        buffer[1] = Make(1, bowW, -l * 0.72);
+        buffer[2] = Make(2, -bowW, -l * 0.72);
+        buffer[3] = Make(3, w * 0.9, -l * 0.25);
+        buffer[4] = Make(4, -w * 0.9, -l * 0.25);
+        buffer[5] = Make(5, w, l * 0.3);
+        buffer[6] = Make(6, -w, l * 0.3);
+        buffer[7] = Make(7, sternW, l * 0.85);
+        buffer[8] = Make(8, -sternW, l * 0.85);
+        buffer[9] = Make(9, 0, l);
+        buffer[10] = Make(10, 0, 0);
     }
 
     public bool IsHullEntirelyOnWater(double x, double z, double angle, ShipHullConfig? hullOpt = null, double oceanLimit = 152.0)
