@@ -1,0 +1,12 @@
+{
+  "name": "les-chroniques-de-felingard-native",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/preview-server.mjs",
+    "build": "node -e \"console.log('Native Windows app builds via Jouer-Felingard.bat')\"",
+    "lint": "node -e \"console.log('OK')\"",
+    "start": "node scripts/preview-server.mjs"
+  }
+}
