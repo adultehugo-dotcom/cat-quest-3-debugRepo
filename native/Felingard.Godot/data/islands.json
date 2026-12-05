@@ -1,0 +1,1712 @@
+{
+  "allIslandIds": [
+    "felingard",
+    "tropical",
+    "mountain",
+    "mystic",
+    "wild",
+    "archipelago",
+    "desert",
+    "volcanic"
+  ],
+  "newIslandIds": [
+    "tropical",
+    "mountain",
+    "mystic",
+    "wild",
+    "archipelago",
+    "desert",
+    "volcanic"
+  ],
+  "coastProfiles": {
+    "felingard": {
+      "id": "felingard",
+      "name": "Félingard",
+      "centerX": 0,
+      "centerZ": 0,
+      "baseRadius": 52.5,
+      "defaultAnchorageAngle": 1.5707963267948966,
+      "blockedArcs": [
+        {
+          "startAngle": -1.78,
+          "endAngle": -1.08,
+          "kind": "cliff",
+          "cliffHeight": 2.35
+        }
+      ]
+    },
+    "tropical": {
+      "id": "tropical",
+      "name": "Côte des Corsaires & Lagons",
+      "centerX": 92,
+      "centerZ": 48,
+      "baseRadius": 28,
+      "defaultAnchorageAngle": -2.66,
+      "blockedArcs": []
+    },
+    "mountain": {
+      "id": "mountain",
+      "name": "Pics de Griffe-de-Roc",
+      "centerX": 75,
+      "centerZ": -85,
+      "baseRadius": 26,
+      "defaultAnchorageAngle": 2.3,
+      "blockedArcs": [
+        {
+          "startAngle": -2.45,
+          "endAngle": 1.45,
+          "kind": "cliff",
+          "cliffHeight": 3.1
+        }
+      ]
+    },
+    "mystic": {
+      "id": "mystic",
+      "name": "Marais des Moustaches Brumeuses",
+      "centerX": -80,
+      "centerZ": 60,
+      "baseRadius": 24,
+      "defaultAnchorageAngle": -0.64,
+      "blockedArcs": [
+        {
+          "startAngle": 1.85,
+          "endAngle": 2.85,
+          "kind": "rocks",
+          "cliffHeight": 2
+        }
+      ]
+    },
+    "wild": {
+      "id": "wild",
+      "name": "Terres des Griffes Sauvages",
+      "centerX": -95,
+      "centerZ": -75,
+      "baseRadius": 30,
+      "defaultAnchorageAngle": 0.67,
+      "blockedArcs": [
+        {
+          "startAngle": -2.95,
+          "endAngle": -1.85,
+          "kind": "rocks",
+          "cliffHeight": 2.2
+        }
+      ]
+    },
+    "archipelago": {
+      "id": "archipelago",
+      "name": "Archipel des Moustaches",
+      "centerX": 18,
+      "centerZ": -108,
+      "baseRadius": 18,
+      "defaultAnchorageAngle": 1.74,
+      "blockedArcs": []
+    },
+    "desert": {
+      "id": "desert",
+      "name": "Désert des Dunes Dorées & Oasis",
+      "centerX": 6,
+      "centerZ": 106,
+      "baseRadius": 24,
+      "defaultAnchorageAngle": -1.5707963267948966,
+      "blockedArcs": [
+        {
+          "startAngle": 1.15,
+          "endAngle": 2.05,
+          "kind": "rocks",
+          "cliffHeight": 2.1
+        }
+      ]
+    },
+    "volcanic": {
+      "id": "volcanic",
+      "name": "Terres Volcaniques de Drak-Miaou",
+      "centerX": 112,
+      "centerZ": -20,
+      "baseRadius": 23,
+      "defaultAnchorageAngle": 3.141592653589793,
+      "blockedArcs": [
+        {
+          "startAngle": -0.95,
+          "endAngle": 0.95,
+          "kind": "cliff",
+          "cliffHeight": 3
+        }
+      ]
+    }
+  },
+  "newIslands": {
+    "tropical": {
+      "id": "tropical",
+      "name": "Côte des Corsaires & Lagons",
+      "biome": "tropical",
+      "centerX": 92,
+      "centerZ": 48,
+      "radius": 28,
+      "description": "Lagons turquoise, palmiers, phare corsaire et criques aux trésors.",
+      "radiusOffset": -1.6,
+      "macroCount": 650,
+      "props": [
+        {
+          "id": "tropical_prop_1",
+          "kind": "palm_tree",
+          "x": 101.73666395005375,
+          "z": 50.279775235351885,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "tropical_prop_2",
+          "kind": "flower_patch",
+          "x": 102.93846606677411,
+          "z": 58.26401286564038,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "tropical_prop_3",
+          "kind": "rock",
+          "x": 94.8939887062935,
+          "z": 57.57208594653463,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "tropical_prop_4",
+          "kind": "palm_tree",
+          "x": 88.58033714697217,
+          "z": 62.60499592508062,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "tropical_prop_5",
+          "kind": "flower_patch",
+          "x": 85.15732475623975,
+          "z": 55.29231071118274,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "tropical_prop_6",
+          "kind": "rock",
+          "x": 77.64187108019806,
+          "z": 52.34098305944024,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "tropical_prop_7",
+          "kind": "palm_tree",
+          "x": 82.26333604994625,
+          "z": 45.720224764648115,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "tropical_prop_8",
+          "kind": "flower_patch",
+          "x": 81.06153393322589,
+          "z": 37.73598713435962,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "tropical_prop_9",
+          "kind": "rock",
+          "x": 89.1060112937065,
+          "z": 38.42791405346537,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "tropical_prop_10",
+          "kind": "palm_tree",
+          "x": 95.41966285302783,
+          "z": 33.39500407491938,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "tropical_prop_11",
+          "kind": "flower_patch",
+          "x": 98.84267524376025,
+          "z": 40.707689288817264,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "tropical_prop_12",
+          "kind": "rock",
+          "x": 106.35812891980194,
+          "z": 43.65901694055975,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "tropical_lighthouse",
+          "kind": "tower",
+          "x": 102,
+          "z": 58,
+          "scale": 1.3,
+          "collidable": true,
+          "colliderRadius": 1.6
+        },
+        {
+          "id": "tropical_bonfire",
+          "kind": "bonfire",
+          "x": 89,
+          "z": 53,
+          "scale": 1,
+          "collidable": false
+        },
+        {
+          "id": "tropical_bush_1",
+          "kind": "bush",
+          "x": 86,
+          "z": 54,
+          "scale": 1.05,
+          "collidable": false
+        },
+        {
+          "id": "tropical_barrel_1",
+          "kind": "barrel",
+          "x": 83,
+          "z": 46,
+          "scale": 0.95,
+          "collidable": false
+        },
+        {
+          "id": "tropical_barrel_2",
+          "kind": "barrel",
+          "x": 85,
+          "z": 44,
+          "scale": 1,
+          "collidable": false
+        }
+      ],
+      "camps": [
+        {
+          "id": "tropical_camp",
+          "biome": "tropical",
+          "centerX": 103,
+          "centerZ": 40,
+          "spawns": [
+            {
+              "id": "tropical_enemy_1",
+              "typeId": "corsair_crab",
+              "x": 101,
+              "z": 41
+            },
+            {
+              "id": "tropical_enemy_2",
+              "typeId": "corsair_crab",
+              "x": 103.3,
+              "z": 39.4
+            },
+            {
+              "id": "tropical_enemy_3",
+              "typeId": "mouse_goblin",
+              "x": 105.6,
+              "z": 41
+            }
+          ]
+        },
+        {
+          "id": "tropical_camp_south",
+          "biome": "tropical",
+          "centerX": 88,
+          "centerZ": 58,
+          "spawns": [
+            {
+              "id": "tropical_south_enemy_1",
+              "typeId": "corsair_crab",
+              "x": 86,
+              "z": 59
+            },
+            {
+              "id": "tropical_south_enemy_2",
+              "typeId": "fishbone_skeleton",
+              "x": 88.3,
+              "z": 57.4
+            },
+            {
+              "id": "tropical_south_enemy_3",
+              "typeId": "mimic",
+              "x": 90.6,
+              "z": 59
+            }
+          ]
+        }
+      ],
+      "chests": [
+        {
+          "id": "chest_tropical_shore",
+          "zoneId": "overworld",
+          "x": 82,
+          "z": 43,
+          "tier": "rare",
+          "label": "Ouvrir le coffre de l’île",
+          "loot": {
+            "gold": 90,
+            "guaranteedItemId": "claws_lynx",
+            "rarityWeights": {
+              "common": 0.3,
+              "rare": 0.55,
+              "epic": 0.15
+            }
+          }
+        },
+        {
+          "id": "chest_tropical_lighthouse",
+          "zoneId": "overworld",
+          "x": 100,
+          "z": 55,
+          "tier": "epic",
+          "label": "Ouvrir le coffre de l’île",
+          "loot": {
+            "gold": 140,
+            "guaranteedItemId": "helm_knight",
+            "rarityWeights": {
+              "common": 0.3,
+              "rare": 0.55,
+              "epic": 0.15
+            }
+          }
+        }
+      ],
+      "dungeonPortals": [
+        {
+          "id": "portal_corsair_cove",
+          "label": "Entrer — Crique des Corsaires (Niv. 5)",
+          "shortLabel": "Niv. 5",
+          "x": 92,
+          "z": 36,
+          "radius": 3.1,
+          "targetZoneId": "dungeon_corsair_cove",
+          "targetSpawn": {
+            "x": 0,
+            "z": 19.5
+          },
+          "recommendedLevel": 5,
+          "requiresRunicKey": false
+        }
+      ]
+    },
+    "mountain": {
+      "id": "mountain",
+      "name": "Pics de Griffe-de-Roc",
+      "biome": "mountain",
+      "centerX": 75,
+      "centerZ": -85,
+      "radius": 26,
+      "description": "Sommets enneigés, sapins givrés et forges naines taillées dans la glace.",
+      "radiusOffset": -1.6,
+      "macroCount": 550,
+      "props": [
+        {
+          "id": "mountain_prop_1",
+          "kind": "snow_pine",
+          "x": 84.73666395005375,
+          "z": -82.72022476464812,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mountain_prop_2",
+          "kind": "snow_rock",
+          "x": 85.93846606677411,
+          "z": -74.73598713435962,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "mountain_prop_3",
+          "kind": "flower_patch",
+          "x": 77.8939887062935,
+          "z": -75.42791405346537,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mountain_prop_4",
+          "kind": "snow_pine",
+          "x": 71.58033714697217,
+          "z": -70.39500407491937,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mountain_prop_5",
+          "kind": "snow_rock",
+          "x": 68.15732475623975,
+          "z": -77.70768928881725,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "mountain_prop_6",
+          "kind": "flower_patch",
+          "x": 60.64187108019806,
+          "z": -80.65901694055975,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mountain_prop_7",
+          "kind": "snow_pine",
+          "x": 65.26333604994625,
+          "z": -87.27977523535188,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mountain_prop_8",
+          "kind": "snow_rock",
+          "x": 64.06153393322589,
+          "z": -95.26401286564038,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "mountain_prop_9",
+          "kind": "flower_patch",
+          "x": 72.1060112937065,
+          "z": -94.57208594653463,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mountain_prop_10",
+          "kind": "snow_pine",
+          "x": 78.41966285302783,
+          "z": -99.60499592508063,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mountain_prop_11",
+          "kind": "snow_rock",
+          "x": 81.84267524376025,
+          "z": -92.29231071118274,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "mountain_prop_12",
+          "kind": "flower_patch",
+          "x": 89.35812891980194,
+          "z": -89.34098305944025,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mountain_bonfire_1",
+          "kind": "bonfire",
+          "x": 70,
+          "z": -83,
+          "scale": 1.05,
+          "collidable": false
+        },
+        {
+          "id": "mountain_tower_1",
+          "kind": "bell_tower",
+          "x": 82,
+          "z": -93,
+          "scale": 1.15,
+          "collidable": true,
+          "colliderRadius": 1.5
+        }
+      ],
+      "camps": [
+        {
+          "id": "mountain_camp",
+          "biome": "mountain",
+          "centerX": 86,
+          "centerZ": -93,
+          "spawns": [
+            {
+              "id": "mountain_enemy_1",
+              "typeId": "fishbone_skeleton",
+              "x": 84,
+              "z": -92
+            },
+            {
+              "id": "mountain_enemy_2",
+              "typeId": "frost_golem",
+              "x": 86.3,
+              "z": -93.6
+            },
+            {
+              "id": "mountain_enemy_3",
+              "typeId": "frost_golem",
+              "x": 88.6,
+              "z": -92
+            }
+          ]
+        },
+        {
+          "id": "mountain_camp_north",
+          "biome": "mountain",
+          "centerX": 69,
+          "centerZ": -94,
+          "spawns": [
+            {
+              "id": "mountain_north_enemy_1",
+              "typeId": "frost_golem",
+              "x": 67,
+              "z": -93
+            },
+            {
+              "id": "mountain_north_enemy_2",
+              "typeId": "thorn_wolf",
+              "x": 69.3,
+              "z": -94.6
+            },
+            {
+              "id": "mountain_north_enemy_3",
+              "typeId": "mimic",
+              "x": 71.6,
+              "z": -93
+            }
+          ]
+        }
+      ],
+      "chests": [
+        {
+          "id": "chest_mountain_shore",
+          "zoneId": "overworld",
+          "x": 65,
+          "z": -80,
+          "tier": "epic",
+          "label": "Ouvrir le coffre de l’île",
+          "loot": {
+            "gold": 180,
+            "guaranteedItemId": "hammer_frost",
+            "rarityWeights": {
+              "common": 0.3,
+              "rare": 0.55,
+              "epic": 0.15
+            }
+          }
+        }
+      ],
+      "dungeonPortals": [
+        {
+          "id": "portal_frost_forge",
+          "label": "Entrer — Forge Glaciale (Niv. 15)",
+          "shortLabel": "Niv. 15",
+          "x": 75,
+          "z": -97,
+          "radius": 3.2,
+          "targetZoneId": "dungeon_frost_forge",
+          "targetSpawn": {
+            "x": 0,
+            "z": 20
+          },
+          "recommendedLevel": 15,
+          "requiresRunicKey": false
+        }
+      ]
+    },
+    "mystic": {
+      "id": "mystic",
+      "name": "Marais des Moustaches Brumeuses",
+      "biome": "mystic",
+      "centerX": -80,
+      "centerZ": 60,
+      "radius": 24,
+      "description": "Marécages mystiques, saules tortueux, lucioles et sanctuaires engloutis.",
+      "radiusOffset": -1.6,
+      "macroCount": 600,
+      "props": [
+        {
+          "id": "mystic_prop_1",
+          "kind": "swamp_willow",
+          "x": -70.26333604994625,
+          "z": 62.279775235351885,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_2",
+          "kind": "twisted_tree",
+          "x": -69.06153393322589,
+          "z": 70.26401286564038,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_3",
+          "kind": "mushroom",
+          "x": -77.1060112937065,
+          "z": 69.57208594653463,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_4",
+          "kind": "rock",
+          "x": -83.41966285302783,
+          "z": 74.60499592508063,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "mystic_prop_5",
+          "kind": "swamp_willow",
+          "x": -86.84267524376025,
+          "z": 67.29231071118275,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_6",
+          "kind": "twisted_tree",
+          "x": -94.35812891980194,
+          "z": 64.34098305944025,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_7",
+          "kind": "mushroom",
+          "x": -89.73666395005375,
+          "z": 57.720224764648115,
+          "scale": 0.85,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_8",
+          "kind": "rock",
+          "x": -90.93846606677411,
+          "z": 49.73598713435962,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "mystic_prop_9",
+          "kind": "swamp_willow",
+          "x": -82.8939887062935,
+          "z": 50.42791405346537,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_10",
+          "kind": "twisted_tree",
+          "x": -76.58033714697217,
+          "z": 45.39500407491938,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_11",
+          "kind": "mushroom",
+          "x": -73.15732475623975,
+          "z": 52.707689288817264,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "mystic_prop_12",
+          "kind": "rock",
+          "x": -65.64187108019806,
+          "z": 55.65901694055975,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "mystic_gazebo",
+          "kind": "gazebo",
+          "x": -86,
+          "z": 66,
+          "scale": 1.1,
+          "collidable": true,
+          "colliderRadius": 1.4
+        }
+      ],
+      "camps": [
+        {
+          "id": "mystic_camp",
+          "biome": "mystic",
+          "centerX": -69,
+          "centerZ": 52,
+          "spawns": [
+            {
+              "id": "mystic_enemy_1",
+              "typeId": "swamp_toad",
+              "x": -71,
+              "z": 53
+            },
+            {
+              "id": "mystic_enemy_2",
+              "typeId": "swamp_toad",
+              "x": -68.7,
+              "z": 51.4
+            },
+            {
+              "id": "mystic_enemy_3",
+              "typeId": "fishbone_skeleton",
+              "x": -66.4,
+              "z": 53
+            }
+          ]
+        },
+        {
+          "id": "mystic_camp_west",
+          "biome": "mystic",
+          "centerX": -87,
+          "centerZ": 54,
+          "spawns": [
+            {
+              "id": "mystic_west_enemy_1",
+              "typeId": "swamp_toad",
+              "x": -89,
+              "z": 55
+            },
+            {
+              "id": "mystic_west_enemy_2",
+              "typeId": "mouse_goblin",
+              "x": -86.7,
+              "z": 53.4
+            },
+            {
+              "id": "mystic_west_enemy_3",
+              "typeId": "mimic",
+              "x": -84.4,
+              "z": 55
+            }
+          ]
+        }
+      ],
+      "chests": [
+        {
+          "id": "chest_mystic_shore",
+          "zoneId": "overworld",
+          "x": -70,
+          "z": 55,
+          "tier": "rare",
+          "label": "Ouvrir le coffre de l’île",
+          "loot": {
+            "gold": 135,
+            "guaranteedItemId": "staff_ember",
+            "rarityWeights": {
+              "common": 0.3,
+              "rare": 0.55,
+              "epic": 0.15
+            }
+          }
+        }
+      ],
+      "dungeonPortals": [
+        {
+          "id": "portal_sunken_sanctum",
+          "label": "Entrer — Sanctuaire Englouti (Niv. 8)",
+          "shortLabel": "Niv. 8",
+          "x": -82,
+          "z": 49,
+          "radius": 3.1,
+          "targetZoneId": "dungeon_sunken_sanctum",
+          "targetSpawn": {
+            "x": 0,
+            "z": 19.5
+          },
+          "recommendedLevel": 8,
+          "requiresRunicKey": false
+        }
+      ]
+    },
+    "wild": {
+      "id": "wild",
+      "name": "Terres des Griffes Sauvages",
+      "biome": "wild",
+      "centerX": -95,
+      "centerZ": -75,
+      "radius": 30,
+      "description": "Une jungle dense et inexplorée où la nature règne en maître.",
+      "radiusOffset": -1.6,
+      "macroCount": 700,
+      "props": [
+        {
+          "id": "wild_prop_1",
+          "kind": "twisted_tree",
+          "x": -85.26333604994625,
+          "z": -72.72022476464812,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_2",
+          "kind": "oak_tree",
+          "x": -84.06153393322589,
+          "z": -64.73598713435962,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_3",
+          "kind": "mushroom",
+          "x": -92.1060112937065,
+          "z": -65.42791405346537,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_4",
+          "kind": "twisted_tree",
+          "x": -98.41966285302783,
+          "z": -60.39500407491938,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_5",
+          "kind": "oak_tree",
+          "x": -101.84267524376025,
+          "z": -67.70768928881725,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_6",
+          "kind": "mushroom",
+          "x": -109.35812891980194,
+          "z": -70.65901694055975,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_7",
+          "kind": "twisted_tree",
+          "x": -104.73666395005375,
+          "z": -77.27977523535188,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_8",
+          "kind": "oak_tree",
+          "x": -105.93846606677411,
+          "z": -85.26401286564038,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_9",
+          "kind": "mushroom",
+          "x": -97.8939887062935,
+          "z": -84.57208594653463,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_10",
+          "kind": "twisted_tree",
+          "x": -91.58033714697217,
+          "z": -89.60499592508063,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_11",
+          "kind": "oak_tree",
+          "x": -88.15732475623975,
+          "z": -82.29231071118274,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_prop_12",
+          "kind": "mushroom",
+          "x": -80.64187108019806,
+          "z": -79.34098305944025,
+          "scale": 1.17,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "wild_bush_1",
+          "kind": "bush",
+          "x": -89,
+          "z": -69,
+          "scale": 1.1,
+          "collidable": false
+        }
+      ],
+      "camps": [
+        {
+          "id": "wild_camp",
+          "biome": "wild",
+          "centerX": -84,
+          "centerZ": -83,
+          "spawns": [
+            {
+              "id": "wild_enemy_1",
+              "typeId": "thorn_wolf",
+              "x": -86,
+              "z": -82
+            },
+            {
+              "id": "wild_enemy_2",
+              "typeId": "thorn_wolf",
+              "x": -83.7,
+              "z": -83.6
+            },
+            {
+              "id": "wild_enemy_3",
+              "typeId": "mouse_goblin",
+              "x": -81.4,
+              "z": -82
+            },
+            {
+              "id": "wild_enemy_4",
+              "typeId": "mimic",
+              "x": -79.1,
+              "z": -83.6
+            }
+          ]
+        }
+      ],
+      "chests": [
+        {
+          "id": "chest_wild_shore",
+          "zoneId": "overworld",
+          "x": -85,
+          "z": -70,
+          "tier": "rare",
+          "label": "Ouvrir le coffre de l’île",
+          "loot": {
+            "gold": 90,
+            "guaranteedItemId": "bow_hunter",
+            "rarityWeights": {
+              "common": 0.3,
+              "rare": 0.55,
+              "epic": 0.15
+            }
+          }
+        }
+      ]
+    },
+    "archipelago": {
+      "id": "archipelago",
+      "name": "Archipel des Moustaches",
+      "biome": "wild",
+      "centerX": 18,
+      "centerZ": -108,
+      "radius": 18,
+      "description": "Un groupe d'îles petites et verdoyantes reliant le monde.",
+      "radiusOffset": -1.6,
+      "macroCount": 400,
+      "props": [
+        {
+          "id": "archipelago_prop_1",
+          "kind": "oak_tree",
+          "x": 26.762997555048372,
+          "z": -105.94820228818331,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "archipelago_prop_2",
+          "kind": "flower_patch",
+          "x": 27.11538838897843,
+          "z": -99.44665594529968,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "archipelago_prop_3",
+          "kind": "rock",
+          "x": 20.604589835664147,
+          "z": -99.38512264811884,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "archipelago_prop_4",
+          "kind": "oak_tree",
+          "x": 15.150280955810146,
+          "z": -95.82917006243281,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "archipelago_prop_5",
+          "kind": "flower_patch",
+          "x": 11.841592280615775,
+          "z": -101.43692035993553,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "archipelago_prop_6",
+          "kind": "rock",
+          "x": 6.034892566831717,
+          "z": -104.38251411713313,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "archipelago_prop_7",
+          "kind": "oak_tree",
+          "x": 9.237002444951626,
+          "z": -110.05179771181669,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "archipelago_prop_8",
+          "kind": "flower_patch",
+          "x": 8.884611611021574,
+          "z": -116.55334405470032,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "archipelago_prop_9",
+          "kind": "rock",
+          "x": 15.395410164335853,
+          "z": -116.61487735188116,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "archipelago_prop_10",
+          "kind": "oak_tree",
+          "x": 20.849719044189857,
+          "z": -120.17082993756719,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "archipelago_prop_11",
+          "kind": "flower_patch",
+          "x": 24.15840771938423,
+          "z": -114.56307964006447,
+          "scale": 1.01,
+          "collidable": false,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "archipelago_prop_12",
+          "kind": "rock",
+          "x": 29.965107433168285,
+          "z": -111.61748588286687,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        }
+      ],
+      "camps": [
+        {
+          "id": "archipelago_camp",
+          "biome": "wild",
+          "centerX": 29,
+          "centerZ": -116,
+          "spawns": [
+            {
+              "id": "archipelago_enemy_1",
+              "typeId": "slime_yarn",
+              "x": 27,
+              "z": -115
+            },
+            {
+              "id": "archipelago_enemy_2",
+              "typeId": "mouse_goblin",
+              "x": 28.5,
+              "z": -116.6
+            }
+          ]
+        }
+      ],
+      "chests": [
+        {
+          "id": "chest_archipelago_shore",
+          "zoneId": "overworld",
+          "x": 11,
+          "z": -103,
+          "tier": "rare",
+          "label": "Ouvrir le coffre de l’île",
+          "loot": {
+            "gold": 90,
+            "guaranteedItemId": "spear_fishbone",
+            "rarityWeights": {
+              "common": 0.3,
+              "rare": 0.55,
+              "epic": 0.15
+            }
+          }
+        }
+      ]
+    },
+    "desert": {
+      "id": "desert",
+      "name": "Désert des Dunes Dorées & Oasis",
+      "biome": "desert",
+      "centerX": 6,
+      "centerZ": 106,
+      "radius": 24,
+      "description": "Dunes dorées brûlantes, cactus géants, oasis cristalline et tombeau du Sphinx.",
+      "radiusOffset": -1.6,
+      "macroCount": 580,
+      "props": [
+        {
+          "id": "desert_prop_1",
+          "kind": "cactus",
+          "x": 15.73666395005375,
+          "z": 108.27977523535188,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "desert_prop_2",
+          "kind": "palm_tree",
+          "x": 16.938466066774115,
+          "z": 116.26401286564038,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "desert_prop_3",
+          "kind": "rock",
+          "x": 8.893988706293497,
+          "z": 115.57208594653463,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "desert_prop_4",
+          "kind": "cactus",
+          "x": 2.580337146972175,
+          "z": 120.60499592508063,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "desert_prop_5",
+          "kind": "palm_tree",
+          "x": -0.8426752437602509,
+          "z": 113.29231071118275,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "desert_prop_6",
+          "kind": "rock",
+          "x": -8.35812891980194,
+          "z": 110.34098305944025,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "desert_prop_7",
+          "kind": "cactus",
+          "x": -3.7366639500537495,
+          "z": 103.72022476464812,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "desert_prop_8",
+          "kind": "palm_tree",
+          "x": -4.938466066774112,
+          "z": 95.73598713435962,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "desert_prop_9",
+          "kind": "rock",
+          "x": 3.1060112937065045,
+          "z": 96.42791405346537,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "desert_prop_10",
+          "kind": "cactus",
+          "x": 9.41966285302783,
+          "z": 91.39500407491937,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "desert_prop_11",
+          "kind": "palm_tree",
+          "x": 12.842675243760256,
+          "z": 98.70768928881726,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "desert_prop_12",
+          "kind": "rock",
+          "x": 20.358128919801942,
+          "z": 101.65901694055975,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "desert_well",
+          "kind": "well",
+          "x": 3,
+          "z": 108,
+          "scale": 1.15,
+          "collidable": true,
+          "colliderRadius": 1
+        },
+        {
+          "id": "desert_market",
+          "kind": "market_stand",
+          "x": 11,
+          "z": 110,
+          "scale": 1.05,
+          "collidable": true,
+          "colliderRadius": 1.2
+        },
+        {
+          "id": "desert_bonfire",
+          "kind": "bonfire",
+          "x": 1,
+          "z": 103,
+          "scale": 1,
+          "collidable": false
+        }
+      ],
+      "camps": [
+        {
+          "id": "desert_camp",
+          "biome": "desert",
+          "centerX": 15,
+          "centerZ": 101,
+          "spawns": [
+            {
+              "id": "desert_enemy_1",
+              "typeId": "dune_viper",
+              "x": 13,
+              "z": 102
+            },
+            {
+              "id": "desert_enemy_2",
+              "typeId": "dune_viper",
+              "x": 15.3,
+              "z": 100.4
+            },
+            {
+              "id": "desert_enemy_3",
+              "typeId": "dune_viper",
+              "x": 17.6,
+              "z": 102
+            }
+          ]
+        },
+        {
+          "id": "desert_camp_oasis",
+          "biome": "desert",
+          "centerX": -2,
+          "centerZ": 112,
+          "spawns": [
+            {
+              "id": "desert_oasis_enemy_1",
+              "typeId": "dune_viper",
+              "x": -4,
+              "z": 113
+            },
+            {
+              "id": "desert_oasis_enemy_2",
+              "typeId": "fishbone_skeleton",
+              "x": -1.7000000000000002,
+              "z": 111.4
+            },
+            {
+              "id": "desert_oasis_enemy_3",
+              "typeId": "mimic",
+              "x": 0.5999999999999996,
+              "z": 113
+            }
+          ]
+        }
+      ],
+      "chests": [
+        {
+          "id": "chest_desert_oasis",
+          "zoneId": "overworld",
+          "x": -4,
+          "z": 111,
+          "tier": "epic",
+          "label": "Ouvrir le coffre de l’île",
+          "loot": {
+            "gold": 210,
+            "guaranteedItemId": "crossbow_storm",
+            "rarityWeights": {
+              "common": 0.3,
+              "rare": 0.55,
+              "epic": 0.15
+            }
+          }
+        }
+      ],
+      "dungeonPortals": [
+        {
+          "id": "portal_sphinx_tomb",
+          "label": "Entrer — Tombeau du Sphinx (Niv. 11)",
+          "shortLabel": "Niv. 11",
+          "x": 6,
+          "z": 118,
+          "radius": 3.2,
+          "targetZoneId": "dungeon_sphinx_tomb",
+          "targetSpawn": {
+            "x": 0,
+            "z": 20
+          },
+          "recommendedLevel": 11,
+          "requiresRunicKey": false
+        }
+      ]
+    },
+    "volcanic": {
+      "id": "volcanic",
+      "name": "Terres Volcaniques de Drak-Miaou",
+      "biome": "volcanic",
+      "centerX": 112,
+      "centerZ": -20,
+      "radius": 23,
+      "description": "Caldeira de basalte, braises ardentes et avant-garde draconique de Drak-Miaou.",
+      "radiusOffset": -1.6,
+      "macroCount": 560,
+      "props": [
+        {
+          "id": "volcanic_prop_1",
+          "kind": "rock",
+          "x": 121.73666395005375,
+          "z": -17.720224764648115,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "volcanic_prop_2",
+          "kind": "twisted_tree",
+          "x": 122.93846606677411,
+          "z": -9.735987134359622,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "volcanic_prop_3",
+          "kind": "bonfire",
+          "x": 114.8939887062935,
+          "z": -10.427914053465374,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "volcanic_prop_4",
+          "kind": "rock",
+          "x": 108.58033714697217,
+          "z": -5.3950040749193775,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "volcanic_prop_5",
+          "kind": "twisted_tree",
+          "x": 105.15732475623975,
+          "z": -12.707689288817257,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "volcanic_prop_6",
+          "kind": "bonfire",
+          "x": 97.64187108019806,
+          "z": -15.659016940559757,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "volcanic_prop_7",
+          "kind": "rock",
+          "x": 102.26333604994625,
+          "z": -22.279775235351885,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "volcanic_prop_8",
+          "kind": "twisted_tree",
+          "x": 101.06153393322589,
+          "z": -30.26401286564038,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "volcanic_prop_9",
+          "kind": "bonfire",
+          "x": 109.1060112937065,
+          "z": -29.572085946534628,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "volcanic_prop_10",
+          "kind": "rock",
+          "x": 115.41966285302783,
+          "z": -34.60499592508062,
+          "scale": 0.85,
+          "collidable": true,
+          "colliderRadius": 0.75
+        },
+        {
+          "id": "volcanic_prop_11",
+          "kind": "twisted_tree",
+          "x": 118.84267524376025,
+          "z": -27.29231071118274,
+          "scale": 1.01,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "volcanic_prop_12",
+          "kind": "bonfire",
+          "x": 126.35812891980194,
+          "z": -24.340983059440244,
+          "scale": 1.17,
+          "collidable": true,
+          "colliderRadius": 0.9
+        },
+        {
+          "id": "volcanic_tower",
+          "kind": "tower",
+          "x": 118,
+          "z": -26,
+          "scale": 1.35,
+          "collidable": true,
+          "colliderRadius": 1.6
+        },
+        {
+          "id": "volcanic_bonfire_center",
+          "kind": "bonfire",
+          "x": 112,
+          "z": -20,
+          "scale": 1.35,
+          "collidable": false
+        }
+      ],
+      "camps": [
+        {
+          "id": "volcanic_camp",
+          "biome": "volcanic",
+          "centerX": 120,
+          "centerZ": -24,
+          "spawns": [
+            {
+              "id": "volcanic_enemy_1",
+              "typeId": "obsidian_spider",
+              "x": 118,
+              "z": -23
+            },
+            {
+              "id": "volcanic_enemy_2",
+              "typeId": "obsidian_spider",
+              "x": 120.3,
+              "z": -24.6
+            },
+            {
+              "id": "volcanic_enemy_3",
+              "typeId": "lava_knight",
+              "x": 122.6,
+              "z": -23
+            }
+          ]
+        },
+        {
+          "id": "volcanic_camp_caldera",
+          "biome": "volcanic",
+          "centerX": 106,
+          "centerZ": -14,
+          "spawns": [
+            {
+              "id": "volcanic_caldera_enemy_1",
+              "typeId": "lava_knight",
+              "x": 104,
+              "z": -13
+            },
+            {
+              "id": "volcanic_caldera_enemy_2",
+              "typeId": "lava_knight",
+              "x": 106.3,
+              "z": -14.6
+            },
+            {
+              "id": "volcanic_caldera_enemy_3",
+              "typeId": "obsidian_spider",
+              "x": 108.6,
+              "z": -13
+            },
+            {
+              "id": "volcanic_caldera_enemy_4",
+              "typeId": "mimic",
+              "x": 110.9,
+              "z": -14.6
+            }
+          ]
+        }
+      ],
+      "chests": [
+        {
+          "id": "chest_volcanic_caldera",
+          "zoneId": "overworld",
+          "x": 105,
+          "z": -26,
+          "tier": "golden",
+          "label": "Ouvrir le coffre de l’île",
+          "loot": {
+            "gold": 320,
+            "guaranteedItemId": "blade_dragon",
+            "rarityWeights": {
+              "common": 0.3,
+              "rare": 0.55,
+              "epic": 0.15
+            }
+          }
+        }
+      ]
+    }
+  },
+  "newIslandLabels": [
+    {
+      "text": "CÔTE DES CORSAIRES",
+      "x": 92,
+      "z": 48,
+      "rotation": 0,
+      "size": "medium",
+      "style": "land"
+    },
+    {
+      "text": "PICS DE GRIFFE-DE-ROC",
+      "x": 75,
+      "z": -85,
+      "rotation": 0,
+      "size": "medium",
+      "style": "land"
+    },
+    {
+      "text": "MARAIS DES MOUSTACHES",
+      "x": -80,
+      "z": 60,
+      "rotation": 0,
+      "size": "medium",
+      "style": "land"
+    },
+    {
+      "text": "TERRES DES GRIFFES SAUVAGES",
+      "x": -95,
+      "z": -75,
+      "rotation": 0,
+      "size": "medium",
+      "style": "land"
+    },
+    {
+      "text": "ARCHIPEL DES MOUSTACHES",
+      "x": 18,
+      "z": -108,
+      "rotation": 0,
+      "size": "small",
+      "style": "land"
+    },
+    {
+      "text": "DUNES DORÉES & OASIS",
+      "x": 6,
+      "z": 106,
+      "rotation": 0,
+      "size": "medium",
+      "style": "land"
+    },
+    {
+      "text": "TERRES VOLCANIQUES",
+      "x": 112,
+      "z": -20,
+      "rotation": 0,
+      "size": "medium",
+      "style": "land"
+    }
+  ]
+}

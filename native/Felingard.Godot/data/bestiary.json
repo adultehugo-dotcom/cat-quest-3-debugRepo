@@ -1,0 +1,826 @@
+{
+  "order": [
+    "slime_yarn",
+    "mouse_goblin",
+    "thorn_wolf",
+    "fishbone_skeleton",
+    "corsair_crab",
+    "frost_golem",
+    "swamp_toad",
+    "dune_viper",
+    "obsidian_spider",
+    "lava_knight",
+    "mimic",
+    "boss_rat_king",
+    "boss_corsair_captain",
+    "boss_swamp_hydra",
+    "boss_sand_sphinx",
+    "boss_frost_colossus",
+    "boss_dragon_claw"
+  ],
+  "enemyMaterialLabels": {
+    "gelatinous": "Gélatineux",
+    "flesh_fur": "Chair & Fourrure",
+    "bone": "Ossements",
+    "stone_ice": "Pierre & Glace",
+    "spectral": "Spectral",
+    "dragon_scales": "Écailles draconiques"
+  },
+  "statusDisplayLabels": {
+    "burn": "Brûlure",
+    "chill": "Givre",
+    "poison": "Poison",
+    "bleed": "Saignement",
+    "stun": "Étourdissement",
+    "shock": "Choc",
+    "curse": "Malédiction"
+  },
+  "entries": {
+    "slime_yarn": {
+      "typeId": "slime_yarn",
+      "portraitPath": "./assets/characters/slime_yarn.png",
+      "zoneLabel": "Plaines d’Émeraude",
+      "lockedZoneHint": "Aperçu près des Plaines d’Émeraude autour de Patte-Ville",
+      "materialSound": "gelatinous",
+      "materialLabel": "Gélatineux",
+      "sensitivities": [
+        "Feu (Flamme-ronron)",
+        "Lames tranchantes"
+      ],
+      "resistances": [
+        "Chocs contondants"
+      ],
+      "statusInflicted": [
+        "poison"
+      ],
+      "statusVulnerabilities": [
+        "burn",
+        "shock"
+      ],
+      "statusImmunities": [
+        "bleed"
+      ],
+      "skills": [
+        {
+          "id": "yarn_bounce",
+          "name": "Bond Peloteux",
+          "summary": "Bond écrasant laissant une flaque collante qui ralentit.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "slime_gel_burst",
+          "name": "Éclat Gélatineux",
+          "summary": "Éclaboussure toxique ciblée pouvant empoisonner.",
+          "elementLabel": "Poison"
+        }
+      ],
+      "lore": "Une pelote gélatineuse bondissante qui laisse des traces poisseuses sur les sentiers verdoyants."
+    },
+    "mouse_goblin": {
+      "typeId": "mouse_goblin",
+      "portraitPath": "./assets/characters/mouse_goblin.png",
+      "zoneLabel": "Plaines & Orée des Bois",
+      "lockedZoneHint": "Rôde entre les Plaines d’Émeraude et la Forêt de Moustache",
+      "materialSound": "flesh_fur",
+      "materialLabel": "Chair & Fourrure",
+      "sensitivities": [
+        "Givre",
+        "Frappes rapides"
+      ],
+      "resistances": [
+        "Poison léger"
+      ],
+      "statusInflicted": [
+        "poison"
+      ],
+      "statusVulnerabilities": [
+        "bleed",
+        "stun"
+      ],
+      "statusImmunities": [],
+      "skills": [
+        {
+          "id": "dagger_cone",
+          "name": "Coup de Dague",
+          "summary": "Entaille rapide en éventail à courte portée.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "goblin_poison_throw",
+          "name": "Dague Empoisonnée",
+          "summary": "Lancer de dague empoisonnée en ligne droite.",
+          "elementLabel": "Poison"
+        }
+      ],
+      "lore": "Pillard agile armé de dagues enduites de venin, prompt à harceler les voyageurs isolés."
+    },
+    "thorn_wolf": {
+      "typeId": "thorn_wolf",
+      "portraitPath": "./assets/characters/thorn_wolf.png",
+      "zoneLabel": "Forêt de Moustache",
+      "lockedZoneHint": "Chasse dans les clairières sombres de la Forêt de Moustache",
+      "materialSound": "flesh_fur",
+      "materialLabel": "Chair & Fourrure",
+      "sensitivities": [
+        "Feu",
+        "Foudre (Éclair-miaou)"
+      ],
+      "resistances": [
+        "Saignement léger"
+      ],
+      "statusInflicted": [
+        "bleed"
+      ],
+      "statusVulnerabilities": [
+        "burn",
+        "chill"
+      ],
+      "statusImmunities": [],
+      "skills": [
+        {
+          "id": "thorn_lunge",
+          "name": "Ruée Épineuse",
+          "summary": "Ruée féroce laissant un sillage de ronces tranchantes.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "wolf_thorn_burst",
+          "name": "Salve de Ronces",
+          "summary": "Explosion de ronces autour du loup infligeant Saignement.",
+          "elementLabel": "Physique"
+        }
+      ],
+      "lore": "Prédateur couvert d’épines sylvestres capable de déclencher des salves de ronces acérées."
+    },
+    "fishbone_skeleton": {
+      "typeId": "fishbone_skeleton",
+      "portraitPath": "./assets/characters/fishbone_skeleton.png",
+      "zoneLabel": "Grotte Fantôme & Terres Sauvages",
+      "lockedZoneHint": "Hante la Grotte Fantôme et les ruines côtières",
+      "materialSound": "bone",
+      "materialLabel": "Ossements",
+      "sensitivities": [
+        "Marteaux & Haches",
+        "Magie arcanique"
+      ],
+      "resistances": [
+        "Armes perforantes"
+      ],
+      "statusInflicted": [],
+      "statusVulnerabilities": [
+        "stun",
+        "shock"
+      ],
+      "statusImmunities": [
+        "poison",
+        "bleed"
+      ],
+      "skills": [
+        {
+          "id": "bone_slash",
+          "name": "Entaille d’Arête",
+          "summary": "Large coup d’arête tranchante en cône frontal.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "bone_throw",
+          "name": "Arête Boomerang",
+          "summary": "Arête spectrale lancée en boomerang aller-retour.",
+          "elementLabel": "Spectral"
+        }
+      ],
+      "lore": "Ancien matelot félin relevé par la magie spectrale, maniant des arêtes boomerang redoutables."
+    },
+    "frost_golem": {
+      "typeId": "frost_golem",
+      "portraitPath": "./assets/characters/frost_golem.png",
+      "zoneLabel": "Toundra de Givrepattes",
+      "lockedZoneHint": "Veille sur les étendues gelées de la Toundra de Givrepattes",
+      "materialSound": "stone_ice",
+      "materialLabel": "Pierre & Glace",
+      "sensitivities": [
+        "Feu",
+        "Brise-posture lourd (Hache / Marteau)"
+      ],
+      "resistances": [
+        "Givre",
+        "Attaques légères"
+      ],
+      "statusInflicted": [
+        "chill"
+      ],
+      "statusVulnerabilities": [
+        "burn",
+        "shock"
+      ],
+      "statusImmunities": [
+        "chill",
+        "bleed",
+        "poison"
+      ],
+      "skills": [
+        {
+          "id": "seismic_slam",
+          "name": "Frappe Sismique",
+          "summary": "Frappe lourde ébranlant le sol autour du colosse.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "frost_ring",
+          "name": "Anneau de Givre",
+          "summary": "Anneau glacial périphérique glaçant les imprudents.",
+          "elementLabel": "Givre"
+        },
+        {
+          "id": "golem_ice_spikes",
+          "name": "Vague de Pics Glacés",
+          "summary": "Série de trois pics de glace surgissant vers sa proie.",
+          "elementLabel": "Givre"
+        }
+      ],
+      "lore": "Colosse taillé dans la glace ancienne dont chaque pas fait trembler les sommets enneigés."
+    },
+    "boss_rat_king": {
+      "typeId": "boss_rat_king",
+      "portraitPath": "./assets/characters/boss_rat_king.png",
+      "zoneLabel": "Donjon — Grotte Fantôme",
+      "lockedZoneHint": "Règne au fond de la Grotte Fantôme (Donjon Niv. 3)",
+      "materialSound": "spectral",
+      "materialLabel": "Spectral",
+      "sensitivities": [
+        "Foudre",
+        "Esquive parfaite + contre-attaque"
+      ],
+      "resistances": [
+        "Malédiction",
+        "Poison"
+      ],
+      "statusInflicted": [
+        "poison",
+        "curse",
+        "bleed"
+      ],
+      "statusVulnerabilities": [
+        "shock",
+        "burn"
+      ],
+      "statusImmunities": [
+        "curse"
+      ],
+      "skills": [
+        {
+          "id": "rat_cheese_roll",
+          "name": "Meules de Fromage Roulantes",
+          "summary": "Lance deux meules roulantes à travers l’arène.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "rat_toxic_debris",
+          "name": "Salve de Détritus Toxiques",
+          "summary": "Pluie de détritus toxiques créant des flaques de miasme.",
+          "elementLabel": "Poison"
+        },
+        {
+          "id": "rat_homing_orbs",
+          "name": "Orbes Spectraux Guidés",
+          "summary": "Orbes spectraux à tête chercheuse pouvant maudire.",
+          "elementLabel": "Spectral"
+        },
+        {
+          "id": "rat_spectral_scythe",
+          "name": "Faux Spectrale",
+          "summary": "Onde tranchante en faux spectrale à longue portée.",
+          "elementLabel": "Spectral"
+        },
+        {
+          "id": "rat_abyssal_fissure",
+          "name": "Fissure Abyssale",
+          "summary": "Fissure d’énergie noire persistant au sol.",
+          "elementLabel": "Spectral"
+        },
+        {
+          "id": "rat_king_charge",
+          "name": "Charge Spectrale",
+          "summary": "Charge spectrale fulgurante en ligne droite.",
+          "elementLabel": "Spectral"
+        },
+        {
+          "id": "rat_gnaw_cone",
+          "name": "Morsure Royale",
+          "summary": "Morsure royale rapide au corps-à-corps.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "rat_miasma_ring",
+          "name": "Miasme du Trône",
+          "summary": "Anneau maudit rayonnant autour du trône.",
+          "elementLabel": "Spectral"
+        }
+      ],
+      "lore": "Souverain spectral des rongeurs maudits, gardien de la Clé Runique au cœur des catacombes."
+    },
+    "boss_dragon_claw": {
+      "typeId": "boss_dragon_claw",
+      "portraitPath": "./assets/characters/boss_dragon_claw.png",
+      "zoneLabel": "Donjon — Antre de Dragon-Griffe",
+      "lockedZoneHint": "Dort dans l’Antre de Dragon-Griffe (Clé Runique requise)",
+      "materialSound": "dragon_scales",
+      "materialLabel": "Écailles draconiques",
+      "sensitivities": [
+        "Givre (Patte-givrée)",
+        "Foudre",
+        "Brise-posture"
+      ],
+      "resistances": [
+        "Feu",
+        "Étourdissement court"
+      ],
+      "statusInflicted": [
+        "burn",
+        "bleed"
+      ],
+      "statusVulnerabilities": [
+        "chill",
+        "shock"
+      ],
+      "statusImmunities": [
+        "burn"
+      ],
+      "skills": [
+        {
+          "id": "dragon_breath",
+          "name": "Souffle de Flammes Balayé",
+          "summary": "Balayage de flammes brûlantes en large cône.",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "dragon_swoop_crash",
+          "name": "Piqué Draconique",
+          "summary": "Piqué aérien écrasant la position du héros.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "dragon_meteors",
+          "name": "Pluie de Météores",
+          "summary": "Pluie de météores laissant des cratères ardents.",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "dragon_charge",
+          "name": "Charge Incandescente",
+          "summary": "Charge incandescente traversant toute l’arène.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "dragon_seismic_ring",
+          "name": "Onde de Choc Thermique",
+          "summary": "Onde thermique annulaire (Phase 2) qui embrase le sol.",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "dragon_inferno_claw",
+          "name": "Griffe de Braise",
+          "summary": "Coup de griffe de braise en arc large (Phase 2).",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "dragon_inferno_cross",
+          "name": "Croix Infernale",
+          "summary": "Croix infernale ardente scindant l’arène (Phase 2).",
+          "elementLabel": "Feu"
+        }
+      ],
+      "lore": "Le légendaire Dragon-Griffe, fléau de Félingard, dont la fureur embrase son antre en Phase 2."
+    },
+    "corsair_crab": {
+      "typeId": "corsair_crab",
+      "portraitPath": "./assets/characters/slime_yarn.png",
+      "zoneLabel": "Côte des Corsaires & Lagons",
+      "lockedZoneHint": "Patrouille sur les plages dorées de la Côte des Corsaires",
+      "materialSound": "stone_ice",
+      "materialLabel": "Pierre & Glace",
+      "sensitivities": [
+        "Foudre (Éclair-miaou)",
+        "Marteaux"
+      ],
+      "resistances": [
+        "Attaques légères"
+      ],
+      "statusInflicted": [
+        "bleed"
+      ],
+      "statusVulnerabilities": [
+        "shock",
+        "stun"
+      ],
+      "statusImmunities": [],
+      "skills": [
+        {
+          "id": "crab_pincer_cone",
+          "name": "Claquement de Pinces",
+          "summary": "Claquement de pinces acérées en éventail infligeant Saignement.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "crab_shell_rush",
+          "name": "Charge Carapace",
+          "summary": "Charge blindée en ligne droite sur le sable.",
+          "elementLabel": "Physique"
+        }
+      ],
+      "lore": "Crustacé cuirassé qui récupère les trésors d’épaves et pince les explorateurs téméraires."
+    },
+    "swamp_toad": {
+      "typeId": "swamp_toad",
+      "portraitPath": "./assets/characters/mouse_goblin.png",
+      "zoneLabel": "Marais des Moustaches Brumeuses",
+      "lockedZoneHint": "Coasse dans les brumes épaisses du Sanctuaire des Ronrons Oubliés",
+      "materialSound": "gelatinous",
+      "materialLabel": "Gélatineux",
+      "sensitivities": [
+        "Feu",
+        "Foudre"
+      ],
+      "resistances": [
+        "Poison"
+      ],
+      "statusInflicted": [
+        "poison"
+      ],
+      "statusVulnerabilities": [
+        "burn",
+        "shock"
+      ],
+      "statusImmunities": [
+        "poison"
+      ],
+      "skills": [
+        {
+          "id": "toad_venom_lob",
+          "name": "Crachat de Miasme",
+          "summary": "Crachat toxique ciblé laissant une mare de miasmes ralentissante.",
+          "elementLabel": "Poison"
+        },
+        {
+          "id": "toad_belly_slam",
+          "name": "Écrasement des Marais",
+          "summary": "Écrasement massif projetant des éclaboussures acides.",
+          "elementLabel": "Poison"
+        }
+      ],
+      "lore": "Batrachien géant gonflé de miasmes anciens, gardien des ruines englouties."
+    },
+    "dune_viper": {
+      "typeId": "dune_viper",
+      "portraitPath": "./assets/characters/thorn_wolf.png",
+      "zoneLabel": "Désert des Dunes Dorées & Oasis",
+      "lockedZoneHint": "Glisse entre les obélisques du Désert des Dunes Dorées",
+      "materialSound": "flesh_fur",
+      "materialLabel": "Chair & Fourrure",
+      "sensitivities": [
+        "Givre (Patte-givrée)",
+        "Attaques de zone"
+      ],
+      "resistances": [
+        "Feu",
+        "Poison"
+      ],
+      "statusInflicted": [
+        "poison"
+      ],
+      "statusVulnerabilities": [
+        "chill",
+        "stun"
+      ],
+      "statusImmunities": [
+        "poison"
+      ],
+      "skills": [
+        {
+          "id": "viper_fang_lunge",
+          "name": "Morsure Foudroyante",
+          "summary": "Ruée sinueuse fulgurante aux crocs venimeux.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "viper_venom_spit",
+          "name": "Jet de Venin Solaire",
+          "summary": "Double jet de venin solaire à moyenne distance.",
+          "elementLabel": "Poison"
+        }
+      ],
+      "lore": "Serpent doré ultra-rapide qui surgit du sable chaud pour frapper d’un venin brûlant."
+    },
+    "obsidian_spider": {
+      "typeId": "obsidian_spider",
+      "portraitPath": "./assets/characters/fishbone_skeleton.png",
+      "zoneLabel": "Terres Volcaniques de Drak-Miaou",
+      "lockedZoneHint": "Tisse ses toiles ardentes sur les Terres Volcaniques à l’Est",
+      "materialSound": "stone_ice",
+      "materialLabel": "Pierre & Glace",
+      "sensitivities": [
+        "Givre",
+        "Marteaux & Haches"
+      ],
+      "resistances": [
+        "Feu"
+      ],
+      "statusInflicted": [
+        "burn",
+        "bleed"
+      ],
+      "statusVulnerabilities": [
+        "chill",
+        "shock"
+      ],
+      "statusImmunities": [
+        "burn"
+      ],
+      "skills": [
+        {
+          "id": "spider_ember_web",
+          "name": "Toile de Braise",
+          "summary": "Toile incandescente qui brûle et ralentit les intrus.",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "spider_obsidian_bite",
+          "name": "Crocs Volcaniques",
+          "summary": "Morsure d’obsidienne tranchante provoquant un Saignement.",
+          "elementLabel": "Physique"
+        }
+      ],
+      "lore": "Arachnide à carapace de verre volcanique dont les fils crépitent comme des braises."
+    },
+    "lava_knight": {
+      "typeId": "lava_knight",
+      "portraitPath": "./assets/characters/frost_golem.png",
+      "zoneLabel": "Terres Volcaniques de Drak-Miaou",
+      "lockedZoneHint": "Monte la garde près de la caldeira des Terres Volcaniques",
+      "materialSound": "dragon_scales",
+      "materialLabel": "Écailles draconiques",
+      "sensitivities": [
+        "Givre (Patte-givrée)",
+        "Brise-posture"
+      ],
+      "resistances": [
+        "Feu",
+        "Physique léger"
+      ],
+      "statusInflicted": [
+        "burn"
+      ],
+      "statusVulnerabilities": [
+        "chill",
+        "shock"
+      ],
+      "statusImmunities": [
+        "burn",
+        "bleed"
+      ],
+      "skills": [
+        {
+          "id": "lava_cleave",
+          "name": "Fendoir Magmatique",
+          "summary": "Large coup de fendoir magmatique enflammant l’air.",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "lava_fissure_line",
+          "name": "Faille Incandescente",
+          "summary": "Ouvre une faille de lave persistante droit devant lui.",
+          "elementLabel": "Feu"
+        }
+      ],
+      "lore": "Armure animée forgée dans le magma par les anciens adorateurs de Drak-Miaou."
+    },
+    "boss_corsair_captain": {
+      "typeId": "boss_corsair_captain",
+      "portraitPath": "./assets/characters/boss_rat_king.png",
+      "zoneLabel": "Donjon — Crique des Corsaires",
+      "lockedZoneHint": "Règne sur la Crique des Corsaires (Côte des Corsaires, Niv. 5)",
+      "materialSound": "flesh_fur",
+      "materialLabel": "Chair & Fourrure",
+      "sensitivities": [
+        "Foudre",
+        "Esquive parfaite"
+      ],
+      "resistances": [
+        "Saignement"
+      ],
+      "statusInflicted": [
+        "bleed"
+      ],
+      "statusVulnerabilities": [
+        "shock",
+        "chill"
+      ],
+      "statusImmunities": [],
+      "skills": [
+        {
+          "id": "corsair_sabre_arc",
+          "name": "Sabre du Corsaire",
+          "summary": "Large balayage de sabre d’abordage provoquant un Saignement.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "corsair_cannon_barrage",
+          "name": "Bordée de Boulets",
+          "summary": "Salve de trois boulets explosifs sur la position du héros.",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "corsair_boarding_rush",
+          "name": "Assaut d'Abordage",
+          "summary": "Charge furieuse traversant la crique des corsaires.",
+          "elementLabel": "Physique"
+        }
+      ],
+      "lore": "Légendaire capitaine pirate des Sept Mers de Félingard, maître des bordées de canons."
+    },
+    "boss_swamp_hydra": {
+      "typeId": "boss_swamp_hydra",
+      "portraitPath": "./assets/characters/boss_rat_king.png",
+      "zoneLabel": "Donjon — Sanctuaire Englouti",
+      "lockedZoneHint": "Sommeille au fond du Sanctuaire Englouti (Marais, Niv. 8)",
+      "materialSound": "gelatinous",
+      "materialLabel": "Gélatineux",
+      "sensitivities": [
+        "Feu (Flamme-ronron)",
+        "Foudre"
+      ],
+      "resistances": [
+        "Poison",
+        "Eau"
+      ],
+      "statusInflicted": [
+        "poison"
+      ],
+      "statusVulnerabilities": [
+        "burn",
+        "shock"
+      ],
+      "statusImmunities": [
+        "poison"
+      ],
+      "skills": [
+        {
+          "id": "hydra_mire_burst",
+          "name": "Déluge de Miasmes",
+          "summary": "Pluie de quatre sphères de miasme empoisonnant le sol.",
+          "elementLabel": "Poison"
+        },
+        {
+          "id": "hydra_toxic_ring",
+          "name": "Vague Putride",
+          "summary": "Vague toxique annulaire submergeant le sanctuaire.",
+          "elementLabel": "Poison"
+        },
+        {
+          "id": "hydra_fang_orb",
+          "name": "Orbes Venimeux",
+          "summary": "Trois orbes venimeux à tête chercheuse.",
+          "elementLabel": "Poison"
+        }
+      ],
+      "lore": "Créature ancestrale des marécages protégée par un nuage de spores venimeuses."
+    },
+    "boss_sand_sphinx": {
+      "typeId": "boss_sand_sphinx",
+      "portraitPath": "./assets/characters/boss_dragon_claw.png",
+      "zoneLabel": "Donjon — Tombeau du Sphinx",
+      "lockedZoneHint": "Garde les secrets du Tombeau du Sphinx (Désert des Dunes, Niv. 11)",
+      "materialSound": "stone_ice",
+      "materialLabel": "Pierre & Glace",
+      "sensitivities": [
+        "Givre",
+        "Brise-posture"
+      ],
+      "resistances": [
+        "Feu"
+      ],
+      "statusInflicted": [
+        "burn"
+      ],
+      "statusVulnerabilities": [
+        "chill",
+        "shock"
+      ],
+      "statusImmunities": [
+        "burn",
+        "poison"
+      ],
+      "skills": [
+        {
+          "id": "sphinx_solar_ray",
+          "name": "Rayon Solaire des Dunes",
+          "summary": "Faisceau solaire brûlant traçant une cicatrice ardente au sol.",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "sphinx_sandstorm_ring",
+          "name": "Tempête de Sable Sacrée",
+          "summary": "Anneau de tempête de sable incandescente autour du gardien.",
+          "elementLabel": "Feu"
+        },
+        {
+          "id": "sphinx_pounce",
+          "name": "Bond du Gardien",
+          "summary": "Bond écrasant sur la position du héros.",
+          "elementLabel": "Physique"
+        }
+      ],
+      "lore": "Colosse félin sculpté dans le grès d’or, gardien des énigmes de l’Oasis éternelle."
+    },
+    "boss_frost_colossus": {
+      "typeId": "boss_frost_colossus",
+      "portraitPath": "./assets/characters/frost_golem.png",
+      "zoneLabel": "Donjon — Forge Glaciale",
+      "lockedZoneHint": "Protège les enclumes antiques de la Forge Glaciale (Griffe-de-Roc, Niv. 15)",
+      "materialSound": "stone_ice",
+      "materialLabel": "Pierre & Glace",
+      "sensitivities": [
+        "Feu",
+        "Foudre"
+      ],
+      "resistances": [
+        "Givre",
+        "Physique"
+      ],
+      "statusInflicted": [
+        "chill"
+      ],
+      "statusVulnerabilities": [
+        "burn",
+        "shock"
+      ],
+      "statusImmunities": [
+        "chill",
+        "bleed",
+        "poison"
+      ],
+      "skills": [
+        {
+          "id": "colossus_glacier_slam",
+          "name": "Marteau du Glacier",
+          "summary": "Frappe monumentale glaçant tout le secteur proche.",
+          "elementLabel": "Givre"
+        },
+        {
+          "id": "colossus_spike_wave",
+          "name": "Déferlante de Stalagmites",
+          "summary": "Déferlante de quatre stalagmites de glace en ligne.",
+          "elementLabel": "Givre"
+        },
+        {
+          "id": "colossus_blizzard_ring",
+          "name": "Couronne de Blizzard",
+          "summary": "Couronne de blizzard périphérique figeant les aventuriers.",
+          "elementLabel": "Givre"
+        }
+      ],
+      "lore": "Titan runique forgé au sommet de Griffe-de-Roc pour sceller les armes légendaires."
+    },
+    "mimic": {
+      "typeId": "mimic",
+      "portraitPath": "./assets/characters/boss_rat_king.png",
+      "zoneLabel": "Félingard, Îles & Donjons",
+      "lockedZoneHint": "Se fait passer pour un coffre aux trésors un peu partout dans le monde…",
+      "materialSound": "stone_ice",
+      "materialLabel": "Pierre & Glace",
+      "sensitivities": [
+        "Feu (Flamme-ronron)",
+        "Haches & Marteaux"
+      ],
+      "resistances": [
+        "Embuscade (se méfier des coffres qui tremblent)"
+      ],
+      "statusInflicted": [
+        "bleed"
+      ],
+      "statusVulnerabilities": [
+        "burn",
+        "stun",
+        "shock"
+      ],
+      "statusImmunities": [
+        "poison"
+      ],
+      "skills": [
+        {
+          "id": "mimic_bite_cone",
+          "name": "Mâchoire Piégée",
+          "summary": "Claquement de mâchoires acérées infligeant Saignement.",
+          "elementLabel": "Physique"
+        },
+        {
+          "id": "mimic_ambush_lunge",
+          "name": "Bond Vorace",
+          "summary": "Bond vorace en ligne droite pour happer sa proie.",
+          "elementLabel": "Physique"
+        }
+      ],
+      "lore": "Prédateur polymorphe déguisé en coffre doré. Un discret frémissement de son couvercle trahit son appétit vorace !"
+    }
+  }
+}

@@ -11,3 +11,9 @@ asset-library/_zips/
 /installer/setup/obj/
 /installer/runtime/bin/
 /installer/runtime/obj/
+/native/build/
+/native/Felingard.Godot/assets/
+/native/Felingard.Godot/.godot/
+/native/**/bin/
+/native/**/obj/
+

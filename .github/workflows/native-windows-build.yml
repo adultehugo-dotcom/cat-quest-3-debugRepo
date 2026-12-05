@@ -1,0 +1,50 @@
+name: Build Native Windows App (Godot 4 .NET)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'native/**'
+      - 'public/assets/**'
+      - 'scripts/build-and-play.ps1'
+      - '.github/workflows/native-windows-build.yml'
+  workflow_dispatch:
+
+jobs:
+  build-windows-native:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run Felingard.Core unit tests
+        run: dotnet test native/Felingard.Tests/Felingard.Tests.csproj --configuration Release --verbosity normal
+
+      - name: Cache portable Godot 4.4.1 (.NET) toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.LOCALAPPDATA }}\FelingardToolchain
+            ${{ env.APPDATA }}\Godot\export_templates\4.4.1.stable.mono
+          key: godot-4.4.1-stable-mono-win64-v1
+
+      - name: Build standalone Windows executable
+        shell: pwsh
+        run: ./scripts/build-and-play.ps1 -ForceRebuild -SkipLaunch
+
+      - name: Package standalone Windows zip
+        shell: pwsh
+        run: Compress-Archive -Path native/build/* -DestinationPath LesChroniquesDeFelingard-Windows-x64.zip -Force
+
+      - name: Upload playable Windows app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LesChroniquesDeFelingard-Windows-x64
+          path: LesChroniquesDeFelingard-Windows-x64.zip
+          retention-days: 30
