@@ -59,11 +59,13 @@ public partial class EffectsRenderer : Node3D
     private sealed class FallingMeteorFx
     {
         public required Node3D Node { get; init; }
+        public Node3D? CrustCluster { get; init; }
         public Vector3 StartPos { get; init; }
         public Vector3 TargetPos { get; init; }
         public float Radius { get; init; }
         public float Elapsed { get; set; }
-        public float Duration { get; init; } = 0.24f;
+        public float TrailAccum { get; set; }
+        public float Duration { get; init; } = 0.34f;
     }
 
     public void Initialize()
@@ -168,6 +170,10 @@ public partial class EffectsRenderer : Node3D
                     SpawnSparkBurst(pos + Vector3.Up * 0.95f, Color.FromHtml("#ffd166"), 10, 1.45f);
                     break;
 
+                case "boss_defeated":
+                    SpawnBossDefeatedSupernova(pos, ev.EnemyTypeId ?? "boss_dragon_claw");
+                    break;
+
                 case "spell_cast":
                     SpawnSpellCastBurst(ev.SpellId ?? "flamepurr", pos, (float)ev.Angle, (float)System.Math.Max(2.8, ev.Radius));
                     break;
@@ -177,9 +183,7 @@ public partial class EffectsRenderer : Node3D
                     break;
 
                 case "telegraph_impact":
-                    SpawnFlipbook(pos + Vector3.Up * 0.7f, "res://assets/vfx/fireball_flipbook.png", 7, 4, (float)System.Math.Max(2.2, ev.Radius * 1.05), 0.50f, Color.FromHtml(ev.Color ?? "#ff6b2b"));
-                    SpawnImpactShockwave(pos, Color.FromHtml(ev.Color ?? "#ff6b2b"), (float)System.Math.Max(2.4, ev.Radius * 1.05), 0.42f);
-                    SpawnGroundDecal(pos, "res://assets/vfx/crater_fissure_decal.png", (float)System.Math.Max(1.8, ev.Radius * 1.25), 3.4f, Colors.White);
+                    SpawnMonsterSignatureImpact(pos, (float)ev.Angle, (float)System.Math.Max(1.8, ev.Radius), ev.EnemyTypeId, ev.Color);
                     break;
 
                 case "dungeon_transition_start":
@@ -188,12 +192,17 @@ public partial class EffectsRenderer : Node3D
                     break;
 
                 case "level_up":
-                    SpawnLevelUpPillar(pos, "#ffe066");
-                    SpawnImpactShockwave(pos, Color.FromHtml("#ffe066"), 4.2f, 0.65f);
+                    SpawnLevelUpPillar(pos, "#ffe066", isGrandioseLevelUp: true);
+                    SpawnImpactShockwave(pos, Color.FromHtml("#ffe066"), 5.6f, 0.85f);
+                    SpawnImpactShockwave(pos, Color.FromHtml("#38bdf8"), 4.2f, 0.65f);
                     break;
 
                 case "chest_opened":
                     SpawnChestOpenBurst(pos, ev.Color ?? "#ffd700");
+                    break;
+
+                case "loot_item":
+                    SpawnLootItemCelebration(pos, ev.ItemId);
                     break;
 
                 case "player_heal":
@@ -713,40 +722,115 @@ public partial class EffectsRenderer : Node3D
     }
 
     /// <summary>
-    /// Spawns a blazing 3D falling star / meteor streaking from high in the sky onto the target impact point!
+    /// Spawns a true 3D multi-layered celestial meteorite streaking from high in the sky:
+    /// - Incandescent inner magma core sphere
+    /// - Craggy rotating dark obsidian/basalt crust rock shards orbiting the core
+    /// - Outer plasma corona shell + blazing multi-cone 3D plasma tail + dynamic OmniLight3D
     /// </summary>
     private void SpawnFallingMeteor(Vector3 impactPos, float radius)
     {
-        Vector3 skyOffset = new((float)GD.RandRange(-5.5, -2.5), 16.5f, (float)GD.RandRange(-4.5, -2.0));
+        Vector3 skyOffset = new((float)GD.RandRange(-6.2, -2.8), 18.5f, (float)GD.RandRange(-5.2, -2.4));
         Vector3 startPos = impactPos + skyOffset;
 
         var meteor = new Node3D { Position = startPos };
         AddChild(meteor);
 
-        // Glowing golden-violet core rock
+        // 1) Incandescent inner magma core sphere
         meteor.AddChild(new MeshInstance3D
         {
-            Mesh = new SphereMesh { Radius = 0.62f, RadialSegments = 10, Rings = 8 },
+            Mesh = new SphereMesh { Radius = 0.66f, RadialSegments = 14, Rings = 10 },
             MaterialOverride = new StandardMaterial3D
             {
-                AlbedoColor = Color.FromHtml("#ffbe4d"),
+                AlbedoColor = Color.FromHtml("#fff3b0"),
                 EmissionEnabled = true,
-                Emission = Color.FromHtml("#ff7a1a"),
-                EmissionEnergyMultiplier = 2.8f,
+                Emission = Color.FromHtml("#ff8c1a"),
+                EmissionEnergyMultiplier = 3.6f,
                 ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
             },
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         });
 
-        // Cosmic violet-gold streaking comet tail aligned backward along travel direction
-        Vector3 tailDir = (-skyOffset).Normalized();
-        var tail = new MeshInstance3D
+        // 2) Craggy rotating obsidian/basalt rock crust fragments around the magma core
+        var crustCluster = new Node3D { Name = "MeteorCrustCluster" };
+        var crustMat = new StandardMaterial3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.06f, BottomRadius = 0.52f, Height = 3.6f, RadialSegments = 8 },
-            Position = -tailDir * 1.75f,
+            AlbedoColor = Color.FromHtml("#2a161c"),
+            Roughness = 0.85f,
+            Metallic = 0.15f,
+            EmissionEnabled = true,
+            Emission = Color.FromHtml("#e84a1b"),
+            EmissionEnergyMultiplier = 1.15f,
+        };
+        for (int r = 0; r < 7; r++)
+        {
+            float phi = (r / 7f) * Mathf.Tau;
+            float elev = (r % 2 == 0 ? 0.35f : -0.32f);
+            Vector3 offset = new Vector3(Mathf.Cos(phi) * 0.54f, elev, Mathf.Sin(phi) * 0.54f);
+            crustCluster.AddChild(new MeshInstance3D
+            {
+                Mesh = r % 2 == 0
+                    ? new BoxMesh { Size = new Vector3(0.42f, 0.34f, 0.48f) }
+                    : new PrismMesh { Size = new Vector3(0.46f, 0.44f, 0.38f) },
+                Position = offset,
+                Rotation = new Vector3(phi * 0.7f, phi, elev * 1.4f),
+                MaterialOverride = crustMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+            });
+        }
+        meteor.AddChild(crustCluster);
+
+        // 3) Outer plasma corona shell
+        meteor.AddChild(new MeshInstance3D
+        {
+            Mesh = new SphereMesh { Radius = 0.94f, RadialSegments = 12, Rings = 8 },
             MaterialOverride = new StandardMaterial3D
             {
-                AlbedoColor = new Color(0.79f, 0.36f, 1.0f, 0.80f),
+                AlbedoColor = new Color(1.0f, 0.48f, 0.18f, 0.44f),
+                EmissionEnabled = true,
+                Emission = Color.FromHtml("#c95bff"),
+                EmissionEnergyMultiplier = 2.4f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            },
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        });
+
+        // 4) Blazing dual-cone 3D plasma & cosmic comet tail aligned backward along travel direction
+        Vector3 tailDir = (-skyOffset).Normalized();
+        Vector3 up = -tailDir;
+        Vector3 refAx = Mathf.Abs(up.Dot(Vector3.Right)) > 0.9f ? Vector3.Forward : Vector3.Right;
+        Vector3 xa = refAx.Cross(up).Normalized();
+        Vector3 za = xa.Cross(up).Normalized();
+        Basis tailBasis = new(xa, up, za);
+
+        var innerTail = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = 0.05f, BottomRadius = 0.46f, Height = 3.8f, RadialSegments = 10 },
+            Position = -tailDir * 1.85f,
+            Basis = tailBasis,
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(1.0f, 0.78f, 0.32f, 0.88f),
+                EmissionEnabled = true,
+                Emission = Color.FromHtml("#ff7a1a"),
+                EmissionEnergyMultiplier = 3.1f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            },
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        meteor.AddChild(innerTail);
+
+        var outerTail = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = 0.10f, BottomRadius = 0.78f, Height = 5.4f, RadialSegments = 10 },
+            Position = -tailDir * 2.55f,
+            Basis = tailBasis,
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.79f, 0.36f, 1.0f, 0.65f),
                 EmissionEnabled = true,
                 Emission = Color.FromHtml("#c95bff"),
                 EmissionEnergyMultiplier = 2.4f,
@@ -756,28 +840,341 @@ public partial class EffectsRenderer : Node3D
             },
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
-        Vector3 up = -tailDir;
-        Vector3 refAx = Mathf.Abs(up.Dot(Vector3.Right)) > 0.9f ? Vector3.Forward : Vector3.Right;
-        Vector3 xa = refAx.Cross(up).Normalized();
-        Vector3 za = xa.Cross(up).Normalized();
-        tail.Basis = new Basis(xa, up, za);
-        meteor.AddChild(tail);
+        meteor.AddChild(outerTail);
+
+        // 5) Dynamic OmniLight3D illuminating terrain and entities along the meteor's descent
+        meteor.AddChild(new OmniLight3D
+        {
+            LightColor = Color.FromHtml("#ff9436"),
+            LightEnergy = 3.8f,
+            OmniRange = 14.0f,
+        });
 
         _fallingMeteors.Add(new FallingMeteorFx
         {
             Node = meteor,
+            CrustCluster = crustCluster,
             StartPos = startPos,
             TargetPos = impactPos,
             Radius = radius,
-            Duration = 0.24f,
+            Duration = 0.34f,
         });
+    }
+
+    /// <summary>
+    /// Spawns a 3D raised volcanic impact crater rim + glowing magma pool + 8 ejected 3D molten rock boulders!
+    /// </summary>
+    private void SpawnMeteorImpactCrater3D(Vector3 pos, float radius)
+    {
+        var holder = new Node3D { Position = new Vector3(pos.X, 0.08f, pos.Z) };
+        AddChild(holder);
+
+        float craterR = Mathf.Clamp(radius * 0.68f, 1.35f, 3.2f);
+        // 3D raised scorched basalt crater rim
+        holder.AddChild(new MeshInstance3D
+        {
+            Mesh = new TorusMesh { InnerRadius = craterR * 0.72f, OuterRadius = craterR, Rings = 28, RingSegments = 10 },
+            Position = new Vector3(0f, 0.06f, 0f),
+            Scale = new Vector3(1f, 0.45f, 1f),
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = Color.FromHtml("#2b181e"),
+                Roughness = 0.88f,
+                EmissionEnabled = true,
+                Emission = Color.FromHtml("#ff551a"),
+                EmissionEnergyMultiplier = 1.35f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            },
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        });
+
+        // Glowing molten magma heart inside the crater
+        holder.AddChild(new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = craterR * 0.74f, BottomRadius = craterR * 0.74f, Height = 0.04f, RadialSegments = 24 },
+            Position = new Vector3(0f, 0.02f, 0f),
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(1.0f, 0.46f, 0.12f, 0.88f),
+                EmissionEnabled = true,
+                Emission = Color.FromHtml("#ff7a1a"),
+                EmissionEnergyMultiplier = 2.6f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            },
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        });
+
+        _transients.Add(new TransientFx
+        {
+            Node = holder,
+            Duration = 3.2f,
+            StartScale = 0.82f,
+            EndScale = 1.04f,
+            BaseAlpha = 0.90f,
+        });
+
+        // 8 ejected 3D molten rock boulders bursting outward from the impact
+        var ejectaHolder = new Node3D { Position = new Vector3(pos.X, 0.35f, pos.Z) };
+        AddChild(ejectaHolder);
+        var rockMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#3d1e24"),
+            EmissionEnabled = true,
+            Emission = Color.FromHtml("#ff6b1a"),
+            EmissionEnergyMultiplier = 2.2f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        };
+        for (int i = 0; i < 8; i++)
+        {
+            float ang = (i / 8f) * Mathf.Tau + (float)GD.RandRange(-0.2, 0.2);
+            float dist = craterR * (float)GD.RandRange(0.45, 0.95);
+            ejectaHolder.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(0.26f, 0.22f, 0.30f) },
+                Position = new Vector3(Mathf.Cos(ang) * dist, (float)GD.RandRange(0.15, 0.65), Mathf.Sin(ang) * dist),
+                Rotation = new Vector3(ang, ang * 1.3f, 0.4f),
+                MaterialOverride = rockMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            });
+        }
+        _transients.Add(new TransientFx
+        {
+            Node = ejectaHolder,
+            Duration = 0.58f,
+            StartScale = 0.45f,
+            EndScale = 1.75f,
+            RiseY = 1.15f,
+            SpinY = 2.6f,
+        });
+    }
+
+    /// <summary>
+    /// Signature per-monster 3D geometric impact VFX so every monster family has a unique, unmistakable visual identity!
+    /// </summary>
+    private void SpawnMonsterSignatureImpact(Vector3 pos, float angle, float radius, string? enemyTypeId, string? colorHex)
+    {
+        Color col = Color.FromHtml(colorHex ?? "#ff6b2b");
+        string type = enemyTypeId ?? "";
+
+        switch (type)
+        {
+            case "frost_golem":
+            case "boss_frost_colossus":
+                // Erupting 3D jagged glacial crystal stalagmites + frost shockwave + ice shard burst
+                SpawnIceSpikeRing(pos, Mathf.Clamp(radius * 0.72f, 1.1f, 3.6f), spikeCount: type == "boss_frost_colossus" ? 12 : 8);
+                SpawnFlipbook(pos + Vector3.Up * 0.85f, "res://assets/vfx/ice_shards_flipbook.png", 8, 8, radius * 1.35f, 0.62f, Color.FromHtml("#7dd3fc"));
+                SpawnImpactShockwave(pos, Color.FromHtml("#38bdf8"), radius * 1.18f, 0.48f);
+                SpawnSparkBurst(pos + Vector3.Up * 0.85f, Color.FromHtml("#bae6fd"), 12, radius * 0.85f);
+                break;
+
+            case "thorn_wolf":
+                // 3D bursting bramble thorn spikes + feral crimson claw slash arcs
+                SpawnBrambleThornBurst(pos, radius, col);
+                SpawnMeleeSlash(pos, angle, Mathf.Max(2.2f, radius), "#ff4d6d", 3);
+                SpawnImpactShockwave(pos, col, radius * 1.08f, 0.36f);
+                break;
+
+            case "fishbone_skeleton":
+                // Spinning bone-white rib/fishbone 3D shards + spectral shockwave
+                SpawnBoneShardBurst(pos, radius);
+                SpawnImpactShockwave(pos, Color.FromHtml("#fef3c7"), radius * 1.05f, 0.36f);
+                break;
+
+            case "slime_yarn":
+            case "swamp_toad":
+            case "boss_swamp_hydra":
+                // 3D splashing toxic/gelatinous globules + emerald acid ring
+                SpawnSlimeGlobuleSplash(pos, radius, col);
+                SpawnImpactShockwave(pos, col, radius * 1.15f, 0.46f);
+                break;
+
+            case "boss_dragon_claw":
+            case "lava_knight":
+            case "obsidian_spider":
+                // 3D erupting volcanic magma pillar + molten boulders + crater decal
+                SpawnMeteorImpactCrater3D(pos, radius * 0.92f);
+                SpawnFlipbook(pos + Vector3.Up * 0.9f, "res://assets/vfx/fireball_flipbook.png", 7, 4, radius * 1.35f, 0.56f, col);
+                SpawnImpactShockwave(pos, col, radius * 1.22f, 0.48f);
+                SpawnGroundDecal(pos, "res://assets/vfx/crater_fissure_decal.png", radius * 1.30f, 3.6f, Colors.White);
+                break;
+
+            case "boss_rat_king":
+                // 3D spectral purple scythe crescent waves + cursed lightning sparks
+                SpawnMeleeSlash(pos, angle, Mathf.Max(2.6f, radius * 1.15f), "#c084fc", 3);
+                SpawnFlipbook(pos + Vector3.Up * 0.9f, "res://assets/vfx/electric_burst_flipbook.png", 8, 8, radius * 1.25f, 0.50f, Color.FromHtml("#c084fc"));
+                SpawnImpactShockwave(pos, Color.FromHtml("#a855f7"), radius * 1.18f, 0.45f);
+                break;
+
+            case "boss_sand_sphinx":
+            case "dune_viper":
+                // 3D golden solar obelisk pillars + swirling sandstorm shockwave
+                SpawnSolarObeliskBurst(pos, radius, col);
+                SpawnImpactShockwave(pos, Color.FromHtml("#fbbf24"), radius * 1.20f, 0.48f);
+                break;
+
+            default:
+                SpawnFlipbook(pos + Vector3.Up * 0.7f, "res://assets/vfx/fireball_flipbook.png", 7, 4, Mathf.Max(2.2f, radius * 1.05f), 0.50f, col);
+                SpawnImpactShockwave(pos, col, Mathf.Max(2.4f, radius * 1.05f), 0.42f);
+                SpawnGroundDecal(pos, "res://assets/vfx/crater_fissure_decal.png", Mathf.Max(1.8f, radius * 1.25f), 3.4f, Colors.White);
+                break;
+        }
+    }
+
+    private void SpawnBrambleThornBurst(Vector3 center, float radius, Color col)
+    {
+        var holder = new Node3D { Position = center };
+        AddChild(holder);
+        var mat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#4a1d24"),
+            EmissionEnabled = true,
+            Emission = col,
+            EmissionEnergyMultiplier = 1.65f,
+            Roughness = 0.45f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        };
+        int count = 7;
+        for (int i = 0; i < count; i++)
+        {
+            float ang = (i / (float)count) * Mathf.Tau;
+            float r = radius * 0.58f;
+            holder.AddChild(new MeshInstance3D
+            {
+                Mesh = new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.22f, Height = 1.45f, RadialSegments = 5 },
+                Position = new Vector3(Mathf.Cos(ang) * r, 0.62f, Mathf.Sin(ang) * r),
+                Rotation = new Vector3(Mathf.Sin(ang) * 0.38f, 0f, -Mathf.Cos(ang) * 0.38f),
+                MaterialOverride = mat,
+            });
+        }
+        _transients.Add(new TransientFx { Node = holder, Duration = 0.52f, StartScale = 0.35f, EndScale = 1.18f });
+    }
+
+    private void SpawnBoneShardBurst(Vector3 center, float radius)
+    {
+        var holder = new Node3D { Position = center + Vector3.Up * 0.65f };
+        AddChild(holder);
+        var boneMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#fdf8ee"),
+            EmissionEnabled = true,
+            Emission = Color.FromHtml("#fde68a"),
+            EmissionEnergyMultiplier = 1.4f,
+            Roughness = 0.35f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        };
+        for (int i = 0; i < 8; i++)
+        {
+            float ang = (i / 8f) * Mathf.Tau;
+            float r = radius * 0.52f;
+            holder.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(0.10f, 0.10f, 0.52f) },
+                Position = new Vector3(Mathf.Cos(ang) * r, (i % 2) * 0.25f, Mathf.Sin(ang) * r),
+                Rotation = new Vector3(0.4f, ang, 0.6f),
+                MaterialOverride = boneMat,
+            });
+        }
+        _transients.Add(new TransientFx { Node = holder, Duration = 0.46f, StartScale = 0.45f, EndScale = 1.55f, SpinY = 5.4f, RiseY = 0.45f });
+    }
+
+    private void SpawnSlimeGlobuleSplash(Vector3 center, float radius, Color col)
+    {
+        var holder = new Node3D { Position = center + Vector3.Up * 0.45f };
+        AddChild(holder);
+        var slimeMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(col.R, col.G, col.B, 0.86f),
+            EmissionEnabled = true,
+            Emission = col,
+            EmissionEnergyMultiplier = 1.55f,
+            Roughness = 0.12f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        };
+        for (int i = 0; i < 9; i++)
+        {
+            float ang = (i / 9f) * Mathf.Tau;
+            float r = radius * (0.35f + (i % 3) * 0.22f);
+            float sz = 0.18f + (i % 2) * 0.10f;
+            holder.AddChild(new MeshInstance3D
+            {
+                Mesh = new SphereMesh { Radius = sz, RadialSegments = 8, Rings = 6 },
+                Position = new Vector3(Mathf.Cos(ang) * r, (i % 3) * 0.24f, Mathf.Sin(ang) * r),
+                MaterialOverride = slimeMat,
+            });
+        }
+        _transients.Add(new TransientFx { Node = holder, Duration = 0.55f, StartScale = 0.40f, EndScale = 1.48f, RiseY = 0.55f });
+    }
+
+    private void SpawnSolarObeliskBurst(Vector3 center, float radius, Color col)
+    {
+        var holder = new Node3D { Position = center };
+        AddChild(holder);
+        var goldMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#fde047"),
+            EmissionEnabled = true,
+            Emission = col,
+            EmissionEnergyMultiplier = 2.0f,
+            Metallic = 0.45f,
+            Roughness = 0.22f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        };
+        for (int i = 0; i < 6; i++)
+        {
+            float ang = (i / 6f) * Mathf.Tau;
+            float r = radius * 0.62f;
+            holder.AddChild(new MeshInstance3D
+            {
+                Mesh = new PrismMesh { Size = new Vector3(0.36f, 1.75f, 0.36f) },
+                Position = new Vector3(Mathf.Cos(ang) * r, 0.85f, Mathf.Sin(ang) * r),
+                Rotation = new Vector3(0f, ang, 0f),
+                MaterialOverride = goldMat,
+            });
+        }
+        _transients.Add(new TransientFx { Node = holder, Duration = 0.68f, StartScale = 0.38f, EndScale = 1.22f, SpinY = 1.4f });
+    }
+
+    /// <summary>
+    /// Spectacular 2.4-second Boss Defeated supernova: multi-ring shockwaves, 28 radial crystal/ember shards,
+    /// ascending draconic light pillar, and dynamic illumination!
+    /// </summary>
+    private void SpawnBossDefeatedSupernova(Vector3 pos, string enemyTypeId)
+    {
+        Color primary = enemyTypeId switch
+        {
+            "boss_frost_colossus" => Color.FromHtml("#38bdf8"),
+            "boss_rat_king" => Color.FromHtml("#c084fc"),
+            "boss_swamp_hydra" => Color.FromHtml("#4ade80"),
+            "boss_sand_sphinx" => Color.FromHtml("#fbbf24"),
+            _ => Color.FromHtml("#ff6b1a"),
+        };
+        Color gold = Color.FromHtml("#ffe066");
+
+        SpawnLevelUpPillar(pos, "#ffe066", isGrandioseLevelUp: true);
+        SpawnImpactShockwave(pos, primary, 8.5f, 1.35f);
+        SpawnImpactShockwave(pos, gold, 6.2f, 0.95f);
+        SpawnSparkBurst(pos + Vector3.Up * 1.35f, primary, 28, 3.8f);
+        SpawnSparkBurst(pos + Vector3.Up * 1.65f, gold, 20, 3.2f);
+        SpawnMeteorImpactCrater3D(pos, 3.4f);
+    }
+
+    /// <summary>
+    /// Celebratory 3D golden pedestal halo + star shards when obtaining a new piece of equipment!
+    /// </summary>
+    private void SpawnLootItemCelebration(Vector3 pos, string? itemId)
+    {
+        Color gold = Color.FromHtml("#ffd700");
+        SpawnSparkBurst(pos + Vector3.Up * 1.35f, gold, 14, 1.85f);
+        SpawnImpactShockwave(pos + Vector3.Up * 0.25f, gold, 2.8f, 0.55f);
     }
 
     private void SpawnChestOpenBurst(Vector3 pos, string colorHex)
     {
         Color col = Color.FromHtml(colorHex);
         SpawnFlipbook(pos + Vector3.Up * 1.15f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 3.0f, 0.72f, col);
-        SpawnLevelUpPillar(pos, colorHex);
+        SpawnLevelUpPillar(pos, colorHex, isGrandioseLevelUp: false);
 
         // Expanding golden ground celebration ring
         var ring = new MeshInstance3D
@@ -800,7 +1197,7 @@ public partial class EffectsRenderer : Node3D
         _transients.Add(new TransientFx { Node = ring, Duration = 0.65f, StartScale = 0.5f, EndScale = 2.4f, RiseY = 0.45f });
     }
 
-    private void SpawnIceSpikeRing(Vector3 center, float ringR)
+    private void SpawnIceSpikeRing(Vector3 center, float ringR, int spikeCount = 8)
     {
         var holder = new Node3D { Position = center };
         AddChild(holder);
@@ -809,39 +1206,52 @@ public partial class EffectsRenderer : Node3D
             AlbedoColor = Color.FromHtml("#bae6fd"),
             EmissionEnabled = true,
             Emission = Color.FromHtml("#38bdf8"),
-            EmissionEnergyMultiplier = 1.45f,
-            Roughness = 0.15f,
+            EmissionEnergyMultiplier = 1.75f,
+            Roughness = 0.12f,
+            Metallic = 0.25f,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
         };
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < spikeCount; i++)
         {
-            float ang = (i / 8f) * Mathf.Tau;
+            float ang = (i / (float)spikeCount) * Mathf.Tau;
             holder.AddChild(new MeshInstance3D
             {
-                Mesh = new CylinderMesh { TopRadius = 0.04f, BottomRadius = 0.34f, Height = 1.95f, RadialSegments = 6 },
-                Position = new Vector3(Mathf.Cos(ang) * ringR, 0.85f, Mathf.Sin(ang) * ringR),
-                Rotation = new Vector3(Mathf.Sin(ang) * 0.25f, 0f, -Mathf.Cos(ang) * 0.25f),
+                Mesh = new CylinderMesh { TopRadius = 0.03f, BottomRadius = 0.36f, Height = 2.25f, RadialSegments = 6 },
+                Position = new Vector3(Mathf.Cos(ang) * ringR, 0.98f, Mathf.Sin(ang) * ringR),
+                Rotation = new Vector3(Mathf.Sin(ang) * 0.28f, 0f, -Mathf.Cos(ang) * 0.28f),
                 MaterialOverride = iceMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
             });
         }
-        _transients.Add(new TransientFx { Node = holder, Duration = 0.85f, StartScale = 0.35f, EndScale = 1.15f });
+        _transients.Add(new TransientFx { Node = holder, Duration = 0.88f, StartScale = 0.35f, EndScale = 1.18f });
     }
 
-    private void SpawnLevelUpPillar(Vector3 pos, string hex = "#ffe066")
+    /// <summary>
+    /// Grandiose Valkyrie Ascension Level-Up Pillar:
+    /// - 9.5m dual concentric golden/cyan light columns
+    /// - 3 ascending golden halo TorusMesh rings
+    /// - 8 orbiting 3D golden star crystals
+    /// - Carved runic floor sigil + OmniLight3D flash
+    /// </summary>
+    private void SpawnLevelUpPillar(Vector3 pos, string hex = "#ffe066", bool isGrandioseLevelUp = false)
     {
         var holder = new Node3D { Position = pos };
         AddChild(holder);
         Color col = Color.FromHtml(hex);
+        Color coreCol = Color.FromHtml("#fffbeb");
+
+        float height = isGrandioseLevelUp ? 9.5f : 5.8f;
+        // Outer golden ascension column
         holder.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 1.25f, BottomRadius = 1.55f, Height = 5.8f, RadialSegments = 20 },
-            Position = new Vector3(0f, 2.9f, 0f),
+            Mesh = new CylinderMesh { TopRadius = isGrandioseLevelUp ? 1.55f : 1.25f, BottomRadius = isGrandioseLevelUp ? 1.95f : 1.55f, Height = height, RadialSegments = 24 },
+            Position = new Vector3(0f, height * 0.5f, 0f),
             MaterialOverride = new StandardMaterial3D
             {
-                AlbedoColor = new Color(col.R, col.G, col.B, 0.34f),
+                AlbedoColor = new Color(col.R, col.G, col.B, 0.38f),
                 EmissionEnabled = true,
                 Emission = col,
-                EmissionEnergyMultiplier = 1.7f,
+                EmissionEnergyMultiplier = isGrandioseLevelUp ? 2.4f : 1.7f,
                 Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                 BlendMode = BaseMaterial3D.BlendModeEnum.Add,
                 ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -849,7 +1259,107 @@ public partial class EffectsRenderer : Node3D
             },
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         });
-        _transients.Add(new TransientFx { Node = holder, Duration = 0.95f, StartScale = 0.65f, EndScale = 1.25f, RiseY = 0.55f });
+
+        if (isGrandioseLevelUp)
+        {
+            // Brilliant white-gold inner core beam
+            holder.AddChild(new MeshInstance3D
+            {
+                Mesh = new CylinderMesh { TopRadius = 0.62f, BottomRadius = 0.85f, Height = height * 1.08f, RadialSegments = 20 },
+                Position = new Vector3(0f, height * 0.54f, 0f),
+                MaterialOverride = new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(1f, 0.98f, 0.88f, 0.62f),
+                    EmissionEnabled = true,
+                    Emission = coreCol,
+                    EmissionEnergyMultiplier = 3.2f,
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                    BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                },
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            });
+
+            // 3 ascending golden halo rings
+            var ringMat = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(col.R, col.G, col.B, 0.88f),
+                EmissionEnabled = true,
+                Emission = col,
+                EmissionEnergyMultiplier = 2.8f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            };
+            for (int r = 0; r < 3; r++)
+            {
+                float ringR = 1.85f - r * 0.25f;
+                holder.AddChild(new MeshInstance3D
+                {
+                    Mesh = new TorusMesh { InnerRadius = ringR - 0.14f, OuterRadius = ringR, Rings = 28, RingSegments = 8 },
+                    Position = new Vector3(0f, 0.65f + r * 1.55f, 0f),
+                    MaterialOverride = ringMat,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                });
+            }
+
+            // 8 orbiting 3D golden star crystals
+            for (int s = 0; s < 8; s++)
+            {
+                float ang = (s / 8f) * Mathf.Tau;
+                float orbitR = 1.95f;
+                holder.AddChild(new MeshInstance3D
+                {
+                    Mesh = new PrismMesh { Size = new Vector3(0.32f, 0.58f, 0.32f) },
+                    Position = new Vector3(Mathf.Cos(ang) * orbitR, 1.15f + (s % 3) * 0.95f, Mathf.Sin(ang) * orbitR),
+                    Rotation = new Vector3(0.35f, ang, 0.35f),
+                    MaterialOverride = ringMat,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                });
+            }
+
+            // Carved runic floor seal under the hero
+            if (_runicShader != null)
+            {
+                var sm = new ShaderMaterial { Shader = _runicShader };
+                sm.SetShaderParameter("u_color", col);
+                sm.SetShaderParameter("u_accent_color", Color.FromHtml("#38bdf8"));
+                sm.SetShaderParameter("u_shape", 0);
+                sm.SetShaderParameter("u_progress", 0.95f);
+                sm.SetShaderParameter("u_spin_speed", 2.2f);
+                sm.SetShaderParameter("u_is_player_spell", 1.0f);
+
+                var seal = new MeshInstance3D
+                {
+                    Mesh = new QuadMesh { Size = new Vector2(5.6f, 5.6f) },
+                    Position = new Vector3(pos.X, 0.14f, pos.Z),
+                    RotationDegrees = new Vector3(-90f, 0f, 0f),
+                    MaterialOverride = sm,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+                AddChild(seal);
+                _transients.Add(new TransientFx { Node = seal, Duration = 1.45f, StartScale = 0.55f, EndScale = 1.35f, FadeAlpha = false });
+            }
+
+            holder.AddChild(new OmniLight3D
+            {
+                Position = new Vector3(0f, 2.2f, 0f),
+                LightColor = col,
+                LightEnergy = 4.2f,
+                OmniRange = 12.0f,
+            });
+        }
+
+        _transients.Add(new TransientFx
+        {
+            Node = holder,
+            Duration = isGrandioseLevelUp ? 1.45f : 0.95f,
+            StartScale = 0.65f,
+            EndScale = isGrandioseLevelUp ? 1.42f : 1.25f,
+            SpinY = isGrandioseLevelUp ? 2.4f : 0f,
+            RiseY = isGrandioseLevelUp ? 0.85f : 0.55f,
+        });
     }
 
     private void SpawnFlipbook(Vector3 pos, string texPath, int cols, int rows, float worldSize, float duration, Color tint)
@@ -990,36 +1500,57 @@ public partial class EffectsRenderer : Node3D
                 continue;
             }
 
-            // Accelerating fall curve
+            // Accelerating fall curve + tumbling craggy obsidian crust
             float ease = t * t;
-            m.Node.Position = m.StartPos.Lerp(m.TargetPos, ease);
-
-            if (t >= 1f)
+            Vector3 curPos = m.StartPos.Lerp(m.TargetPos, ease);
+            m.Node.Position = curPos;
+            if (m.CrustCluster != null && GodotObject.IsInstanceValid(m.CrustCluster))
             {
-                // Detonate on impact!
-                SpawnFlipbook(m.TargetPos + Vector3.Up * 1.15f, "res://assets/vfx/fireball_flipbook.png", 7, 4, m.Radius * 1.55f, 0.62f, Color.FromHtml("#ff7a1a"));
-                SpawnFlipbook(m.TargetPos + Vector3.Up * 0.95f, "res://assets/vfx/sparks_flipbook.png", 8, 8, m.Radius * 1.35f, 0.52f, Color.FromHtml("#c95bff"));
-                SpawnGroundDecal(m.TargetPos, "res://assets/vfx/crater_fissure_decal.png", m.Radius * 1.45f, 4.2f, new Color(0.95f, 0.78f, 1.0f, 0.92f));
+                m.CrustCluster.RotateX(dt * 9.5f);
+                m.CrustCluster.RotateY(dt * 12.2f);
+            }
 
-                // Shockwave ring
-                var shock = new MeshInstance3D
+            // Spawn volumetric 3D fire & smoke trail puffs along the descent trajectory
+            m.TrailAccum += dt;
+            if (m.TrailAccum >= 0.025f)
+            {
+                m.TrailAccum = 0f;
+                var puff = new MeshInstance3D
                 {
-                    Mesh = new TorusMesh { InnerRadius = 0.6f, OuterRadius = 0.95f, Rings = 24, RingSegments = 8 },
-                    Position = new Vector3(m.TargetPos.X, 0.16f, m.TargetPos.Z),
+                    Mesh = new SphereMesh { Radius = 0.42f, RadialSegments = 8, Rings = 6 },
+                    Position = curPos + new Vector3((float)GD.RandRange(-0.22, 0.22), (float)GD.RandRange(-0.15, 0.25), (float)GD.RandRange(-0.22, 0.22)),
                     MaterialOverride = new StandardMaterial3D
                     {
-                        AlbedoColor = Color.FromHtml("#ffbe4d"),
+                        AlbedoColor = new Color(1.0f, 0.55f, 0.18f, 0.72f),
                         EmissionEnabled = true,
-                        Emission = Color.FromHtml("#c95bff"),
-                        EmissionEnergyMultiplier = 2.2f,
+                        Emission = Color.FromHtml("#ff6b1a"),
+                        EmissionEnergyMultiplier = 2.4f,
                         Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                         BlendMode = BaseMaterial3D.BlendModeEnum.Add,
                         ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
                     },
                     CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
                 };
-                AddChild(shock);
-                _transients.Add(new TransientFx { Node = shock, Duration = 0.42f, StartScale = 0.5f, EndScale = m.Radius * 1.15f });
+                AddChild(puff);
+                _transients.Add(new TransientFx
+                {
+                    Node = puff,
+                    Duration = 0.28f,
+                    StartScale = 0.85f,
+                    EndScale = 1.95f,
+                    RiseY = 0.85f,
+                });
+            }
+
+            if (t >= 1f)
+            {
+                // Detonate on impact with 3D volcanic crater rim, ejected magma boulders, dual shockwaves & fireball!
+                SpawnMeteorImpactCrater3D(m.TargetPos, m.Radius);
+                SpawnFlipbook(m.TargetPos + Vector3.Up * 1.15f, "res://assets/vfx/fireball_flipbook.png", 7, 4, m.Radius * 1.65f, 0.65f, Color.FromHtml("#ff7a1a"));
+                SpawnFlipbook(m.TargetPos + Vector3.Up * 0.95f, "res://assets/vfx/sparks_flipbook.png", 8, 8, m.Radius * 1.45f, 0.54f, Color.FromHtml("#c95bff"));
+                SpawnGroundDecal(m.TargetPos, "res://assets/vfx/crater_fissure_decal.png", m.Radius * 1.55f, 4.5f, new Color(0.95f, 0.78f, 1.0f, 0.92f));
+                SpawnImpactShockwave(m.TargetPos, Color.FromHtml("#ffbe4d"), m.Radius * 1.25f, 0.46f);
+                SpawnImpactShockwave(m.TargetPos, Color.FromHtml("#c95bff"), m.Radius * 1.55f, 0.58f);
 
                 m.Node.QueueFree();
                 _fallingMeteors.RemoveAt(i);

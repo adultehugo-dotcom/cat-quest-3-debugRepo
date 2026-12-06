@@ -1,6 +1,10 @@
 param(
     [switch]$ForceRebuild,
-    [switch]$SkipLaunch
+    [switch]$SkipLaunch,
+    [ValidateSet('auto', 'forward_plus', 'gl_compatibility')]
+    [string]$Renderer = 'auto',
+    [switch]$BenchmarkRenderer,
+    [switch]$TestClothRig
 )
 
 $ErrorActionPreference = 'Stop'
@@ -622,8 +626,19 @@ $assetsDir = Join-Path $GodotProjectDir 'assets'
 
 if (-not $ForceRebuild -and (Test-ExportComplete) -and (Test-AssetsReady $assetsDir) -and ($currentHash -eq $previousHash)) {
     if (-not $SkipLaunch) {
-        Write-Step "Aucune modification detectee - lancement immediat du jeu..."
-        Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
+        $launchArgs = New-Object System.Collections.Generic.List[string]
+        if ($Renderer -ne 'auto') {
+            $launchArgs.Add('--rendering-method')
+            $launchArgs.Add($Renderer)
+        }
+        if ($BenchmarkRenderer) { $launchArgs.Add('--benchmark-renderer') }
+        if ($TestClothRig) { $launchArgs.Add('--test-cloth-rig') }
+        Write-Step "Aucune modification detectee - lancement immediat du jeu (Renderer=$Renderer)..."
+        if ($launchArgs.Count -gt 0) {
+            Start-Process -FilePath $ExePath -ArgumentList ($launchArgs -join ' ') -WorkingDirectory $BuildDir
+        } else {
+            Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
+        }
     }
     exit 0
 }
@@ -784,6 +799,17 @@ Set-Content -Path $HashFile -Value $currentHash -NoNewline
 Write-Step "Application prete : $ExePath"
 
 if (-not $SkipLaunch) {
-    Write-Step "Lancement de Les Chroniques de Felingard..."
-    Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
+    $launchArgs = New-Object System.Collections.Generic.List[string]
+    if ($Renderer -ne 'auto') {
+        $launchArgs.Add('--rendering-method')
+        $launchArgs.Add($Renderer)
+    }
+    if ($BenchmarkRenderer) { $launchArgs.Add('--benchmark-renderer') }
+    if ($TestClothRig) { $launchArgs.Add('--test-cloth-rig') }
+    Write-Step "Lancement de Les Chroniques de Felingard (Renderer=$Renderer)..."
+    if ($launchArgs.Count -gt 0) {
+        Start-Process -FilePath $ExePath -ArgumentList ($launchArgs -join ' ') -WorkingDirectory $BuildDir
+    } else {
+        Start-Process -FilePath $ExePath -WorkingDirectory $BuildDir
+    }
 }

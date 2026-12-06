@@ -358,11 +358,11 @@ public partial class AudioController : Node
         }
         else
         {
-            // Inside dungeon: flickering torches + eerie subterranean draft + glowing healing crystal hum
+            // Inside dungeon: flickering torches + eerie subterranean draft + glowing healing crystal hum (only while an unused crystal is nearby!)
             targetTorch = 0.26f;
             targetWind = 0.12f;
             bool nearCrystal = state.HealingCrystals.Any(c => !c.Used && Mathf.Sqrt((float)((c.X - p.X) * (c.X - p.X) + (c.Z - p.Z) * (c.Z - p.Z))) < 14f);
-            targetCrystal = nearCrystal ? 0.26f : 0.08f;
+            targetCrystal = nearCrystal ? 0.26f : 0.0f;
         }
 
         // Slightly soften ambience on Title Screen so menu music leads
@@ -419,6 +419,13 @@ public partial class AudioController : Node
     private void FadeAmbient(string key, float targetGain, float dt)
     {
         if (!_ambientChannels.TryGetValue(key, out var ch)) return;
+        if (key == "ambient_crystal_hum" && targetGain <= 0.001f)
+        {
+            ch.CurrentGain = 0f;
+            if (ch.Player.Playing)
+                ch.Player.Stop();
+            return;
+        }
         float smooth = 1f - Mathf.Exp(-2.2f * dt);
         ch.CurrentGain = Mathf.Lerp(ch.CurrentGain, Mathf.Clamp(targetGain, 0f, 1f), smooth);
 

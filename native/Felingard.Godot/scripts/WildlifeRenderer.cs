@@ -17,7 +17,7 @@ public partial class WildlifeRenderer : Node3D
     private const int MaxBirds = 24;
     private const int MaxButterflies = 32;
     private const int MaxFireflies = 48;
-    private const int MaxDolphins = 6;
+    private const int MaxDolphins = 10;
 
     private ShorelineNavigation _shoreline = null!;
 
@@ -39,8 +39,13 @@ public partial class WildlifeRenderer : Node3D
     private readonly float[] _ffPhases = new float[MaxFireflies];
 
     private readonly List<Node3D> _dolphins = new();
+    private readonly Vector3[] _dolphinPodCenters = new Vector3[MaxDolphins];
+    private readonly float[] _dolphinOrbitRx = new float[MaxDolphins];
+    private readonly float[] _dolphinOrbitRz = new float[MaxDolphins];
+    private readonly float[] _dolphinAngles = new float[MaxDolphins];
+    private readonly float[] _dolphinSpeeds = new float[MaxDolphins];
     private readonly float[] _dolphinPhases = new float[MaxDolphins];
-    private readonly float[] _dolphinSides = new float[MaxDolphins];
+    private readonly float[] _dolphinPodOffsets = new float[MaxDolphins];
 
     private float _time;
 
@@ -111,27 +116,62 @@ public partial class WildlifeRenderer : Node3D
             _ffPhases[i] = rng.RandfRange(0f, Mathf.Tau);
         }
 
-        // 4. Playful Leaping Dolphins alongside the ship
-        var dolphinMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#6495b8"), Roughness = 0.3f, Metallic = 0.1f };
+        // 4. Autonomous Open-Sea Dolphin Pods (never parented or locked to the ship!)
+        var dolphinMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#5a8fb8"), Roughness = 0.24f, Metallic = 0.14f };
+        var bellyMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#cbd5e1"), Roughness = 0.32f };
         for (int i = 0; i < MaxDolphins; i++)
         {
-            var dRoot = new Node3D { Name = $"Dolphin_{i}", Visible = false };
+            var dRoot = new Node3D { Name = $"Dolphin_{i}", Visible = true };
+            // Sleek sculpted dolphin fuselage, rostrum snout, dorsal fin, and tail flukes
             dRoot.AddChild(new MeshInstance3D
             {
-                Mesh = new CapsuleMesh { Radius = 0.22f, Height = 1.25f },
+                Mesh = new CapsuleMesh { Radius = 0.23f, Height = 1.42f },
                 RotationDegrees = new Vector3(90f, 0f, 0f),
                 MaterialOverride = dolphinMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
             });
             dRoot.AddChild(new MeshInstance3D
             {
-                Mesh = new PrismMesh { Size = new Vector3(0.1f, 0.34f, 0.36f) },
-                Position = new Vector3(0f, 0.22f, 0.05f),
+                Mesh = new CapsuleMesh { Radius = 0.17f, Height = 1.15f },
+                Position = new Vector3(0f, -0.07f, 0.02f),
+                RotationDegrees = new Vector3(90f, 0f, 0f),
+                MaterialOverride = bellyMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            });
+            dRoot.AddChild(new MeshInstance3D
+            {
+                Mesh = new PrismMesh { Size = new Vector3(0.09f, 0.36f, 0.38f) },
+                Position = new Vector3(0f, 0.25f, -0.04f),
                 MaterialOverride = dolphinMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+            });
+            dRoot.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(0.54f, 0.05f, 0.22f) },
+                Position = new Vector3(0f, 0.0f, -0.72f),
+                MaterialOverride = dolphinMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             });
             AddChild(dRoot);
             _dolphins.Add(dRoot);
-            _dolphinPhases[i] = i * 1.45f;
-            _dolphinSides[i] = (i % 2 == 0 ? 1f : -1f) * rng.RandfRange(4.8f, 8.8f);
+
+            // Distribute 5 pods of 2 dolphins each across open-sea channels between islands
+            int podIdx = i / 2;
+            string iid = islandIds[podIdx % islandIds.Count];
+            var prof = shoreline.GetProfile(iid);
+            double podAngle = (podIdx * 1.2566 + 0.42) % (System.Math.PI * 2.0);
+            double coastR = shoreline.GetIslandCoastRadius(iid, podAngle);
+            double podDist = coastR + 18.0 + (podIdx % 3) * 8.5;
+            _dolphinPodCenters[i] = new Vector3(
+                (float)(prof.CenterX + System.Math.Cos(podAngle) * podDist),
+                (float)ShorelineNavigation.WaterLevelY,
+                (float)(prof.CenterZ + System.Math.Sin(podAngle) * podDist));
+            _dolphinOrbitRx[i] = 14.0f + (podIdx % 3) * 4.5f;
+            _dolphinOrbitRz[i] = 10.5f + (podIdx % 2) * 5.0f;
+            _dolphinAngles[i] = podIdx * 1.15f + (i & 1) * 0.16f;
+            _dolphinSpeeds[i] = (0.28f + (podIdx % 3) * 0.05f) * ((podIdx & 1) == 0 ? 1f : -1f);
+            _dolphinPhases[i] = i * 0.85f;
+            _dolphinPodOffsets[i] = ((i & 1) == 0 ? -1.45f : 1.45f);
         }
     }
 
@@ -190,33 +230,76 @@ public partial class WildlifeRenderer : Node3D
             _firefliesMm.SetInstanceTransform(i, new Transform3D(Basis.Identity.Scaled(Vector3.One * pulse), pos));
         }
 
-        // Leaping Dolphins when sailing fast in open water!
-        bool showDolphins = state.Ship.IsSailing && Mathf.Abs((float)state.Ship.Speed) > 3.2f;
-        int activeDolphins = showDolphins ? Mathf.Clamp((int)(MaxDolphins * densityMult), 0, MaxDolphins) : 0;
-        float shipYaw = (float)state.Ship.Angle;
-        Vector3 shipPos = new((float)state.Ship.X, (float)ShorelineNavigation.WaterLevelY, (float)state.Ship.Z);
-        Vector3 fwd = new(-Mathf.Sin(shipYaw), 0f, -Mathf.Cos(shipYaw));
-        Vector3 right = new(Mathf.Cos(shipYaw), 0f, -Mathf.Sin(shipYaw));
+        // Autonomous open-sea dolphin pods (completely independent of ship parenting)
+        int activeDolphins = Mathf.Clamp((int)Mathf.Ceil(MaxDolphins * Mathf.Max(0.4f, densityMult)), 0, MaxDolphins);
+        Vector2 shipXZ = new((float)state.Ship.X, (float)state.Ship.Z);
 
         for (int i = 0; i < MaxDolphins; i++)
         {
-            bool vis = i < activeDolphins;
-            _dolphins[i].Visible = vis;
-            if (!vis) continue;
-
-            float cycle = (_time * 1.45f + _dolphinPhases[i]) % 3.2f;
-            if (cycle > 1.35f)
+            if (i >= activeDolphins)
             {
                 _dolphins[i].Visible = false;
                 continue;
             }
-            float t = cycle / 1.35f; // 0..1 parabolic leap out of water
-            float arcY = Mathf.Sin(t * Mathf.Pi) * 1.45f - 0.35f;
-            float fwdOffset = (t - 0.35f) * 6.5f;
-            Vector3 pos = shipPos + right * _dolphinSides[i] + fwd * fwdOffset + new Vector3(0f, arcY, 0f);
-            float pitch = Mathf.Cos(t * Mathf.Pi) * 0.75f;
-            _dolphins[i].Position = pos;
-            _dolphins[i].Rotation = new Vector3(pitch, shipYaw, 0f);
+
+            _dolphinAngles[i] += _dolphinSpeeds[i] * dt;
+            float ang = _dolphinAngles[i];
+            Vector3 c = _dolphinPodCenters[i];
+            float rx = _dolphinOrbitRx[i];
+            float rz = _dolphinOrbitRz[i];
+
+            // Position & tangent velocity along autonomous open-sea migratory ellipse
+            float wx = c.X + Mathf.Cos(ang) * rx;
+            float wz = c.Z + Mathf.Sin(ang) * rz;
+            float tx = -Mathf.Sin(ang) * rx * Mathf.Sign(_dolphinSpeeds[i]);
+            float tz = Mathf.Cos(ang) * rz * Mathf.Sign(_dolphinSpeeds[i]);
+            Vector2 tangent = new Vector2(tx, tz).Normalized();
+            Vector2 normal = new(-tangent.Y, tangent.X);
+
+            wx += normal.X * _dolphinPodOffsets[i];
+            wz += normal.Y * _dolphinPodOffsets[i];
+
+            // Gentle autonomous hull avoidance if the galleon passes close to the pod
+            Vector2 deltaShip = new Vector2(wx, wz) - shipXZ;
+            float distShip = deltaShip.Length();
+            if (distShip < 6.5f && distShip > 0.05f)
+            {
+                Vector2 push = (deltaShip / distShip) * (6.5f - distShip) * 0.85f;
+                wx += push.X;
+                wz += push.Y;
+            }
+
+            // Ensure pod stays in deep enough water
+            var shoreSample = _shoreline.SampleShorelineField(wx, wz);
+            if (shoreSample.SignedDistance < 7.5)
+            {
+                _dolphins[i].Visible = false;
+                continue;
+            }
+
+            // Graceful periodic porpoising leap out of the Gerstner ocean waves
+            float waveY = (float)ShipPhysics.SampleOceanWave(wx, wz, _time, weather.WaveAmplitude).Height;
+            float cycle = (_time * 1.15f + _dolphinPhases[i]) % 3.8f;
+            float arcY;
+            float pitch;
+            if (cycle < 1.45f)
+            {
+                float t = cycle / 1.45f; // 0..1 parabolic breach above the wave crest
+                arcY = Mathf.Sin(t * Mathf.Pi) * 1.65f - 0.18f;
+                pitch = -Mathf.Cos(t * Mathf.Pi) * 0.72f;
+            }
+            else
+            {
+                // Cruising just below the translucent surface between breaches
+                float subT = (cycle - 1.45f) / 2.35f;
+                arcY = -0.38f - Mathf.Sin(subT * Mathf.Pi) * 0.35f;
+                pitch = Mathf.Cos(subT * Mathf.Pi) * 0.14f;
+            }
+
+            float yaw = Mathf.Atan2(tangent.X, tangent.Y);
+            _dolphins[i].Visible = true;
+            _dolphins[i].Position = new Vector3(wx, (float)ShorelineNavigation.WaterLevelY + waveY + arcY, wz);
+            _dolphins[i].Rotation = new Vector3(pitch, yaw, Mathf.Sin(_time * 2.4f + _dolphinPhases[i]) * 0.10f);
         }
     }
 }

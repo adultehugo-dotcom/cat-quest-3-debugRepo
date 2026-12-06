@@ -179,7 +179,13 @@ public static class GlbHelper
 
         var animPlayer = FindAnimationPlayer(raw);
         if (animPlayer != null)
+        {
+            string? idleAnim = FindBestAnimationName(animPlayer, "idle");
+            if (!string.IsNullOrEmpty(idleAnim))
+                ApplyFrameZeroNodeTracks(animPlayer, idleAnim);
             PlayBestAnimation(animPlayer, "idle");
+        }
+        RepairDegenerateNodeScalesRecursive(raw);
 
         return new NormalizedGlb
         {
@@ -190,11 +196,26 @@ public static class GlbHelper
         };
     }
 
+    private static void RepairDegenerateNodeScalesRecursive(Node node)
+    {
+        if (node is Node3D n3)
+        {
+            Vector3 sc = n3.Scale;
+            if (!float.IsFinite(sc.X) || !float.IsFinite(sc.Y) || !float.IsFinite(sc.Z)
+                || Mathf.Abs(sc.X) < 0.0005f || Mathf.Abs(sc.Y) < 0.0005f || Mathf.Abs(sc.Z) < 0.0005f)
+            {
+                n3.Scale = Vector3.One;
+            }
+        }
+        foreach (Node child in node.GetChildren())
+            RepairDegenerateNodeScalesRecursive(child);
+    }
+
     /// <summary>
-    /// Ensures every mesh surface is visible in Godot 4 GL Compatibility:
+    /// Ensures every mesh surface is visible in Godot 4 Forward+ and GL Compatibility:
     /// - Disables backface culling (fixes Sketchfab/Blender negative-determinant inside-out models)
     /// - Repairs near-invisible translucent/glass PBR materials (e.g. Ice Golem crystal shaders)
-    /// - Prevents pure-black mirror metallic materials without reflection probes
+    /// - Enables realistic PBR normal/rim response under Forward+
     /// </summary>
     public static void HardenMeshMaterialsForVisibility(List<MeshInstance3D> meshes)
     {
@@ -238,7 +259,6 @@ public static class GlbHelper
                     or BaseMaterial3D.TransparencyEnum.AlphaHash
                     or BaseMaterial3D.TransparencyEnum.AlphaDepthPrePass)
                 {
-                    // Avoid GL Compatibility transparent-sorting disappearance on solid characters
                     mat.Transparency = mat.AlbedoTexture != null
                         ? BaseMaterial3D.TransparencyEnum.AlphaScissor
                         : BaseMaterial3D.TransparencyEnum.Disabled;
@@ -246,7 +266,7 @@ public static class GlbHelper
                     mat.DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.OpaqueOnly;
                 }
 
-                // Clamp ultra-metallic mirror surfaces so they stay bright & readable without SSR probes
+                // Clamp ultra-metallic mirror surfaces so they stay bright & readable
                 if (mat.Metallic > 0.72f)
                     mat.Metallic = 0.48f;
                 if (mat.Roughness < 0.28f)
@@ -350,7 +370,12 @@ public static class GlbHelper
         }
     }
 
-    public static (Mesh? mesh, float scale, Vector3 offset) ExtractFirstMeshNormalized(string resPath, float targetHeight)
+    /// <summary>
+    /// Extracts the first mesh from a GLB with its parent Node3D transform chain baked in,
+    /// AND automatically corrects Z-up / flattened FBX-to-GLB grass or foliage meshes so blades
+    /// stand upright along +Y with their base grounded at Y = 0.
+    /// </summary>
+    public static (Mesh? mesh, float scale, Vector3 offset) ExtractFirstMeshNormalized(string resPath, float targetHeight, bool ensureUprightFoliage = true)
     {
         var entry = GetOrLoad(resPath);
         if (entry == null) return (null, 1f, Vector3.Zero);
@@ -360,19 +385,93 @@ public static class GlbHelper
 
         var meshes = new List<MeshInstance3D>();
         CollectMeshesRecursive(raw, meshes);
-        Mesh? found = meshes.Count > 0 ? meshes[0].Mesh : null;
+        Mesh? found = null;
         float scale = 1f;
         Vector3 offset = Vector3.Zero;
-        if (found != null)
+
+        if (meshes.Count > 0 && meshes[0].Mesh != null)
         {
+            MeshInstance3D mi = meshes[0];
+            // Accumulate local Basis from raw root down to the MeshInstance3D
+            Basis accBasis = Basis.Identity;
+            Node? cur = mi;
+            while (cur != null && cur != raw)
+            {
+                if (cur is Node3D n3)
+                    accBasis = n3.Transform.Basis * accBasis;
+                cur = cur.GetParent();
+            }
+
+            found = BakeUprightMeshIfNeeded(mi.Mesh, accBasis, ensureUprightFoliage);
             Aabb aabb = found.GetAabb();
             float h = Mathf.Max(0.001f, aabb.Size.Y);
             scale = Mathf.Clamp(targetHeight / h, 0.01f, 200f);
             Vector3 c = aabb.Position + aabb.Size * 0.5f;
             offset = new Vector3(-c.X * scale, -aabb.Position.Y * scale, -c.Z * scale);
         }
+
         raw.Free();
         return (found, scale, offset);
+    }
+
+    private static Mesh BakeUprightMeshIfNeeded(Mesh srcMesh, Basis nodeBasis, bool ensureUprightFoliage)
+    {
+        Aabb rawAabb = srcMesh.GetAabb();
+        Aabb transformedAabb = TransformAabb(rawAabb, new Transform3D(nodeBasis, Vector3.Zero));
+
+        Basis fixBasis = nodeBasis;
+        // If even after nodeBasis the mesh is flattened (height Y much smaller than Z or X, common in Z-up grass GLBs),
+        // rotate -90 deg around X (or Z) so the vertical blade axis aligns with +Y!
+        if (ensureUprightFoliage)
+        {
+            if (transformedAabb.Size.Y < transformedAabb.Size.Z * 0.55f && transformedAabb.Size.Z > transformedAabb.Size.X * 0.65f)
+            {
+                fixBasis = new Basis(Vector3.Right, Mathf.Pi * 0.5f) * fixBasis;
+            }
+            else if (transformedAabb.Size.Y < transformedAabb.Size.X * 0.55f && transformedAabb.Size.X > transformedAabb.Size.Z * 0.65f)
+            {
+                fixBasis = new Basis(Vector3.Back, Mathf.Pi * 0.5f) * fixBasis;
+            }
+        }
+
+        // If fixBasis is virtually identity, return srcMesh as-is
+        if (fixBasis.IsEqualApprox(Basis.Identity))
+            return srcMesh;
+
+        var baked = new ArrayMesh();
+        int surfCount = srcMesh.GetSurfaceCount();
+        for (int s = 0; s < surfCount; s++)
+        {
+            var arrays = srcMesh.SurfaceGetArrays(s);
+            if (arrays == null || arrays.Count <= (int)Mesh.ArrayType.Vertex) continue;
+
+            var vertsVariant = arrays[(int)Mesh.ArrayType.Vertex];
+            Vector3[] verts = vertsVariant.AsVector3Array();
+            if (verts == null || verts.Length == 0) continue;
+
+            for (int i = 0; i < verts.Length; i++)
+                verts[i] = fixBasis * verts[i];
+            arrays[(int)Mesh.ArrayType.Vertex] = verts;
+
+            if (arrays.Count > (int)Mesh.ArrayType.Normal && arrays[(int)Mesh.ArrayType.Normal].VariantType != Variant.Type.Nil)
+            {
+                Vector3[] norms = arrays[(int)Mesh.ArrayType.Normal].AsVector3Array();
+                if (norms != null && norms.Length == verts.Length)
+                {
+                    Basis normalBasis = fixBasis.Inverse().Transposed();
+                    for (int i = 0; i < norms.Length; i++)
+                        norms[i] = (normalBasis * norms[i]).Normalized();
+                    arrays[(int)Mesh.ArrayType.Normal] = norms;
+                }
+            }
+
+            baked.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            var mat = srcMesh.SurfaceGetMaterial(s);
+            if (mat != null)
+                baked.SurfaceSetMaterial(baked.GetSurfaceCount() - 1, mat);
+        }
+
+        return baked.GetSurfaceCount() > 0 ? baked : srcMesh;
     }
 
     private static void CollectMeshesRecursive(Node node, List<MeshInstance3D> meshes)
@@ -402,7 +501,7 @@ public static class GlbHelper
 
             // Skinned GLBs (Mixamo / Sketchfab cm->m rigs like Ice Golem & Mimic) frequently have
             // a Skeleton3D rest-pose scale or orientation that differs dramatically from raw Mesh.GetAabb()!
-            // Check Skeleton3D rest bones to prevent 100x scale blowups or underground Y offsets.
+            // Keep the exact ground-floor Y minimum so skeletons never float above Y=0!
             if (mi.GetParent() is Skeleton3D skel && skel.GetBoneCount() > 1)
             {
                 if (TryComputeSkeletonRestAabb(skel, parentTransform, out Aabb boneAabb))
@@ -411,9 +510,14 @@ public static class GlbHelper
                     float boneMax = Mathf.Max(boneAabb.Size.X, Mathf.Max(boneAabb.Size.Y, boneAabb.Size.Z));
                     if (boneMax > 0.001f && (meshMax > boneMax * 2.4f || meshMax < boneMax * 0.35f || worldAabb.Size.Y < boneAabb.Size.Y * 0.35f))
                     {
-                        // Pad skeleton bone-cloud by 22% to cover mesh outer volume around joints
                         Vector3 pad = boneAabb.Size * 0.22f;
-                        worldAabb = new Aabb(boneAabb.Position - new Vector3(pad.X, pad.Y * 0.35f, pad.Z), boneAabb.Size + new Vector3(pad.X * 2f, pad.Y * 1.15f, pad.Z * 2f));
+                        // Anchor bottom Y to the actual lowest foot bone or mesh vertex without artificial downward padding!
+                        float floorY = boneAabb.Position.Y;
+                        if (Mathf.Abs(worldAabb.Position.Y - boneAabb.Position.Y) < boneAabb.Size.Y * 0.35f)
+                            floorY = Mathf.Min(worldAabb.Position.Y, boneAabb.Position.Y);
+                        worldAabb = new Aabb(
+                            new Vector3(boneAabb.Position.X - pad.X, floorY, boneAabb.Position.Z - pad.Z),
+                            new Vector3(boneAabb.Size.X + pad.X * 2f, boneAabb.Size.Y + pad.Y * 0.85f, boneAabb.Size.Z + pad.Z * 2f));
                     }
                 }
             }

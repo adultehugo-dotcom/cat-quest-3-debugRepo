@@ -27,6 +27,8 @@ public partial class WorldRenderer : Node3D
 
     // Dynamic world materials & animated elements
     private ShaderMaterial? _oceanMat;
+    private readonly List<ShaderMaterial> _terrainMaterials = new();
+    private readonly List<ShaderMaterial> _grassMaterials = new();
     private readonly List<ShaderMaterial> _portalMaterials = new();
     private readonly List<(Node3D Node, float BaseY, float Phase)> _bobbingBeacons = new();
     private readonly List<(Node3D Root, string NpcId, Vector3 Pos)> _npcVisuals = new();
@@ -130,9 +132,11 @@ public partial class WorldRenderer : Node3D
                 RebuildDungeon(state.ZoneId);
         }
 
-        // Update animated crystalline ocean uniforms from WeatherController
+        // Update animated crystalline ocean uniforms from WeatherController + live galleon hull/wake state
         if (_oceanMat != null && _overworldRoot.Visible)
         {
+            var s = state.Ship;
+            float wakeState = (s.IsSailing || s.Transition != null) ? Mathf.Max(0.12f, (float)s.WakeIntensity) : 0.05f;
             _oceanMat.SetShaderParameter("u_time", _time);
             _oceanMat.SetShaderParameter("u_wave_amp", weather.WaveAmplitude);
             _oceanMat.SetShaderParameter("u_shallow_color", weather.WaterShallow);
@@ -142,6 +146,26 @@ public partial class WorldRenderer : Node3D
             _oceanMat.SetShaderParameter("u_sky_reflect_color", weather.SkyHorizonColor);
             _oceanMat.SetShaderParameter("u_sun_color", weather.SunColor);
             _oceanMat.SetShaderParameter("u_sun_dir", weather.SunDirection);
+            _oceanMat.SetShaderParameter("u_ship_state", new Vector4((float)s.X, (float)s.Z, (float)s.Angle, wakeState));
+        }
+
+        // Update progressive rain ground wetness on all island terrain meshes
+        if (_overworldRoot.Visible)
+        {
+            foreach (var tm in _terrainMaterials)
+                tm.SetShaderParameter("u_wetness", weather.Wetness);
+
+            Vector3 heroPos = new((float)state.Player.X, (float)state.Player.ElevationY, (float)state.Player.Z);
+            float windStr = 0.16f + weather.WindIntensity * 0.34f;
+            float windSpd = 1.65f + weather.WindIntensity * 1.45f;
+            foreach (var gm in _grassMaterials)
+            {
+                gm.SetShaderParameter("u_wind_dir", weather.WindDir);
+                gm.SetShaderParameter("u_wind_strength", windStr);
+                gm.SetShaderParameter("u_wind_speed", windSpd);
+                gm.SetShaderParameter("u_wetness", weather.Wetness);
+                gm.SetShaderParameter("u_hero_pos", heroPos);
+            }
         }
 
         // Swirling runic portal seals
@@ -398,13 +422,36 @@ public partial class WorldRenderer : Node3D
             {
                 vis.WasUsed = cr.Used;
                 if (vis.Light != null && GodotObject.IsInstanceValid(vis.Light))
-                    vis.Light.Visible = !cr.Used;
-                GlbHelper.ApplyTintAndEmission(
-                    vis.Meshes,
-                    cr.Used ? Color.FromHtml("#556677") : Color.FromHtml("#3ef59c"),
-                    cr.Used ? 0.7f : 0.2f,
-                    cr.Used ? null : Color.FromHtml("#3ef59c"),
-                    cr.Used ? 0f : 1.1f);
+                {
+                    vis.Light.Visible = true;
+                    vis.Light.LightEnergy = cr.Used ? 0.28f : 1.8f;
+                }
+                if (cr.Used)
+                {
+                    // Preserve a crystalline translucent depleted emerald-quartz appearance instead of flat opaque grey
+                    foreach (var m in vis.Meshes)
+                    {
+                        m.MaterialOverride = new StandardMaterial3D
+                        {
+                            AlbedoColor = new Color(0.24f, 0.72f, 0.58f, 0.54f),
+                            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                            Roughness = 0.16f,
+                            Metallic = 0.18f,
+                            EmissionEnabled = true,
+                            Emission = Color.FromHtml("#1f8a65"),
+                            EmissionEnergyMultiplier = 0.22f,
+                        };
+                    }
+                }
+                else
+                {
+                    GlbHelper.ApplyTintAndEmission(
+                        vis.Meshes,
+                        Color.FromHtml("#3ef59c"),
+                        0.22f,
+                        Color.FromHtml("#3ef59c"),
+                        1.25f);
+                }
             }
         }
     }
@@ -709,6 +756,8 @@ public partial class WorldRenderer : Node3D
             sm.SetShaderParameter("island_tint", tintCol);
             sm.SetShaderParameter("tint_strength", tintStr);
             sm.SetShaderParameter("tile_size", islandId == "felingard" ? 7.2f : 6.4f);
+            sm.SetShaderParameter("u_wetness", 0.0f);
+            _terrainMaterials.Add(sm);
             mat = sm;
         }
         else
@@ -1427,14 +1476,37 @@ public partial class WorldRenderer : Node3D
 
     private void BuildGrassTufts()
     {
-        // 360 instanced grass tufts distributed across Félingard meadows (60 per variant)
+        // 360 instanced upright grass tufts distributed across Félingard meadows with wind sway & hero parting shader
         var rng = new RandomNumberGenerator { Seed = 202604 };
         const int perVariant = 60;
+        var windShader = GlbHelper.LoadShader("res://shaders/vegetation_wind.gdshader");
 
         for (int v = 1; v <= 6; v++)
         {
-            var (mesh, scale, offset) = GlbHelper.ExtractFirstMeshNormalized($"res://assets/models/nature/grass_{v}.glb", 0.56f);
+            var (mesh, scale, offset) = GlbHelper.ExtractFirstMeshNormalized($"res://assets/models/nature/grass_{v}.glb", 0.62f);
             if (mesh == null) continue;
+
+            ShaderMaterial? grassMat = null;
+            if (windShader != null)
+            {
+                grassMat = new ShaderMaterial { Shader = windShader };
+                Color baseTint = new(0.28f + (v % 3) * 0.03f, 0.64f + (v % 2) * 0.04f, 0.27f, 1.0f);
+                if (mesh.GetSurfaceCount() > 0 && mesh.SurfaceGetMaterial(0) is BaseMaterial3D origMat)
+                {
+                    if (origMat.AlbedoTexture != null)
+                    {
+                        grassMat.SetShaderParameter("u_albedo_tex", origMat.AlbedoTexture);
+                        grassMat.SetShaderParameter("u_has_tex", true);
+                        baseTint = origMat.AlbedoColor;
+                    }
+                    else
+                    {
+                        baseTint = origMat.AlbedoColor;
+                    }
+                }
+                grassMat.SetShaderParameter("u_albedo", baseTint);
+                _grassMaterials.Add(grassMat);
+            }
 
             var mm = new MultiMesh
             {
@@ -1456,7 +1528,7 @@ public partial class WorldRenderer : Node3D
                 if (x * x + (z - 22f) * (z - 22f) < 100f) continue; // keep village plaza tidy
 
                 float y = (float)_shoreline.GetIslandTerrainHeight("felingard", x, z);
-                float s = scale * rng.RandfRange(0.75f, 1.32f);
+                float s = scale * rng.RandfRange(0.78f, 1.35f);
                 Basis b = Basis.FromEuler(new Vector3(0f, rng.RandfRange(0f, Mathf.Tau), 0f)).Scaled(Vector3.One * s);
                 mm.SetInstanceTransform(placed, new Transform3D(b, new Vector3(x, y, z) + offset * (s / scale)));
                 placed++;
@@ -1467,7 +1539,8 @@ public partial class WorldRenderer : Node3D
             {
                 Name = $"GrassTufts_{v}",
                 Multimesh = mm,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                MaterialOverride = grassMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
             });
         }
     }

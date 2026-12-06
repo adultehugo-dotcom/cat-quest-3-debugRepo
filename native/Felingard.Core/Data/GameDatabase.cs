@@ -260,6 +260,9 @@ public sealed class EnemyAttackPatternDef
     [JsonPropertyName("projectileSpeed")] public double? ProjectileSpeed { get; set; }
     [JsonPropertyName("projectileRange")] public double? ProjectileRange { get; set; }
     [JsonPropertyName("projectileCount")] public int? ProjectileCount { get; set; }
+    [JsonPropertyName("sequentialCount")] public int? SequentialCount { get; set; }
+    [JsonPropertyName("sequentialStepDelay")] public double? SequentialStepDelay { get; set; }
+    [JsonPropertyName("sequentialStepDist")] public double? SequentialStepDist { get; set; }
     [JsonPropertyName("hazardDurationSec")] public double? HazardDurationSec { get; set; }
     [JsonPropertyName("hazardRadius")] public double? HazardRadius { get; set; }
     [JsonPropertyName("hazardDamagePerSec")] public double? HazardDamagePerSec { get; set; }

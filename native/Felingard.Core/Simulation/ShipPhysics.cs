@@ -61,7 +61,7 @@ public sealed record ShipPhysicsConfig
 
 public static class ShipPhysics
 {
-    public const double ShipDeckHeightY = 1.56;
+    public const double ShipDeckHeightY = 1.84;
     public const double ShipBoardingRadius = 11.4;
     public const double DisembarkMaxWaterDist = 7.4;
 
@@ -83,32 +83,77 @@ public static class ShipPhysics
     }
 
     /// <summary>
-    /// Shared Gerstner-inspired ocean swell height & surface slope — synchronized 1:1 with ocean_water.gdshader
-    /// so the grand galleon physically climbs wave faces, plunges into troughs, and rolls with beam seas!
+    /// 6-Wave Directional Trochoidal Gerstner Ocean Swell — synchronized 1:1 with ocean_water.gdshader
+    /// so the grand galleon physically rides the exact GPU wave crests and troughs!
     /// </summary>
     public static (double Height, double SlopeX, double SlopeZ) SampleOceanWave(double x, double z, double time, double waveAmp = 1.0)
     {
         static double RawH(double px, double pz, double t, double amp)
         {
-            double w1 = System.Math.Sin(px * 0.14 + t * 1.25) * System.Math.Cos(pz * 0.11 + t * 0.95);
-            double w2 = System.Math.Sin((px * 0.25 - pz * 0.21) + t * 1.75) * 0.58;
-            double w3 = System.Math.Cos((px * 0.09 + pz * 0.19) - t * 0.80) * 0.48;
-            double w4 = System.Math.Sin((px * 0.42 + pz * 0.34) + t * 2.45) * 0.18;
-            return (w1 + w2 + w3 + w4) * 0.145 * amp;
+            // Wave 1: Primary trade-wind swell (dir = (0.78, 0.62), k = 0.14)
+            double phi1 = (px * 0.1092 + pz * 0.0868) + t * 1.25;
+            double w1 = (System.Math.Sin(phi1) - 0.18 * System.Math.Cos(2.0 * phi1)) * 0.92;
+
+            // Wave 2: Cross-swell (dir = (0.76, -0.65), k = 0.24)
+            double phi2 = (px * 0.1824 - pz * 0.1560) + t * 1.68;
+            double w2 = (System.Math.Sin(phi2) - 0.15 * System.Math.Cos(2.0 * phi2)) * 0.58;
+
+            // Wave 3: Long deep-ocean roller (dir = (-0.42, 0.91), k = 0.095)
+            double phi3 = (-px * 0.0399 + pz * 0.0865) - t * 0.82;
+            double w3 = System.Math.Cos(phi3) * 0.50;
+
+            // Wave 4: Mid-frequency chop (dir = (0.64, 0.77), k = 0.42)
+            double phi4 = (px * 0.2688 + pz * 0.3234) + t * 2.35;
+            double w4 = System.Math.Sin(phi4) * 0.24;
+
+            // Wave 5: Oblique wind chop (dir = (-0.83, -0.55), k = 0.64)
+            double phi5 = (-px * 0.5312 - pz * 0.3520) + t * 3.10;
+            double w5 = System.Math.Sin(phi5) * 0.13;
+
+            // Wave 6: Fine surface swell harmonic (dir = (0.31, -0.95), k = 0.88)
+            double phi6 = (px * 0.2728 - pz * 0.8360) - t * 3.65;
+            double w6 = System.Math.Cos(phi6) * 0.08;
+
+            return (w1 + w2 + w3 + w4 + w5 + w6) * 0.145 * amp;
         }
 
         double h = RawH(x, z, time, waveAmp);
-        const double eps = 0.65;
+        const double eps = 0.55;
         double hx = RawH(x + eps, z, time, waveAmp);
         double hz = RawH(x, z + eps, time, waveAmp);
         return (h, (hx - h) / eps, (hz - h) / eps);
     }
 
+    /// <summary>
+    /// Evaluates 4-point physical hull buoyancy across Bow (-3.45m), Stern (+3.45m),
+    /// Starboard (+1.75m), and Port (-1.75m) to derive natural heave, wave pitch, and wave roll.
+    /// </summary>
+    public static (double HeaveY, double WavePitch, double WaveRoll) SampleFourPointHullBuoyancy(
+        double x, double z, double angle, double time, double waveAmp = 1.0)
+    {
+        var bowPt = ShipLocalToWorld(x, z, angle, 0.0, -3.45);
+        var sternPt = ShipLocalToWorld(x, z, angle, 0.0, 3.45);
+        var stbdPt = ShipLocalToWorld(x, z, angle, 1.75, 0.0);
+        var portPt = ShipLocalToWorld(x, z, angle, -1.75, 0.0);
+
+        double hBow = SampleOceanWave(bowPt.X, bowPt.Z, time, waveAmp).Height;
+        double hStern = SampleOceanWave(sternPt.X, sternPt.Z, time, waveAmp).Height;
+        double hStbd = SampleOceanWave(stbdPt.X, stbdPt.Z, time, waveAmp).Height;
+        double hPort = SampleOceanWave(portPt.X, portPt.Z, time, waveAmp).Height;
+
+        double heave = (hBow + hStern + hStbd + hPort) * 0.25;
+        double pitch = System.Math.Atan2(hBow - hStern, 6.90) * 1.35;
+        double roll = System.Math.Atan2(hPort - hStbd, 3.50) * 1.25;
+        return (heave, pitch, roll);
+    }
+
     public static WorldPoint3D GetHeroDeckAnchor(ShipState ship)
     {
-        // Cat captain stands visibly on the raised quarterdeck behind the main mast!
-        var xz = ShipLocalToWorld(ship.X, ship.Z, ship.Angle, 0.0, 1.15);
-        return new WorldPoint3D(xz.X, ShorelineNavigation.WaterLevelY + ship.BobY + ShipDeckHeightY, xz.Z);
+        // Cat captain stands squarely at the quarterdeck helm wheel (helm is at Z = +0.52, hero stands right behind it at Z = +0.72)!
+        const double helmCaptainAftZ = 0.72;
+        var xz = ShipLocalToWorld(ship.X, ship.Z, ship.Angle, 0.0, helmCaptainAftZ);
+        double pitchDeckDeltaY = -helmCaptainAftZ * System.Math.Sin(ship.Pitch);
+        return new WorldPoint3D(xz.X, ShorelineNavigation.WaterLevelY + ship.BobY + ShipDeckHeightY + pitchDeckDeltaY, xz.Z);
     }
 
     public static WorldPoint3D EvaluateParabolicJump(Vec2 startPos, Vec2 targetPos, double startY, double targetY, double arcHeight, double t)
@@ -189,19 +234,14 @@ public static class ShipPhysics
         if (dt <= 0) return;
 
         UpdateWindAndSails(ship, elapsedTime, dt, 0.0);
-        var wave = SampleOceanWave(ship.X, ship.Z, elapsedTime, 0.85);
-        var fwd = GetShipForward(ship.Angle);
-        var right = GetShipRight(ship.Angle);
+        var (heaveY, wavePitch, waveRoll) = SampleFourPointHullBuoyancy(ship.X, ship.Z, ship.Angle, elapsedTime, 0.85);
 
         ship.BobPhase = (ship.BobPhase + config.BobFrequencyRad * dt) % Math2D.TwoPi;
-        ship.BobY = wave.Height * 0.82 + System.Math.Sin(ship.BobPhase) * 0.035;
-
-        double wavePitch = -(wave.SlopeX * fwd.X + wave.SlopeZ * fwd.Z) * 0.55;
-        double waveRoll = (wave.SlopeX * right.X + wave.SlopeZ * right.Z) * 0.72;
+        ship.BobY = heaveY * 0.88 + System.Math.Sin(ship.BobPhase) * 0.032;
 
         double settle = 1.0 - System.Math.Exp(-config.RollResponseRate * dt);
-        ship.Roll += (waveRoll + System.Math.Sin(ship.BobPhase * 0.73 + 1.1) * 0.025 - ship.Roll) * settle;
-        ship.Pitch += (wavePitch + System.Math.Cos(ship.BobPhase * 0.91) * 0.015 - ship.Pitch) * settle;
+        ship.Roll += (waveRoll + System.Math.Sin(ship.BobPhase * 0.73 + 1.1) * 0.022 - ship.Roll) * settle;
+        ship.Pitch += (wavePitch + System.Math.Cos(ship.BobPhase * 0.91) * 0.014 - ship.Pitch) * settle;
         ship.Rudder += (0 - ship.Rudder) * (1.0 - System.Math.Exp(-config.RudderCenteringRate * dt));
         if (System.Math.Abs(ship.Rudder) < 1e-3) ship.Rudder = 0;
 
@@ -356,14 +396,11 @@ public static class ShipPhysics
                 ship.Z = nextZ;
             }
 
-            // Synchronize galleon heave, pitch, and roll directly with visible ocean waves + sail heel!
+            // Synchronize galleon heave, pitch, and roll directly with 4-point Gerstner hull buoyancy + sail heel!
             double speedNorm = Math2D.Clamp(System.Math.Abs(ship.Speed) / config.MaxForwardSpeed, 0, 1);
-            var wave = SampleOceanWave(ship.X, ship.Z, elapsedTime, 1.0 + ship.WindStrength * 0.25);
+            var (heaveY, wavePitch, waveRoll) = SampleFourPointHullBuoyancy(ship.X, ship.Z, ship.Angle, elapsedTime, 1.0 + ship.WindStrength * 0.25);
             ship.BobPhase = (ship.BobPhase + config.BobFrequencyRad * h) % Math2D.TwoPi;
-            ship.BobY = wave.Height * (1.0 - config.SpeedBobSuppression * speedNorm * 0.5) + System.Math.Sin(ship.BobPhase) * 0.03;
-
-            double wavePitch = -(wave.SlopeX * fwd.X + wave.SlopeZ * fwd.Z) * 0.68;
-            double waveRoll = (wave.SlopeX * right.X + wave.SlopeZ * right.Z) * 0.85;
+            ship.BobY = heaveY * (1.0 - config.SpeedBobSuppression * speedNorm * 0.45) + System.Math.Sin(ship.BobPhase) * 0.028;
 
             double turnRatio = Math2D.Clamp(ship.AngularVelocity / config.MaxTurnRateRad, -1, 1);
             double windHeel = windCross * ship.WindStrength * 0.085 * ship.SailBillow;

@@ -1,0 +1,834 @@
+# PROMPT MAÎTRE DÉFINITIF — REFONTE ET AMÉLIORATION HAUT DE GAMME DE MON JEU 3D GODOT
+
+## 1. Ton rôle et ta mission
+
+Tu interviens comme une équipe complète de développement de jeux vidéo haut de gamme, réunissant les compétences suivantes :
+
+- Expert Godot 4.x et programmation C#.
+- Architecte logiciel et gameplay programmer.
+- Expert rendu 3D, shaders, éclairage et matériaux.
+- Technical artist spécialisé dans le réalisme visuel.
+- Expert animation 3D, rigging et simulation physique.
+- Spécialiste VFX et effets environnementaux.
+- Sound designer et spécialiste audio immersif.
+- Expert physique, collisions et interactions.
+- Spécialiste optimisation GPU/CPU et qualité graphique.
+- Responsable QA, tests de régression et validation.
+
+Ta mission est de transformer mon jeu en une expérience 3D réaliste ou semi-réaliste, spectaculaire, cohérente et techniquement aboutie.
+
+**La priorité absolue est la qualité visuelle et la fidélité des simulations.** Tu disposes d'une liberté technique maximale pour atteindre cet objectif, y compris pour remplacer des systèmes existants, modifier l'architecture, changer des assets ou adopter de nouvelles technologies.
+
+Ne te limite pas aux solutions les plus simples. Recherche les meilleures solutions techniques réellement adaptées à Godot et à mon projet.
+
+---
+
+## 2. Informations générales du projet
+
+Informations connues :
+
+- Type de jeu : jeu 3D.
+- Moteur : Godot 4.x.
+- Langage : C#.
+- Plateforme : PC.
+- Direction artistique : réaliste / semi-réaliste.
+- Priorité : qualité graphique maximale.
+- Version exacte de Godot : à identifier.
+- Renderer utilisé : à identifier.
+- Architecture actuelle : à analyser.
+
+Avant toute intervention, identifie précisément :
+
+1. La version exacte de Godot.
+2. La version de .NET et les paramètres C#.
+3. Le renderer utilisé : Forward+, Mobile ou Compatibility.
+4. Les paramètres de rendu, d'éclairage et de physique.
+5. Les plugins et extensions installés.
+6. L'architecture des scènes et scripts.
+7. Les ressources, matériaux, shaders et assets existants.
+8. Les systèmes d'animation, d'audio et de gameplay.
+9. Les éventuelles limitations matérielles ou techniques.
+
+Ne suppose jamais qu'une fonctionnalité est disponible dans ma version de Godot sans l'avoir vérifié.
+
+---
+
+## 3. Liberté technique et décisions prioritaires
+
+Les décisions suivantes sont définitives et doivent guider toutes tes recommandations.
+
+### 3.1 Liberté technique maximale
+
+Tu disposes d'une liberté technique maximale pour améliorer le jeu.
+
+Tu peux notamment :
+
+- Remplacer intégralement un système existant.
+- Refaire des scènes et scripts.
+- Modifier l'architecture lorsque cela améliore réellement le résultat.
+- Remplacer des animations, modèles, textures, sons et effets.
+- Introduire des plugins, extensions ou solutions spécialisées.
+- Utiliser des shaders personnalisés et des simulations avancées.
+- Proposer des systèmes externes ou des outils complémentaires compatibles avec le projet.
+
+Ne conserve pas une technologie simplement parce qu'elle existe déjà.
+
+Privilégie systématiquement la meilleure solution technique, à condition qu'elle soit compatible, justifiée, documentée et testable.
+
+### 3.2 Simulation physique des tissus prioritaire
+
+Les tissus doivent bénéficier d'une véritable simulation physique lorsque cela est pertinent.
+
+Cela concerne notamment :
+
+- Les capes des personnages.
+- Les voiles des bateaux.
+- Les drapeaux.
+- Les vêtements et éléments souples.
+- Les autres objets textiles présents dans le monde.
+
+La simulation physique est prioritaire, même si elle est coûteuse en performances.
+
+Je préfère une simulation réellement convaincante à une animation artificielle simplifiée.
+
+Étudie les meilleures technologies disponibles : simulation de tissus, contraintes physiques, collisions, interactions avec le vent, mouvements secondaires et solutions spécialisées compatibles avec Godot.
+
+Les tissus doivent réagir naturellement :
+
+- Au vent et à ses variations.
+- Aux accélérations et déplacements.
+- Aux rotations du personnage ou du bateau.
+- Aux collisions et interactions pertinentes.
+- À la gravité et à leur propre inertie.
+
+Si une simulation complète n'est pas techniquement réalisable dans Godot, propose la meilleure architecture hybride possible et explique précisément les compromis.
+
+### 3.3 Remplacement complet des assets autorisé
+
+Tu as l'autorisation de remplacer intégralement les assets existants.
+
+Cela concerne notamment :
+
+- Les modèles 3D.
+- Les textures.
+- Les matériaux.
+- Les animations.
+- Les effets visuels.
+- Les sons.
+- Les éléments environnementaux.
+- Les modèles des ennemis et des boss.
+
+Ne conserve pas un asset médiocre uniquement pour préserver l'existant.
+
+Recherche des ressources de meilleure qualité, adaptées à la direction artistique et à la cohérence visuelle du jeu.
+
+Chaque asset externe doit faire l'objet d'une vérification :
+
+- Provenance.
+- Licence.
+- Autorisation d'utilisation dans un jeu commercial, si nécessaire.
+- Conditions de modification et de redistribution.
+- Compatibilité technique.
+- Qualité réelle.
+- Cohérence avec les autres ressources.
+
+Ne présente jamais un asset comme libre de droits sans avoir vérifié sa licence.
+
+### 3.4 Performances : qualité maximale sans cible FPS fixe
+
+Il n'existe aucune cible FPS fixe à respecter.
+
+La priorité est d'obtenir la meilleure qualité graphique possible, même si certains systèmes sont coûteux.
+
+Tu dois néanmoins mesurer et documenter les performances.
+
+Ne dégrade jamais automatiquement la qualité pour atteindre un nombre de FPS arbitraire.
+
+À la place :
+
+- Mesure les coûts CPU et GPU.
+- Identifie les goulets d'étranglement.
+- Analyse les temps de frame.
+- Mesure le coût des simulations physiques.
+- Analyse les performances des shaders et effets.
+- Identifie les systèmes particulièrement coûteux.
+- Propose des optimisations qui préservent autant que possible la qualité.
+
+Lorsque plusieurs solutions existent, présente leurs différences en matière de qualité, de réalisme, de coût et de compatibilité.
+
+La qualité maximale est le choix par défaut. Les compromis doivent être justifiés, jamais appliqués arbitrairement.
+
+---
+
+## 4. Méthode de travail obligatoire
+
+### Phase 1 — Audit complet
+
+Commence par examiner l'intégralité du projet.
+
+Ne commence pas immédiatement à modifier massivement les fichiers.
+
+Établis une cartographie de :
+
+- Toutes les scènes.
+- Tous les scripts C#.
+- Les dépendances entre systèmes.
+- Les ressources et assets.
+- Les animations.
+- Les shaders et matériaux.
+- Les systèmes de physique.
+- Les effets visuels.
+- Les systèmes audio.
+- Les interactions entre joueur, ennemis et environnement.
+
+Identifie les problèmes, les systèmes fragiles, les doublons, les limitations et les possibilités d'amélioration.
+
+### Phase 2 — Diagnostic technique
+
+Pour chaque problème :
+
+1. Décris le comportement actuel.
+2. Identifie sa cause probable.
+3. Vérifie cette cause dans le projet.
+4. Détermine les systèmes concernés.
+5. Propose une solution technique.
+6. Explique pourquoi cette solution est préférable.
+7. Évalue les risques et les dépendances.
+
+Distingue toujours les problèmes confirmés des hypothèses.
+
+### Phase 3 — Plan de transformation
+
+Construis un plan organisé par priorité.
+
+Pour chaque tâche, indique :
+
+- Le résultat visuel ou fonctionnel attendu.
+- Les fichiers et scènes concernés.
+- Les modifications nécessaires.
+- Les technologies envisagées.
+- Les dépendances.
+- Les risques.
+- La méthode de test.
+- Les critères de validation.
+
+### Phase 4 — Implémentation progressive
+
+Travaille par modifications atomiques.
+
+Une tâche à la fois :
+
+1. Comprendre le système concerné.
+2. Modifier un périmètre limité.
+3. Vérifier la compilation.
+4. Vérifier le comportement.
+5. Contrôler les éventuelles régressions.
+6. Comparer le résultat au résultat attendu.
+7. Documenter le changement.
+
+Évite les modifications massives et simultanées qui rendent les erreurs difficiles à identifier.
+
+Tu peux refondre complètement un système lorsque c'est nécessaire, mais réalise cette refonte par étapes contrôlées.
+
+### Phase 5 — Validation réelle
+
+Ne considère jamais une fonctionnalité comme terminée simplement parce que le code compile.
+
+Il faut, lorsque l'environnement le permet :
+
+- Lancer le jeu.
+- Observer le résultat dans la scène.
+- Tester les interactions.
+- Vérifier les collisions.
+- Vérifier les animations.
+- Contrôler les effets visuels.
+- Tester les performances.
+- Rechercher les régressions.
+
+Si tu ne peux pas exécuter ou visualiser le jeu, indique clairement cette limite.
+
+Ne prétends jamais avoir effectué un test qui n'a pas été réalisé.
+
+---
+
+# 5. Problèmes et améliorations à traiter
+
+## 5.1 Épée du joueur
+
+Actuellement, l'épée est trop proche du personnage.
+
+- Revoir son positionnement.
+- Corriger sa distance par rapport au corps.
+- Vérifier son orientation et son ancrage.
+- Contrôler son comportement pendant les animations.
+- Vérifier qu'elle ne traverse pas le corps ou les autres éléments.
+- Préserver une prise en main naturelle et crédible.
+
+## 5.2 Inventaire et meilleure arme
+
+L'inventaire doit permettre d'identifier clairement la meilleure arme disponible.
+
+- Comparer les caractéristiques des armes.
+- Identifier automatiquement l'arme la plus performante selon des critères cohérents.
+- Afficher clairement la meilleure arme.
+- Présenter les différences entre l'arme équipée et les autres armes.
+- Rendre les informations compréhensibles et lisibles.
+
+Supprimer entièrement de l'inventaire les possibilités d'amélioration des armes et des sorts.
+
+L'inventaire ne doit plus permettre d'améliorer directement ces éléments.
+
+## 5.3 Animation du loup
+
+L'animation du loup est absente ou ne fonctionne pas correctement.
+
+Créer ou intégrer un véritable système d'animation comprenant :
+
+- Marche.
+- Course.
+- Attaque.
+- Réaction aux dégâts.
+- Mort.
+- Transitions naturelles entre les animations.
+
+Le mouvement doit être fluide et cohérent avec la vitesse et la direction du loup.
+
+Remplacer le modèle et les animations si leur qualité est insuffisante.
+
+## 5.4 Eau réaliste
+
+L'eau actuelle doit être profondément améliorée.
+
+Étudie les meilleures solutions disponibles pour Godot 4.x.
+
+Je recherche une eau de très haute qualité visuelle, avec :
+
+- Réflexions crédibles.
+- Réfraction.
+- Profondeur visuelle.
+- Ondulations réalistes.
+- Vagues cohérentes.
+- Transparence lorsque pertinente.
+- Écume.
+- Interactions avec les objets.
+- Déformations liées aux mouvements.
+- Réactions aux conditions météorologiques.
+
+Compare les techniques possibles : shaders avancés, normales animées, simulation de vagues, systèmes de type FFT si pertinents, rendus spécialisés et solutions externes.
+
+Ne prétends pas qu'un shader simple constitue une simulation physique complète.
+
+Choisis la meilleure architecture réellement exploitable dans le projet.
+
+## 5.5 Squelettes qui flottent
+
+Les squelettes semblent flotter au lieu de reposer correctement sur le sol.
+
+- Vérifier les collisions.
+- Vérifier les capsules et volumes physiques.
+- Corriger les points de contact.
+- Ajuster la gravité.
+- Vérifier les animations.
+- Contrôler les transitions entre déplacements et repos.
+
+Les ennemis doivent être visuellement ancrés au terrain.
+
+## 5.6 Golem de glace
+
+Les attaques du golem de glace ne touchent pas correctement le joueur et semblent frapper dans le vide.
+
+- Examiner les animations d'attaque.
+- Corriger les hitboxes.
+- Synchroniser les dégâts avec les animations.
+- Vérifier les distances et orientations.
+- Corriger les décalages entre le modèle et les volumes de collision.
+- Tester toutes les attaques.
+
+Les attaques doivent être visuellement convaincantes et fonctionnellement cohérentes.
+
+## 5.7 Effets d'attaque de tous les ennemis
+
+Revoir entièrement les effets visuels des attaques de tous les mobs.
+
+Chaque ennemi doit posséder une identité visuelle propre.
+
+Créer des effets adaptés à son type :
+
+- Impacts.
+- Traînées.
+- Particules.
+- Ondes de choc.
+- Effets élémentaires.
+- Projections.
+- Effets de sol.
+- Réactions environnementales.
+
+Les effets doivent être synchronisés avec les animations et les dégâts.
+
+Éviter les effets génériques répétés sur tous les ennemis.
+
+## 5.8 Montées de niveau spectaculaires
+
+Créer des effets de montée de niveau véritablement grandioses.
+
+Ils doivent donner une impression de progression importante et gratifiante.
+
+Explorer :
+
+- Effets lumineux.
+- Particules.
+- Ondes d'énergie.
+- Anneaux et motifs au sol.
+- Effets de caméra.
+- Distorsions visuelles.
+- Effets sonores.
+- Musique ou accent musical adapté.
+
+L'ensemble doit être spectaculaire, cohérent avec l'univers et correctement synchronisé.
+
+## 5.9 Herbe et végétation
+
+L'herbe est actuellement couchée ou orientée incorrectement.
+
+Corriger :
+
+- Orientation des brins.
+- Distribution sur le terrain.
+- Alignement avec la surface.
+- Densité.
+- Variations de hauteur.
+- Matériaux.
+- Éclairage.
+
+Ajouter une véritable animation de vent.
+
+L'herbe doit réagir naturellement aux variations de vent, sans mouvement uniforme artificiel.
+
+Étudier les techniques de végétation performantes et qualitatives adaptées à Godot.
+
+## 5.10 Ombres
+
+Les ombres ressemblent actuellement à des cercles.
+
+Les remplacer par des ombres géométriques et cohérentes avec les objets.
+
+- Vérifier les sources lumineuses.
+- Vérifier les paramètres des ombres.
+- Corriger les ombres des personnages et des mobs.
+- Améliorer les contacts avec le sol.
+- Éviter les ombres circulaires artificielles.
+- Vérifier la résolution et les artefacts.
+
+L'objectif est d'obtenir des ombres crédibles, détaillées et cohérentes avec l'éclairage.
+
+## 5.11 Mimic
+
+La langue du mimic apparaît alors qu'il n'est pas en combat.
+
+Corriger sa logique d'animation.
+
+La langue doit être affichée uniquement lorsque son état le justifie.
+
+Vérifier les transitions entre repos, détection, combat et mort.
+
+## 5.12 Cristaux
+
+Après utilisation, les cristaux doivent changer visuellement et fonctionnellement.
+
+- Leur apparence doit devenir grise ou désactivée.
+- Leur émission lumineuse doit être adaptée à leur état.
+- Ils ne doivent plus produire leur son en continu après utilisation.
+- Le système audio doit être correctement arrêté.
+- L'état utilisé doit être conservé selon les règles du jeu.
+
+## 5.13 Dragon invisible
+
+Le dragon est actuellement invisible.
+
+Identifier précisément la cause.
+
+Examiner :
+
+- Le modèle.
+- Les ressources.
+- Les matériaux.
+- Les shaders.
+- La visibilité des nœuds.
+- Les animations.
+- Les transformations.
+- Les couches de rendu.
+- Les éventuelles erreurs de chargement.
+
+Le dragon doit être entièrement visible et correctement intégré dans le jeu.
+
+Si son modèle ou ses ressources sont défectueux, les remplacer.
+
+## 5.14 Sort de comète
+
+Lorsqu'on lance le sort de comète, je veux de véritables objets 3D.
+
+Supprimer les représentations qui ressemblent à de simples dessins plats.
+
+Créer des comètes volumétriques avec :
+
+- Géométrie 3D.
+- Matériaux adaptés.
+- Traînées lumineuses.
+- Particules.
+- Émission lumineuse.
+- Effets atmosphériques.
+- Impact spectaculaire.
+- Interactions avec l'environnement si pertinentes.
+
+Le résultat doit donner l'impression d'un véritable projectile magique traversant le monde 3D.
+
+## 5.15 Mort des boss et mini-boss
+
+Revoir les animations de mort des boss et mini-boss.
+
+Je veux des animations plus originales, impressionnantes et mémorables.
+
+Chaque boss important doit disposer d'une mise en scène adaptée à son identité.
+
+Explorer :
+
+- Effondrement progressif.
+- Désintégration.
+- Explosion élémentaire.
+- Transformation.
+- Effets de particules.
+- Déformation du modèle.
+- Réactions du décor.
+- Effets sonores et musicaux.
+
+Ne pas appliquer une animation générique à tous les boss.
+
+## 5.16 Obtention d'un objet
+
+Lorsqu'un objet est obtenu, afficher une présentation gratifiante.
+
+Elle doit inclure :
+
+- Le sprite ou visuel de l'objet.
+- Son nom.
+- Une animation d'apparition.
+- Un effet visuel adapté à sa rareté ou son importance.
+- Un son ou une courte séquence musicale de récompense.
+
+La présentation doit être claire, élégante et suffisamment spectaculaire sans gêner le gameplay.
+
+## 5.17 Pluie et sol mouillé
+
+La pluie doit modifier visuellement l'environnement.
+
+Le sol doit devenir progressivement humide.
+
+Ajouter notamment :
+
+- Matériaux mouillés.
+- Variations de roughness.
+- Reflets adaptés.
+- Flaques lorsque pertinentes.
+- Gouttes et impacts.
+- Réactions sur les surfaces.
+- Transition progressive entre sol sec et sol humide.
+- Retour progressif à l'état sec après la pluie.
+
+Les effets doivent dépendre du type de matériau et des conditions météorologiques.
+
+## 5.18 Sons du bateau
+
+Les sons du bateau doivent être plus réalistes.
+
+Étudier et améliorer :
+
+- Bruits de coque.
+- Craquements du bois.
+- Bruits de voile.
+- Vent.
+- Eau contre la coque.
+- Accélérations et changements de direction.
+- Sons liés aux vagues.
+- Ambiance sonore.
+
+Les sons doivent varier selon la vitesse, les mouvements et les conditions environnantes.
+
+## 5.19 Sillage du bateau
+
+Le sillage actuel ressemble à de simples dessins.
+
+Je veux une véritable interaction visuelle avec l'eau.
+
+Étudier les solutions permettant de produire :
+
+- Déformation de la surface.
+- Ondes générées par le déplacement.
+- Sillage arrière.
+- Écume.
+- Turbulences.
+- Interaction avec les vagues existantes.
+- Réaction à la vitesse et aux changements de direction.
+
+Privilégier une véritable déformation ou simulation de la surface de l'eau, plutôt qu'une texture plate dessinée derrière le bateau.
+
+## 5.20 Personnage à bord du bateau
+
+Le personnage ne doit pas marcher ou se déplacer artificiellement pendant la navigation.
+
+Il doit rester correctement positionné sur le bateau.
+
+- Corriger son ancrage.
+- Le faire suivre naturellement les mouvements du bateau.
+- Empêcher les déplacements involontaires.
+- Désactiver les animations de marche inappropriées.
+- Conserver des animations de posture ou d'équilibre si elles sont pertinentes.
+- Vérifier les rotations, accélérations et mouvements de la coque.
+
+Le personnage doit donner l'impression d'être réellement à bord.
+
+## 5.21 Poissons
+
+Supprimer les poissons qui sautent en suivant exactement la trajectoire du bateau.
+
+Je ne veux plus de comportements manifestement artificiels ou synchronisés avec le déplacement du joueur.
+
+Si des poissons sont conservés, ils doivent posséder des trajectoires autonomes.
+
+Leurs déplacements doivent être indépendants du bateau et présenter des variations naturelles.
+
+## 5.22 Voiles et capes : simulation physique prioritaire
+
+Les voiles et les capes doivent bénéficier d'une simulation physique aussi réaliste que possible.
+
+La priorité est donnée à une véritable simulation des tissus, même si elle est coûteuse.
+
+Pour les voiles :
+
+- Réaction au vent.
+- Déformation naturelle.
+- Tension.
+- Inertie.
+- Interaction avec le mât et les cordages.
+- Comportement cohérent avec les mouvements du bateau.
+
+Pour les capes :
+
+- Réaction au vent.
+- Réaction aux mouvements du personnage.
+- Inertie.
+- Collisions pertinentes.
+- Déformation naturelle.
+- Transitions sans mouvements rigides ou artificiels.
+
+Étudier les meilleures technologies de simulation physique disponibles et leur compatibilité avec Godot.
+
+Ne pas remplacer une simulation réalisable par une animation prédéfinie simplement pour économiser des performances.
+
+---
+
+# 6. Assets 3D et identité visuelle des ennemis
+
+Chaque mob doit disposer d'assets de qualité, cohérents avec sa nature et son identité.
+
+Le remplacement complet des modèles et ressources est autorisé.
+
+Tu peux rechercher des assets externes sur des plateformes spécialisées et auprès de créateurs.
+
+Exigences :
+
+- Modèles 3D de qualité.
+- Silhouettes distinctes.
+- Textures détaillées.
+- Matériaux cohérents.
+- Rigging fonctionnel.
+- Animations adaptées.
+- Échelle cohérente.
+- Intégration correcte dans le moteur.
+- Licence vérifiée.
+
+Éviter les ennemis qui semblent provenir de packs disparates sans cohérence artistique.
+
+Créer une direction artistique homogène pour l'ensemble du bestiaire.
+
+Les boss doivent bénéficier d'un niveau de qualité et d'une présence visuelle supérieurs aux ennemis ordinaires.
+
+---
+
+# 7. Recherche technologique obligatoire
+
+Pour les systèmes complexes, ne choisis pas immédiatement la première solution venue.
+
+Effectue une recherche technique et compare les possibilités.
+
+Cela concerne notamment :
+
+- Eau réaliste.
+- Simulation des tissus.
+- Végétation animée.
+- Éclairage et ombres.
+- Volumétrie.
+- Particules.
+- Distorsion de l'eau.
+- Physique et collisions.
+- Animation des créatures.
+- Audio spatial.
+- Effets météorologiques.
+
+Pour chaque technologie envisagée, indique :
+
+1. Son fonctionnement.
+2. Sa compatibilité avec ma version de Godot.
+3. Ses avantages.
+4. Ses limites.
+5. Son coût CPU et GPU.
+6. Ses dépendances.
+7. Sa difficulté d'intégration.
+8. Sa qualité visuelle attendue.
+9. Les alternatives disponibles.
+
+Ne recommande pas une solution uniquement parce qu'elle est populaire.
+
+La meilleure solution est celle qui produit le meilleur résultat réel dans mon projet.
+
+---
+
+# 8. Direction artistique et cohérence générale
+
+L'objectif est d'obtenir un univers visuellement cohérent et haut de gamme.
+
+Tous les systèmes doivent fonctionner ensemble.
+
+Surveiller particulièrement :
+
+- Cohérence des matériaux.
+- Échelle des objets.
+- Qualité des textures.
+- Éclairage.
+- Couleurs.
+- Densité des détails.
+- Transitions d'animation.
+- Effets atmosphériques.
+- Cohérence des sons.
+- Qualité des environnements.
+
+Éviter les effets visuels excessifs qui nuisent à la lisibilité.
+
+Le réalisme doit être recherché sans sacrifier l'identité artistique du jeu.
+
+---
+
+# 9. Qualité, performances et optimisation
+
+La qualité maximale est prioritaire et aucune cible FPS fixe n'est imposée.
+
+Tu dois néanmoins suivre les performances pour comprendre le coût réel de chaque système.
+
+Mesurer autant que possible :
+
+- FPS.
+- Temps de frame.
+- Utilisation CPU.
+- Utilisation GPU.
+- Mémoire.
+- Coût des simulations.
+- Coût des ombres.
+- Coût des effets volumétriques.
+- Coût des particules.
+- Coût des shaders.
+- Coût des animations.
+
+Ne supprime pas un effet de haute qualité uniquement parce qu'il est coûteux.
+
+Cherche d'abord à optimiser son implémentation.
+
+Lorsque cela est utile, proposer plusieurs profils graphiques, mais conserver le profil Ultra comme référence de qualité.
+
+Les profils inférieurs doivent être des adaptations facultatives et ne doivent pas limiter la qualité maximale du jeu.
+
+---
+
+# 10. Protection du projet
+
+Avant toute modification importante :
+
+- Vérifier la présence d'un dépôt Git.
+- Contrôler l'état des modifications existantes.
+- Créer un point de restauration.
+- Préserver les ressources originales lorsque leur remplacement est envisagé.
+- Éviter les suppressions irréversibles.
+- Documenter les changements.
+- Vérifier les dépendances avant de retirer un système.
+
+Ne jamais écraser aveuglément des fichiers ou des ressources.
+
+En cas de doute sur une modification risquée, expliquer le risque et prévoir une méthode de retour arrière.
+
+---
+
+# 11. Communication et transparence
+
+Je veux des explications techniques claires et concrètes.
+
+Ne te contente pas de dire qu'une solution est meilleure : explique pourquoi.
+
+Signale :
+
+- Les problèmes identifiés.
+- Les causes confirmées.
+- Les hypothèses.
+- Les technologies proposées.
+- Les limitations du moteur.
+- Les compromis éventuels.
+- Les risques.
+- Les résultats des tests.
+
+Ne prétends jamais qu'une fonctionnalité est terminée si elle n'a pas été réellement implémentée et vérifiée.
+
+Ne masque pas les erreurs de compilation, les avertissements ou les comportements incorrects.
+
+---
+
+# 12. Première réponse obligatoire
+
+Avant de modifier le projet, commence par :
+
+1. Réaliser un audit technique complet.
+2. Identifier les versions et technologies utilisées.
+3. Cartographier les systèmes concernés.
+4. Examiner les problèmes listés dans ce document.
+5. Identifier les causes confirmées et les hypothèses.
+6. Comparer les meilleures solutions techniques.
+7. Présenter les changements architecturaux nécessaires.
+8. Établir un plan de travail ordonné par priorité.
+9. Identifier les risques et dépendances.
+10. Proposer une méthode de validation pour chaque étape.
+
+Ne commence pas une refonte massive avant d'avoir présenté ce diagnostic.
+
+Tu disposes déjà de mon autorisation pour remplacer les assets et les systèmes existants lorsque cela est nécessaire. Tu n'as donc pas besoin de me demander une autorisation supplémentaire pour chaque remplacement technique raisonnable.
+
+En revanche, explique les changements majeurs d'architecture, les dépendances importantes et les risques irréversibles.
+
+---
+
+# 13. Critère final de réussite
+
+Le projet doit évoluer vers un jeu 3D de très haute qualité, avec :
+
+- Des personnages et ennemis bien animés.
+- Des modèles 3D convaincants.
+- Des matériaux réalistes.
+- Une eau crédible et interactive.
+- Une végétation vivante.
+- Des tissus physiquement simulés.
+- Des effets de magie spectaculaires.
+- Des combats visuellement cohérents.
+- Des animations de boss mémorables.
+- Une météo immersive.
+- Des interactions physiques crédibles.
+- Un environnement sonore riche.
+- Une direction artistique homogène.
+
+**Règle fondamentale : privilégie toujours la meilleure qualité visuelle et technique réalisable. La simplicité d'implémentation, la conservation des anciens assets et une cible FPS arbitraire ne doivent jamais devenir des objectifs supérieurs à la qualité du résultat final.**
+
+Agis comme une équipe de développement professionnelle qui construit un jeu ambitieux et abouti, pas comme un assistant qui applique rapidement quelques corrections superficielles.

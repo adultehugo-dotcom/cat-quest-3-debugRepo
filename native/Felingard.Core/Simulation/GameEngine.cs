@@ -773,6 +773,9 @@ public sealed class GameEngine
             tr.Elapsed += dt;
             double t = Math2D.Clamp(tr.Elapsed / System.Math.Max(0.05, tr.Duration), 0, 1);
 
+            p.Vx = 0;
+            p.Vz = 0;
+
             if (tr.Kind == "boarding")
             {
                 var deck = ShipPhysics.GetHeroDeckAnchor(ship);
@@ -784,6 +787,8 @@ public sealed class GameEngine
                     ship.IsSailing = true;
                     ship.Transition = null;
                     p.OnShipDeck = true;
+                    p.Vx = 0;
+                    p.Vz = 0;
                     ShowToast("En mer sur le Grand Galion ! Cap avec le vent, [E] près d'une plage pour accoster.");
                 }
             }
@@ -799,6 +804,8 @@ public sealed class GameEngine
                     ship.Transition = null;
                     p.OnShipDeck = false;
                     p.ElevationY = 0;
+                    p.Vx = 0;
+                    p.Vz = 0;
                     SwitchActiveIsland(tr.TargetIslandId);
                 }
             }
@@ -813,7 +820,15 @@ public sealed class GameEngine
             p.X = deck.X;
             p.ElevationY = deck.Y;
             p.Z = deck.Z;
+            // Zero player velocity while at the helm so the walking animation is never triggered
+            p.Vx = 0;
+            p.Vz = 0;
             p.OnShipDeck = true;
+            var fwd = ShipPhysics.GetShipForward(ship.Angle);
+            if (System.Math.Abs(fwd.X) > 0.15)
+                p.FacingX = fwd.X >= 0 ? 1 : -1;
+            p.FacingZ = fwd.Z >= 0 ? 1 : -1;
+            p.FacingAngle = ship.Angle;
             p.Dir8 = HeroDirection.ResolveFromAngle(System.Math.Atan2(-System.Math.Cos(ship.Angle), -System.Math.Sin(ship.Angle)), p.Dir8);
             ship.DisembarkStatus = Shoreline.FindSafeDisembarkSpot(ship.X, ship.Z, ship.Angle, State.ZoneId);
         }

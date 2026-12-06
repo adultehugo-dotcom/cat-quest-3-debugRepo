@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Felingard.Core.Data;
 using Felingard.Core.Models;
 using Felingard.Core.Simulation;
@@ -23,6 +24,8 @@ public partial class Main : Node3D
     private AudioController _audio = null!;
     private UiController _ui = null!;
     private InputBridge _inputBridge = null!;
+    private RendererBenchmarkHarness _benchmarkHarness = null!;
+    private bool _isForwardPlus;
 
     private float _cameraZoom = 1.0f;
     private float _cameraShake;
@@ -109,6 +112,10 @@ public partial class Main : Node3D
         AddChild(_ui);
         _ui.Initialize(_engine, _camera, _audio, _options);
 
+        _benchmarkHarness = new RendererBenchmarkHarness { Name = "RendererBenchmarkHarness" };
+        AddChild(_benchmarkHarness);
+        _benchmarkHarness.Initialize(GetViewport());
+
         // Snap camera cleanly on startup
         UpdateCamera(0f, snap: true);
         _cameraSnappedZone = _engine.State.ZoneId;
@@ -117,6 +124,22 @@ public partial class Main : Node3D
 
     public override void _UnhandledInput(InputEvent @event)
     {
+        if (@event is InputEventKey keyEv && keyEv.Pressed && !keyEv.Echo)
+        {
+            if (keyEv.Keycode == Key.F10)
+            {
+                _benchmarkHarness.SetRendererTestActive(!_benchmarkHarness.RendererTestActive);
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (keyEv.Keycode == Key.F11)
+            {
+                _benchmarkHarness.SetClothRigActive(!_benchmarkHarness.ClothRigActive);
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+        }
+
         if (@event is InputEventMouseButton mb && mb.Pressed && _engine.State.ScreenMode == "playing" && !_ui.IsUiBlockingGameplay)
         {
             if (mb.ButtonIndex == MouseButton.WheelUp)
@@ -128,6 +151,7 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
+        long processStartTicks = Stopwatch.GetTimestamp();
         float dt = Mathf.Clamp((float)delta, 0.0001f, 0.05f);
         string? queuedSpell = _ui.ConsumePendingSpell();
         var input = _inputBridge.Poll(_camera, GetViewport(), _ui.IsUiBlockingGameplay, queuedSpell);
@@ -227,6 +251,10 @@ public partial class Main : Node3D
         _audio.UpdateAmbienceAndFootsteps(_engine.State, _engine.Db, _engine.Shoreline, _weather, dt);
         _audio.HandleEvents(events);
         _ui.Sync(dt, events);
+
+        long processEndTicks = Stopwatch.GetTimestamp();
+        double mainThreadMs = (processEndTicks - processStartTicks) * 1000.0 / Stopwatch.Frequency;
+        _benchmarkHarness.UpdateHarness(dt, focus, mainThreadMs);
     }
 
     private Vector3 GetCameraFocusPoint()
@@ -256,6 +284,8 @@ public partial class Main : Node3D
 
     private void SetupEnvironmentAndLighting()
     {
+        _isForwardPlus = RenderingServer.GetCurrentRenderingMethod() == "forward_plus";
+
         _skyMat = new ProceduralSkyMaterial
         {
             SkyTopColor = Color.FromHtml("#2472c4"),
@@ -273,12 +303,12 @@ public partial class Main : Node3D
             AmbientLightSource = global::Godot.Environment.AmbientSource.Color,
             AmbientLightColor = Color.FromHtml("#f0e4d0"),
             AmbientLightEnergy = 0.30f,
-            AmbientLightSkyContribution = 0.0f,
+            AmbientLightSkyContribution = _isForwardPlus ? 0.16f : 0.0f,
             FogEnabled = true,
             FogLightColor = Color.FromHtml("#3f8cb3"),
             FogDensity = 0.0020f,
             TonemapMode = global::Godot.Environment.ToneMapper.Filmic,
-            TonemapExposure = 0.92f,
+            TonemapExposure = _isForwardPlus ? 0.94f : 0.92f,
             AdjustmentEnabled = true,
             AdjustmentSaturation = 1.12f,
             AdjustmentContrast = 1.07f,
@@ -286,6 +316,19 @@ public partial class Main : Node3D
             GlowIntensity = 0.24f,
             GlowBloom = 0.08f,
             GlowHdrThreshold = 1.24f,
+            SsaoEnabled = _isForwardPlus,
+            SsaoRadius = 0.85f,
+            SsaoIntensity = 1.35f,
+            SsilEnabled = _isForwardPlus,
+            SsilRadius = 2.2f,
+            SsilIntensity = 0.60f,
+            SsrEnabled = _isForwardPlus,
+            SsrMaxSteps = 48,
+            SsrFadeIn = 0.15f,
+            SsrFadeOut = 2.0f,
+            VolumetricFogEnabled = _isForwardPlus,
+            VolumetricFogDensity = 0.0038f,
+            VolumetricFogAlbedo = Color.FromHtml("#9ed8f5"),
         };
         _worldEnv = new WorldEnvironment { Name = "WorldEnvironment", Environment = env };
         AddChild(_worldEnv);
@@ -296,10 +339,18 @@ public partial class Main : Node3D
             LightColor = Color.FromHtml("#fff0d4"),
             LightEnergy = 1.08f,
             ShadowEnabled = true,
-            ShadowBias = 0.06f,
-            ShadowBlur = 1.8f,
-            DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits,
-            DirectionalShadowMaxDistance = 110f,
+            ShadowBias = _isForwardPlus ? 0.035f : 0.06f,
+            ShadowNormalBias = _isForwardPlus ? 1.4f : 1.0f,
+            ShadowBlur = _isForwardPlus ? 1.15f : 1.8f,
+            LightAngularDistance = _isForwardPlus ? 0.45f : 0.0f,
+            DirectionalShadowMode = _isForwardPlus
+                ? DirectionalLight3D.ShadowMode.Parallel4Splits
+                : DirectionalLight3D.ShadowMode.Parallel2Splits,
+            DirectionalShadowSplit1 = 0.08f,
+            DirectionalShadowSplit2 = 0.22f,
+            DirectionalShadowSplit3 = 0.50f,
+            DirectionalShadowBlendSplits = _isForwardPlus,
+            DirectionalShadowMaxDistance = _isForwardPlus ? 95f : 110f,
             RotationDegrees = new Vector3(-54f, 30f, 0f),
         };
         AddChild(_sunLight);
@@ -328,7 +379,7 @@ public partial class Main : Node3D
         {
             env.BackgroundMode = global::Godot.Environment.BGMode.Sky;
             env.AmbientLightSource = global::Godot.Environment.AmbientSource.Color;
-            env.AmbientLightSkyContribution = 0.0f;
+            env.AmbientLightSkyContribution = _isForwardPlus ? 0.16f : 0.0f;
             _skyMat.SkyTopColor = _weather.SkyTopColor;
             _skyMat.SkyHorizonColor = _weather.SkyHorizonColor;
             _skyMat.GroundHorizonColor = _weather.WaterMid;
@@ -336,10 +387,17 @@ public partial class Main : Node3D
 
             env.AmbientLightColor = _weather.AmbientColor;
             env.AmbientLightEnergy = Mathf.Clamp(_weather.AmbientEnergy, 0.20f, 0.44f);
-            env.TonemapExposure = 0.88f;
+            env.TonemapExposure = _isForwardPlus ? 0.92f : 0.88f;
             env.FogEnabled = true;
             env.FogLightColor = _weather.FogColor;
             env.FogDensity = _weather.FogDensity;
+
+            if (_isForwardPlus)
+            {
+                env.VolumetricFogEnabled = true;
+                env.VolumetricFogAlbedo = _weather.FogColor;
+                env.VolumetricFogDensity = 0.0028f + _weather.FogIntensity * 0.014f + _weather.StormIntensity * 0.0085f;
+            }
 
             _sunLight.LightColor = _weather.SunColor;
             _sunLight.LightEnergy = _weather.SunEnergy;
@@ -364,10 +422,17 @@ public partial class Main : Node3D
             env.AmbientLightSkyContribution = 0.0f;
             env.AmbientLightColor = atmo.Amb;
             env.AmbientLightEnergy = atmo.AmbEnergy * 0.72f;
-            env.TonemapExposure = 0.94f;
+            env.TonemapExposure = _isForwardPlus ? 0.96f : 0.94f;
             env.FogEnabled = true;
             env.FogLightColor = atmo.Fog;
             env.FogDensity = 0.011f;
+
+            if (_isForwardPlus)
+            {
+                env.VolumetricFogEnabled = true;
+                env.VolumetricFogAlbedo = atmo.Fog;
+                env.VolumetricFogDensity = 0.012f;
+            }
 
             _sunLight.LightColor = atmo.Sun;
             _sunLight.LightEnergy = atmo.SunEnergy * 0.85f;

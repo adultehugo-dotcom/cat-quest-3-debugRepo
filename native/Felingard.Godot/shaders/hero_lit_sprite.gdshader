@@ -12,10 +12,10 @@ void fragment() {
 		uv.x = 1.0 - uv.x;
 	}
 	vec4 tex = texture(u_albedo_tex, uv);
-	if (tex.a < 0.35) discard;
-
 	vec3 col = mix(tex.rgb * u_tint.rgb, vec3(1.0, 0.95, 0.9), u_hit_flash);
 	ALBEDO = col;
+	ALPHA = tex.a * u_tint.a;
+	ALPHA_SCISSOR_THRESHOLD = 0.35;
 	ROUGHNESS = 0.65;
 	EMISSION = vec3(1.0, 0.9, 0.85) * (u_hit_flash * 0.9);
 }

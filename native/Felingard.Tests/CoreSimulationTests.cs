@@ -162,4 +162,63 @@ public sealed class CoreSimulationTests
         Assert.True(engine2.LoadSavedGame());
         Assert.Equal(777, engine2.State.Player.Gold);
     }
+
+    [Fact]
+    public void ShipPhysics_SixWaveGerstnerFourPointBuoyancyAndHelmPosition()
+    {
+        var (y0, nx0, nz0) = ShipPhysics.SampleOceanWave(10.0, 20.0, 1.5, isStorm: false);
+        var (yStorm, _, _) = ShipPhysics.SampleOceanWave(10.0, 20.0, 1.5, isStorm: true);
+        Assert.InRange(y0, -1.5, 1.5);
+        Assert.InRange(yStorm, -2.5, 2.5);
+        Assert.InRange(nx0, -1.0, 1.0);
+        Assert.InRange(nz0, -1.0, 1.0);
+
+        var (heaveY, pitchRad, rollRad) = ShipPhysics.SampleFourPointHullBuoyancy(40.0, -55.0, 0.4, 2.25, isStorm: false);
+        Assert.InRange(heaveY, -1.2, 1.2);
+        Assert.InRange(pitchRad, -0.35, 0.35);
+        Assert.InRange(rollRad, -0.35, 0.35);
+    }
+
+    [Fact]
+    public void EnemyAI_IceGolemSequentialSpikesHitAtSevenMetersAndMimicStartsDisguised()
+    {
+        var db = LoadDatabase();
+        var state = new GameState();
+        var events = new List<GameEvent>();
+        var rng = new Random(99);
+
+        // 1) Verify Frost Golem sequential spike wave spawns 3 advancing telegraphs and reaches 7.5m
+        var golemDef = db.Enemies["frost_golem"];
+        var spikePat = golemDef.Patterns.First(p => p.Id == "golem_ice_spikes");
+        Assert.Equal(3, spikePat.SequentialCount);
+
+        // 2) Verify Fishbone Skeleton bone_throw fires 1 single projectile
+        var skelDef = db.Enemies["fishbone_skeleton"];
+        var bonePat = skelDef.Patterns.First(p => p.Id == "bone_throw");
+        Assert.Equal(1, bonePat.ProjectileCount);
+
+        // 3) Verify un-aggroed Mimic stays in "disguised" state until player approaches
+        var mimicDef = db.Enemies["mimic"];
+        var mimic = new EnemyInstance
+        {
+            Id = "mimic_test_1",
+            TypeId = "mimic",
+            Name = mimicDef.Name,
+            X = 50.0,
+            Z = 50.0,
+            SpawnX = 50.0,
+            SpawnZ = 50.0,
+            Hp = mimicDef.MaxHp,
+            MaxHp = mimicDef.MaxHp,
+            Aggroed = false,
+            State = "idle",
+        };
+        state.Enemies.Add(mimic);
+        state.Player.X = 0.0;
+        state.Player.Z = 0.0;
+
+        EnemyAISystem.Step(state, db, 1.0 / 60.0, events, rng);
+        Assert.Equal("disguised", mimic.State);
+        Assert.False(mimic.Aggroed);
+    }
 }

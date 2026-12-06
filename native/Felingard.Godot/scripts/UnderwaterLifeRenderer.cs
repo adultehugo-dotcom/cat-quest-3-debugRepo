@@ -591,24 +591,43 @@ public partial class UnderwaterLifeRenderer : Node3D
 
         _time += dt;
 
-        // 1) Animate shimmering fish schools
+        Vector2 shipXZ = new((float)state.Ship.X, (float)state.Ship.Z);
+
+        // 1) Animate shimmering fish schools with autonomous school drift & hull-avoidance scattering
         for (int i = 0; i < FishCount; i++)
         {
             ref var f = ref _fish[i];
             f.OrbitAngle += f.Speed * dt;
             float r = f.OrbitRadius + Mathf.Sin(_time * 1.8f + f.Phase) * 0.45f;
-            float fx = f.Center.X + Mathf.Cos(f.OrbitAngle) * r;
-            float fz = f.Center.Z + Mathf.Sin(f.OrbitAngle) * r;
-            float fy = (float)ShorelineNavigation.WaterLevelY + f.DepthY + Mathf.Sin(_time * 2.6f + f.Phase) * 0.16f;
+            // Autonomous figure-8 school drift across reefs and channels
+            float driftX = Mathf.Sin(_time * 0.24f + (i % 16) * 0.7f) * 2.6f;
+            float driftZ = Mathf.Cos(_time * 0.19f + (i % 16) * 0.7f) * 2.6f;
+            float fx = f.Center.X + driftX + Mathf.Cos(f.OrbitAngle) * r;
+            float fz = f.Center.Z + driftZ + Mathf.Sin(f.OrbitAngle) * r;
+
+            // Scatter away from the ship's hull if it passes over the school
+            Vector2 deltaShip = new Vector2(fx, fz) - shipXZ;
+            float distShip = deltaShip.Length();
+            float evadeYaw = 0f;
+            if (distShip < 5.8f && distShip > 0.05f)
+            {
+                Vector2 push = (deltaShip / distShip) * (5.8f - distShip) * 0.92f;
+                fx += push.X;
+                fz += push.Y;
+                evadeYaw = Mathf.Atan2(push.X, push.Y) * 0.35f;
+            }
+
+            float waveOffset = (float)ShipPhysics.SampleOceanWave(fx, fz, _time, weather.WaveAmplitude).Height * 0.35f;
+            float fy = (float)ShorelineNavigation.WaterLevelY + f.DepthY + waveOffset + Mathf.Sin(_time * 2.6f + f.Phase) * 0.16f;
 
             float dirSign = f.Speed >= 0f ? 1f : -1f;
-            float yaw = Mathf.Atan2(-Mathf.Sin(f.OrbitAngle) * dirSign, Mathf.Cos(f.OrbitAngle) * dirSign);
+            float yaw = Mathf.Atan2(-Mathf.Sin(f.OrbitAngle) * dirSign, Mathf.Cos(f.OrbitAngle) * dirSign) + evadeYaw;
             float wag = Mathf.Sin(_time * 11.5f + f.Phase) * 0.18f;
             Basis b = Basis.FromEuler(new Vector3(Mathf.Pi * 0.5f, yaw + wag, 0f)).Scaled(new Vector3(f.Scale * 0.65f, f.Scale * 1.15f, f.Scale * 0.65f));
             _fishMm.SetInstanceTransform(i, new Transform3D(b, new Vector3(fx, fy, fz)));
         }
 
-        // 2) Animate gliding manta rays & sea turtles
+        // 2) Animate gliding manta rays & sea turtles with hull avoidance
         foreach (var sw in _swimmers)
         {
             sw.Angle += sw.Speed * dt;
@@ -616,6 +635,16 @@ public partial class UnderwaterLifeRenderer : Node3D
             float z = sw.Center.Z + Mathf.Sin(sw.Angle) * sw.OrbitRz;
             float vx = -Mathf.Sin(sw.Angle) * sw.OrbitRx;
             float vz = Mathf.Cos(sw.Angle) * sw.OrbitRz;
+
+            Vector2 deltaShip = new Vector2(x, z) - shipXZ;
+            float distShip = deltaShip.Length();
+            if (distShip < 6.4f && distShip > 0.05f)
+            {
+                Vector2 push = (deltaShip / distShip) * (6.4f - distShip) * 0.75f;
+                x += push.X;
+                z += push.Y;
+            }
+
             float y = (float)ShorelineNavigation.WaterLevelY + sw.DepthY + Mathf.Sin(_time * 1.4f + sw.Phase) * 0.14f;
 
             sw.Root.Position = new Vector3(x, y, z);

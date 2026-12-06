@@ -441,6 +441,7 @@ public static class CombatSystem
         if (enemy.State == "dead") return;
         enemy.State = "dead";
         enemy.DeathTimer = 0;
+        enemy.DeathDuration = enemy.IsBoss ? 2.4 : 0.65;
         enemy.RespawnTimer = state.ZoneId == "overworld" && !enemy.IsBoss ? GameConstants.OverworldRespawnTime : double.PositiveInfinity;
         enemy.ActiveStatuses.Clear();
         state.Telegraphs.RemoveAll(t => t.OwnerId == enemy.Id);

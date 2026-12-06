@@ -1,14 +1,16 @@
 using Felingard.Core.Data;
 using Felingard.Core.Models;
+using Felingard.Core.Physics;
 using Godot;
 
 namespace Felingard.Godot;
 
 /// <summary>
 /// Renders Hero (exact 2.5D tilted paper-doll cutout with animated spritesheets + dynamically sized
-/// and body-calibrated equipment overlays + weapon-style-aware combo swing animation + billowing cape +
-/// belt lantern + Regen/Aegis rings), Miaou-sprit companion, and ALL 17 3D Enemy & Boss GLB models
-/// with hardened visibility, exact proportions, camera-aligned draining HP + Stagger bars, and death fade!
+/// and body-calibrated equipment overlays + weapon-style-aware combo swing animation + real 3D Verlet
+/// physical cloth cape + true directional geometric shadows + belt lantern + Regen/Aegis rings),
+/// Miaou-sprit companion, and ALL 17 3D Enemy & Boss models with hardened visibility, articulated
+/// Dragon/Wolf/Mimic rigs, exact grounding, camera-aligned HP + Stagger bars, and bespoke boss deaths!
 /// </summary>
 public partial class EntityRenderer : Node3D
 {
@@ -19,12 +21,17 @@ public partial class EntityRenderer : Node3D
     private GameDatabase _db = null!;
     private float _time;
 
-    // --- Hero 2.5D Paper-Doll ---
+    // --- Hero 2.5D Paper-Doll + 3D Physical Verlet Cape ---
     private Node3D _heroRoot = null!;
     private Node3D _heroTiltPivot = null!;
     private Sprite3D _heroBody = null!;
     private Node3D _capePivot = null!;
     private Sprite3D _equipCape = null!;
+    private ClothMeshNode3D _heroCapeCloth = null!;
+    private StandardMaterial3D _heroCapeMaterial = null!;
+    private Vector3 _lastHeroWorldPos;
+    private Vector3 _lastHeroWorldVel;
+    private bool _heroClothInitialized;
     private Sprite3D _equipArmor = null!;
     private Sprite3D _equipHelmet = null!;
     private Sprite3D _equipShield = null!;
@@ -60,11 +67,11 @@ public partial class EntityRenderer : Node3D
     private float _heroLandingSquash;
 
     // Dynamic rest anchors auto-calibrated at runtime from the actual cat sprite's alpha silhouette!
-    private Vector3 _capePivotRestPos = new(-0.08f, 0.96f, -0.055f);
+    private Vector3 _capePivotRestPos = new(-0.08f, 0.96f, -0.065f);
     private Vector3 _armorRestPos = new(0.0f, 0.72f, 0.035f);
     private Vector3 _helmetRestPos = new(0.0f, 1.38f, 0.055f);
     private Vector3 _shieldRestPos = new(-0.36f, 0.78f, 0.068f);
-    private Vector3 _weaponPivotRestPos = new(0.35f, 0.80f, 0.088f);
+    private Vector3 _weaponPivotRestPos = new(0.52f, 0.82f, 0.095f);
     private float _heroVisibleHeight = 1.92f;
     private float _heroVisibleWidth = 1.18f;
 
@@ -84,6 +91,29 @@ public partial class EntityRenderer : Node3D
     // --- Enemies & Bosses ---
     private readonly Dictionary<string, EnemyVisual> _enemies = new(StringComparer.Ordinal);
 
+    private sealed class ArticulatedDragonRig
+    {
+        public required Node3D Root { get; init; }
+        public required Node3D LeftWingPivot { get; init; }
+        public required Node3D RightWingPivot { get; init; }
+        public required Node3D HeadPivot { get; init; }
+        public required Node3D JawPivot { get; init; }
+        public required Node3D[] TailSegments { get; init; }
+        public required Node3D[] LegPivots { get; init; }
+        public required MeshInstance3D CoreGem { get; init; }
+        public required List<MeshInstance3D> AllMeshes { get; init; }
+    }
+
+    private sealed class ArticulatedQuadrupedRig
+    {
+        public required Node3D SpinePivot { get; init; }
+        public required Node3D HeadPivot { get; init; }
+        public required Node3D JawPivot { get; init; }
+        public required Node3D TailPivot { get; init; }
+        public required Node3D[] LegPivots { get; init; }
+        public required List<MeshInstance3D> AllMeshes { get; init; }
+    }
+
     private sealed class EnemyVisual
     {
         public required Node3D Root { get; init; }
@@ -96,8 +126,12 @@ public partial class EntityRenderer : Node3D
         public Node3D? Phase2Aura { get; set; }
         public Node3D? RatSwarm { get; set; }
         public MeshInstance3D? StaggerHalo { get; set; }
+        public Node3D? DisguisedChestNode { get; set; }
+        public ArticulatedDragonRig? DragonRig { get; set; }
+        public ArticulatedQuadrupedRig? QuadrupedRig { get; set; }
         public float TargetHeight { get; init; }
         public float BaseScale { get; init; }
+        public float GroundYOffset { get; init; }
         public string LastAnim { get; set; } = "";
         public float RecoilImpulse { get; set; }
         public double LastHitFlash { get; set; }
@@ -131,20 +165,7 @@ public partial class EntityRenderer : Node3D
         _heroRoot = new Node3D { Name = "HeroRoot" };
         AddChild(_heroRoot);
 
-        // Ground contact shadow
-        _heroRoot.AddChild(new MeshInstance3D
-        {
-            Mesh = new CylinderMesh { TopRadius = 0.72f, BottomRadius = 0.72f, Height = 0.02f, RadialSegments = 18 },
-            Position = new Vector3(0f, 0.03f, 0f),
-            MaterialOverride = new StandardMaterial3D
-            {
-                AlbedoColor = new Color(0.05f, 0.04f, 0.06f, 0.42f),
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            },
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        });
-
+        // No artificial circular shadow disc: the hero casts a true geometric 3D directional/omni shadow!
         _heroTiltPivot = new Node3D
         {
             Name = "HeroTiltPivot",
@@ -166,18 +187,44 @@ public partial class EntityRenderer : Node3D
             Centered = true,
             Position = heroBodyPos,
             AlphaCut = SpriteBase3D.AlphaCutMode.Discard,
-            Shaded = false,
+            AlphaScissorThreshold = 0.35f,
+            Shaded = true,
             DoubleSided = true,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.DoubleSided,
             RenderPriority = 1,
             TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps,
         };
         _heroTiltPivot.AddChild(_heroBody);
 
-        // Shoulder-anchored flowing cape pivot so the cape swings & billows naturally behind the shoulders!
+        // Shoulder-anchored 3D Verlet physical cloth cape!
         _capePivot = new Node3D { Name = "CapePivot", Position = _capePivotRestPos };
         _heroTiltPivot.AddChild(_capePivot);
         _equipCape = MakeEquipSprite("EquipCape", Vector3.Zero, renderPriority: 0);
+        _equipCape.Visible = false;
         _capePivot.AddChild(_equipCape);
+
+        _heroCapeMaterial = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#b91c1c"),
+            Roughness = 0.76f,
+            Metallic = 0.06f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            RimEnabled = true,
+            Rim = 0.28f,
+            RimTint = 0.35f,
+        };
+        _heroCapeCloth = new ClothMeshNode3D { Name = "HeroVerletCape" };
+        var capeSolver = ClothVerletCore.CreateHeroCapePreset();
+        // Configure torso capsule collider in local cape space so the cloth never clips through the cat's body
+        capeSolver.AddOrUpdateCollider(
+            0,
+            new System.Numerics.Vector3(0f, -0.18f, 0.14f),
+            new System.Numerics.Vector3(0f, -0.78f, 0.18f),
+            0.24f);
+        _heroCapeCloth.InitializeWithSolver(capeSolver, _heroCapeMaterial);
+        // Offset légèrement en arrière (-Z) pour que les épaules de la cape s'attachent au col du héros
+        _heroCapeCloth.Position = new Vector3(0f, 0.04f, -0.06f);
+        _capePivot.AddChild(_heroCapeCloth);
 
         // Snug torso armor, forehead-fitted helmet (leaving cat ears clearly visible!), off-hand shield & paw weapon
         _equipArmor = MakeEquipSprite("EquipArmor", _armorRestPos, renderPriority: 2);
@@ -191,17 +238,18 @@ public partial class EntityRenderer : Node3D
 
         _weaponPivot = new Node3D { Name = "WeaponPivot", Position = _weaponPivotRestPos };
         _heroTiltPivot.AddChild(_weaponPivot);
-        _equipWeapon = MakeEquipSprite("EquipWeapon", new Vector3(0.24f, 0.26f, 0f), renderPriority: 5);
+        _equipWeapon = MakeEquipSprite("EquipWeapon", new Vector3(0.32f, 0.30f, 0f), renderPriority: 5);
         _weaponPivot.AddChild(_equipWeapon);
 
-        // Warm belt lantern (illuminates hero at night & inside dark dungeons)
+        // Warm belt lantern (illuminates hero at night & inside dark dungeons with Forward+ omni shadows)
         _heroLantern = new OmniLight3D
         {
             Name = "HeroLantern",
             Position = new Vector3(0f, 1.45f, 0.65f),
             LightColor = Color.FromHtml("#ffcf7d"),
             LightEnergy = 0f,
-            OmniRange = 9.5f,
+            OmniRange = 10.5f,
+            ShadowEnabled = true,
             Visible = false,
         };
         _heroRoot.AddChild(_heroLantern);
@@ -292,8 +340,10 @@ public partial class EntityRenderer : Node3D
         Centered = true,
         Position = pos,
         AlphaCut = SpriteBase3D.AlphaCutMode.Discard,
-        Shaded = false,
+        AlphaScissorThreshold = 0.35f,
+        Shaded = true,
         DoubleSided = true,
+        CastShadow = GeometryInstance3D.ShadowCastingSetting.DoubleSided,
         RenderPriority = renderPriority,
         TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps,
         Visible = false,
@@ -346,17 +396,17 @@ public partial class EntityRenderer : Node3D
         // - Helmet sits cleanly on the brow/crown (0.712) so pointed cat ears remain unmistakably visible!
         // - Armor hugs the torso core (0.365) without floating past the shoulders.
         // - Cape pivots right at the shoulder collar (0.505) behind the cat's back.
-        // - Shield & weapon lock tightly to off-hand and main-hand paws.
+        // - Weapon pivot is shifted cleanly outward (0.44x width, Z=0.095) so the sword is held in the paw clear of the torso!
         float torsoY = _heroVisibleHeight * 0.365f;
         float shoulderCollarY = _heroVisibleHeight * 0.505f;
         float headBrowY = _heroVisibleHeight * 0.712f;
         float handY = _heroVisibleHeight * 0.395f;
 
-        _capePivotRestPos = new Vector3(-_heroVisibleWidth * 0.06f, shoulderCollarY, -0.055f);
+        _capePivotRestPos = new Vector3(-_heroVisibleWidth * 0.04f, shoulderCollarY, -0.065f);
         _armorRestPos = new Vector3(0.0f, torsoY, 0.036f);
         _helmetRestPos = new Vector3(0.0f, headBrowY, 0.056f);
-        _shieldRestPos = new Vector3(-_heroVisibleWidth * 0.31f, handY, 0.068f);
-        _weaponPivotRestPos = new Vector3(_heroVisibleWidth * 0.30f, handY + 0.015f, 0.088f);
+        _shieldRestPos = new Vector3(-_heroVisibleWidth * 0.34f, handY, 0.068f);
+        _weaponPivotRestPos = new Vector3(_heroVisibleWidth * 0.44f, handY + 0.030f, 0.095f);
 
         return new Vector3(bodyX, bodyY, 0f);
     }
@@ -501,6 +551,7 @@ public partial class EntityRenderer : Node3D
         var p = state.Player;
         var dtState = state.DungeonTransition;
         bool inTransition = dtState != null;
+        bool onShip = state.Ship.IsSailing || p.OnShipDeck;
         float transitionYOffset = 0f;
         float transitionScaleMult = 1f;
         float transitionAlpha = 1f;
@@ -524,7 +575,18 @@ public partial class EntityRenderer : Node3D
             }
         }
 
-        _heroRoot.Position = new Vector3((float)p.X, (float)p.ElevationY + transitionYOffset, (float)p.Z);
+        Vector3 newHeroPos = new((float)p.X, (float)p.ElevationY + transitionYOffset, (float)p.Z);
+        _heroRoot.Position = newHeroPos;
+
+        // When on the ship deck, inherit the ship's exact 3D pitch and roll so the Captain stands naturally on the tilting quarterdeck!
+        if (onShip)
+        {
+            _heroRoot.Rotation = new Vector3((float)state.Ship.Pitch, 0f, (float)state.Ship.Roll);
+        }
+        else
+        {
+            _heroRoot.Rotation = Vector3.Zero;
+        }
 
         // Detect new attack start to capture exact duration & trigger snappy squash/stretch punch
         if (p.AttackAnimTimer > _lastTrackedAttackTimer + 0.02)
@@ -535,14 +597,18 @@ public partial class EntityRenderer : Node3D
         _lastTrackedAttackTimer = p.AttackAnimTimer;
         _heroLandingSquash = Mathf.Max(0f, _heroLandingSquash - dt * 5.5f);
 
-        // Determine Hero animation clip
-        float speed = Mathf.Sqrt((float)(p.Vx * p.Vx + p.Vz * p.Vz));
+        // Determine Hero animation clip:
+        // CRITICAL: While sailing or standing on the ship deck (onShip), NEVER play the walking animation!
+        // The hero holds the helm in a steady captain "idle" posture.
+        float speed = onShip ? 0f : Mathf.Sqrt((float)(p.Vx * p.Vx + p.Vz * p.Vz));
         bool isCasting = p.SpellCastAnimTimer > 0.01 && p.DodgeTimer <= 0.01;
         string anim = inTransition
             ? "walk"
-            : (p.DodgeTimer > 0.01
-                ? "roll"
-                : (p.AttackAnimTimer > 0.01 ? "attack" : (speed > 0.45f ? "walk" : "idle")));
+            : (onShip
+                ? (p.AttackAnimTimer > 0.01 ? "attack" : "idle")
+                : (p.DodgeTimer > 0.01
+                    ? "roll"
+                    : (p.AttackAnimTimer > 0.01 ? "attack" : (speed > 0.45f ? "walk" : "idle"))));
 
         if (anim != _currentHeroAnim)
         {
@@ -590,7 +656,7 @@ public partial class EntityRenderer : Node3D
         float targetFlip = p.FacingX < -0.05 ? -1f : 1f;
         _heroFlipSmooth = Mathf.Lerp(_heroFlipSmooth, targetFlip, 1f - Mathf.Exp(-22f * dt));
         float squashX = Mathf.Max(0.22f, Mathf.Abs(_heroFlipSmooth)) * (_heroFlipSmooth >= 0f ? 1f : -1f);
-        float walkBob = anim == "walk" ? Mathf.Abs(Mathf.Sin(_time * 13.5f)) * 0.095f : 0f;
+        float walkBob = (anim == "walk" && !onShip) ? Mathf.Abs(Mathf.Sin(_time * 13.5f)) * 0.095f : 0f;
         float breathY = anim == "idle" ? Mathf.Sin(_time * 3.2f) * 0.024f : 0f;
 
         // Expressive AAA squash/stretch & heroic combat/casting posture!
@@ -623,7 +689,7 @@ public partial class EntityRenderer : Node3D
             bodyStretchY = 1.0f - sq;
             bodyStretchX = 1.0f + sq * 0.8f;
         }
-        else if (anim == "walk")
+        else if (anim == "walk" && !onShip)
         {
             attackLeanZ = -0.055f * Mathf.Clamp(speed / 7.5f, 0f, 1f);
         }
@@ -653,8 +719,8 @@ public partial class EntityRenderer : Node3D
         // Spawn & update translucent AAA dodge-roll afterimage trails!
         UpdateHeroAfterimages(p, speed, dt);
 
-        // Sync layered equipment textures & body-tracked breathing/walk/sail motion
-        SyncHeroEquipmentOverlays(state, p, weather, anim, breathY, speed, isCasting, dt);
+        // Sync layered equipment textures & real 3D physical Verlet cape simulation
+        SyncHeroEquipmentOverlays(state, p, weather, anim, breathY, speed, isCasting, onShip, newHeroPos, dt);
 
         // Smooth, weighty weapon-style-aware AAA combo swing & spell channeling animation!
         AnimateHeroWeapon(p, anim, breathY, isCasting);
@@ -826,7 +892,7 @@ public partial class EntityRenderer : Node3D
         {
             float idleSway = anim == "walk"
                 ? Mathf.Sin(_time * 13.5f) * 0.18f - 0.14f
-                : Mathf.Sin(_time * 3.0f) * 0.06f - 0.16f;
+                : Mathf.Sin(_time * 3.0f) * 0.06f - 0.22f;
             _weaponPivot.Position = _weaponPivotRestPos + new Vector3(0f, breathY, 0f);
             _weaponPivot.Rotation = new Vector3(0f, 0f, idleSway);
             _weaponPivot.Scale = Vector3.One;
@@ -836,9 +902,18 @@ public partial class EntityRenderer : Node3D
     private Vector3 _armorOpaqueOffset = Vector3.Zero;
     private Vector3 _helmetOpaqueOffset = Vector3.Zero;
     private Vector3 _shieldOpaqueOffset = Vector3.Zero;
-    private float _capeSwingSmooth;
 
-    private void SyncHeroEquipmentOverlays(GameState state, PlayerState p, WeatherController weather, string anim, float breathY, float speed, bool isCasting, float dt)
+    private void SyncHeroEquipmentOverlays(
+        GameState state,
+        PlayerState p,
+        WeatherController weather,
+        string anim,
+        float breathY,
+        float speed,
+        bool isCasting,
+        bool onShip,
+        Vector3 currentHeroPos,
+        float dt)
     {
         p.Equipped.TryGetValue("weapon", out string? wId);
         p.Equipped.TryGetValue("shield", out string? sId);
@@ -852,12 +927,9 @@ public partial class EntityRenderer : Node3D
             _lastEquippedSig = sig;
             ApplyWeaponSprite(_equipWeapon, ResolveEquipmentSpritePath(wId, "weapon"), _heroVisibleHeight * 0.62f);
             _shieldOpaqueOffset = ApplyEquipSprite(_equipShield, ResolveEquipmentSpritePath(sId, "shield"), _heroVisibleHeight * 0.34f);
-            // Snug forehead/crown fit (0.68x width) so the cat's ears poke out clearly above and beside!
             _helmetOpaqueOffset = ApplyEquipSprite(_equipHelmet, ResolveEquipmentSpritePath(hId, "helmet"), _heroVisibleWidth * 0.68f);
-            // Tight torso contour fit (0.37x height)
             _armorOpaqueOffset = ApplyEquipSprite(_equipArmor, ResolveEquipmentSpritePath(aId, "armor"), _heroVisibleHeight * 0.37f);
-            // Shoulder-collar anchored flowing cape (0.58x height)
-            ApplyCapeSprite(_equipCape, ResolveEquipmentSpritePath(cId, "cape"), _heroVisibleHeight * 0.58f);
+            ApplyVerletCapeStyle(cId);
         }
 
         // Hide gear cleanly during tuck-roll so rolling silhouette stays crisp
@@ -866,7 +938,8 @@ public partial class EntityRenderer : Node3D
         _equipShield.Visible = !rolling && _equipShield.Texture != null;
         _equipHelmet.Visible = !rolling && _equipHelmet.Texture != null;
         _equipArmor.Visible = !rolling && _equipArmor.Texture != null;
-        _equipCape.Visible = !rolling && _equipCape.Texture != null;
+        _equipCape.Visible = false; // Replaced by 3D physical Verlet cloth cape
+        _heroCapeCloth.Visible = !rolling && !string.IsNullOrEmpty(cId);
 
         // Per-clip posture tracking so clothes stay locked on the cat across idle, walk, and attack clips!
         Vector2 clipShift = anim switch
@@ -886,58 +959,81 @@ public partial class EntityRenderer : Node3D
         _equipShield.Position = _shieldRestPos + _shieldOpaqueOffset + new Vector3(clipShift.X * 0.6f - walkSway - shieldGuard, clipShift.Y * 0.6f + breathY + shieldGuard * 0.8f, 0f);
         _capePivot.Position = _capePivotRestPos + new Vector3(clipShift.X * 0.75f - walkSway * 0.35f, clipShift.Y * 0.75f + breathY * 0.65f, 0f);
 
-        // Rich multi-frequency billowing physics on the shoulder-anchored flowing cape!
-        if (_equipCape.Visible)
+        // Step the 140-particle / 722-constraint Verlet physical cloth solver on the Hero's cape!
+        if (_heroCapeCloth.Visible && dt > 0.0001f)
         {
-            float windForce = weather.WindIntensity + (state.Ship.IsSailing ? (float)state.Ship.WindStrength * 0.85f : 0f);
-            float runDrag = Mathf.Clamp(speed / 7.5f, 0f, 1.35f) * 0.32f;
-            float transitionGust = state.DungeonTransition != null ? 0.42f : 0f;
-            float castGust = isCasting ? 0.24f : 0f;
-            float targetSwing = 0.08f + runDrag + windForce * 0.22f + transitionGust + castGust;
-            _capeSwingSmooth = Mathf.Lerp(_capeSwingSmooth, targetSwing, 1f - Mathf.Exp(-10f * dt));
+            if (!_heroClothInitialized || (currentHeroPos - _lastHeroWorldPos).LengthSquared() > 25f)
+            {
+                _lastHeroWorldPos = currentHeroPos;
+                _lastHeroWorldVel = Vector3.Zero;
+                _heroClothInitialized = true;
+            }
 
-            float wave1 = Mathf.Sin(_time * (5.6f + windForce * 4.5f + speed * 0.6f)) * (0.06f + windForce * 0.07f + runDrag * 0.16f);
-            float wave2 = Mathf.Sin(_time * 11.4f + 1.3f) * (0.025f + windForce * 0.03f);
-            _capePivot.Rotation = new Vector3(0.06f * _capeSwingSmooth, 0f, -(_capeSwingSmooth + wave1 + wave2));
-            _capePivot.Scale = new Vector3(1.0f + _capeSwingSmooth * 0.18f + wave1 * 0.12f, 1.0f - _capeSwingSmooth * 0.05f, 1f);
+            Vector3 worldVel = (currentHeroPos - _lastHeroWorldPos) / Mathf.Max(0.004f, dt);
+            Vector3 worldAccel = (worldVel - _lastHeroWorldVel) / Mathf.Max(0.004f, dt);
+            _lastHeroWorldPos = currentHeroPos;
+            _lastHeroWorldVel = worldVel;
+
+            float flipSign = _heroFlipSmooth >= 0f ? 1f : -1f;
+            float envWindStrength = 1.6f + weather.WindIntensity * 4.8f + (onShip ? (float)state.Ship.WindStrength * 4.2f : 0f);
+            float windAngle = onShip ? (float)state.Ship.WindAngle : _time * 0.25f;
+            Vector3 ambientWind = new(
+                Mathf.Cos(windAngle) * envWindStrength,
+                0.35f + weather.WindIntensity * 0.45f,
+                Mathf.Sin(windAngle) * envWindStrength - 1.15f);
+
+            // Transform apparent wind & inertial acceleration into the cape's local space (accounting for paper-flip)
+            Vector3 localApparentWind = new(
+                (ambientWind.X - worldVel.X * 0.82f) * flipSign,
+                ambientWind.Y - worldVel.Y * 0.45f + (isCasting ? 2.4f : 0f),
+                ambientWind.Z - Mathf.Abs(worldVel.X) * 0.65f - worldVel.Z * 0.75f - 1.45f);
+
+            Vector3 localInertialAccel = new(
+                Mathf.Clamp(-worldAccel.X * 0.14f * flipSign, -8.5f, 8.5f),
+                Mathf.Clamp(-worldAccel.Y * 0.12f, -6.0f, 6.0f),
+                Mathf.Clamp(-worldAccel.Z * 0.14f - (p.AttackAnimTimer > 0.01 ? 3.2f : 0f), -9.5f, 4.0f));
+
+            var solver = _heroCapeCloth.Solver;
+            solver.SetExternalForces(
+                new System.Numerics.Vector3(localApparentWind.X, localApparentWind.Y, localApparentWind.Z),
+                new System.Numerics.Vector3(localInertialAccel.X, localInertialAccel.Y, localInertialAccel.Z),
+                turbulenceAmplitude: 1.35f + weather.WindIntensity * 1.85f);
+
+            _heroCapeCloth.StepAndUpload(dt);
         }
     }
 
-    /// <summary>
-    /// Anchors the TOP collar pixel of the cape sprite directly onto CapePivot (0,0,0) so the cape
-    /// hangs downward from the cat's shoulders and flows naturally behind the hero!
-    /// </summary>
-    private static void ApplyCapeSprite(Sprite3D sprite, string? resPath, float desiredOpaqueMeters)
+    private void ApplyVerletCapeStyle(string? capeId)
     {
-        if (string.IsNullOrEmpty(resPath))
+        if (string.IsNullOrEmpty(capeId)) return;
+        string lower = capeId.ToLowerInvariant();
+        if (lower.Contains("dragon"))
         {
-            sprite.Texture = null;
-            sprite.Visible = false;
-            return;
+            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#991b1b");
+            _heroCapeMaterial.EmissionEnabled = true;
+            _heroCapeMaterial.Emission = Color.FromHtml("#f97316");
+            _heroCapeMaterial.EmissionEnergyMultiplier = 0.38f;
+            _heroCapeMaterial.Roughness = 0.62f;
         }
-        var tex = GlbHelper.LoadTexture(resPath);
-        sprite.Texture = tex;
-        sprite.Visible = tex != null;
-        if (tex == null) return;
-
-        float w = Mathf.Max(1f, tex.GetWidth());
-        float h = Mathf.Max(1f, tex.GetHeight());
-        if (TryMeasureOpaqueRegion(tex, 1, 1, out var box))
+        else if (lower.Contains("star") || lower.Contains("arcane"))
         {
-            float opaquePx = Mathf.Max(16f, Mathf.Max((box.MaxX - box.MinX) * w, (box.MaxY - box.MinY) * h));
-            float pxSize = desiredOpaqueMeters / opaquePx;
-            sprite.PixelSize = pxSize;
-
-            float cx = ((box.MinX + box.MaxX) * 0.5f - 0.5f) * w * pxSize;
-            // Pin top-collar (MinY + 8% of height) right to the shoulder pivot!
-            float collarRatioY = box.MinY + (box.MaxY - box.MinY) * 0.08f;
-            float collarY = -(collarRatioY - 0.5f) * h * pxSize;
-            sprite.Position = new Vector3(-cx, -collarY, 0f);
+            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#312e81");
+            _heroCapeMaterial.EmissionEnabled = true;
+            _heroCapeMaterial.Emission = Color.FromHtml("#38bdf8");
+            _heroCapeMaterial.EmissionEnergyMultiplier = 0.45f;
+            _heroCapeMaterial.Roughness = 0.58f;
+        }
+        else if (lower.Contains("knight") || lower.Contains("royal"))
+        {
+            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#1e3a8a");
+            _heroCapeMaterial.EmissionEnabled = false;
+            _heroCapeMaterial.Roughness = 0.72f;
         }
         else
         {
-            sprite.PixelSize = desiredOpaqueMeters / Mathf.Max(w, h);
-            sprite.Position = new Vector3(0f, -desiredOpaqueMeters * 0.42f, 0f);
+            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#b91c1c");
+            _heroCapeMaterial.EmissionEnabled = false;
+            _heroCapeMaterial.Roughness = 0.78f;
         }
     }
 
@@ -975,8 +1071,8 @@ public partial class EntityRenderer : Node3D
     }
 
     /// <summary>
-    /// Anchors the weapon's detected HILT pixel squarely at (0,0,0) of _weaponPivot so sword swings
-    /// pivot naturally around the cat's paw instead of floating or spinning around the middle of the blade!
+    /// Anchors the weapon's detected HILT pixel squarely at the paw pivot with a clean outward blade offset
+    /// so the sword never clips through the hero's face or torso!
     /// </summary>
     private static void ApplyWeaponSprite(Sprite3D sprite, string? resPath, float desiredOpaqueMeters)
     {
@@ -1002,18 +1098,19 @@ public partial class EntityRenderer : Node3D
             sprite.PixelSize = pxSize;
 
             float hiltRatioX = box.BottomLeftHeavy
-                ? box.MinX + (box.MaxX - box.MinX) * 0.20f
-                : (box.MinX + box.MaxX) * 0.5f;
-            float hiltRatioY = box.MaxY - (box.MaxY - box.MinY) * 0.14f;
+                ? box.MinX + (box.MaxX - box.MinX) * 0.14f
+                : (box.MinX + box.MaxX) * 0.42f;
+            float hiltRatioY = box.MaxY - (box.MaxY - box.MinY) * 0.10f;
 
             float hx = (hiltRatioX - 0.5f) * w * pxSize;
             float hy = -(hiltRatioY - 0.5f) * h * pxSize;
-            sprite.Position = new Vector3(-hx, -hy, 0f);
+            // Additional +0.08m outward X offset keeps the guard & blade clear of the body
+            sprite.Position = new Vector3(-hx + 0.08f, -hy + 0.04f, 0f);
         }
         else
         {
             sprite.PixelSize = desiredOpaqueMeters / Mathf.Max(w, h);
-            sprite.Position = new Vector3(0.24f, 0.28f, 0f);
+            sprite.Position = new Vector3(0.32f, 0.32f, 0f);
         }
     }
 
@@ -1078,7 +1175,7 @@ public partial class EntityRenderer : Node3D
     }
 
     // =========================================================================
-    // ENEMIES & BOSSES (ALL 17 TYPES WITH HARDENED VISIBILITY & CAMERA HP BARS)
+    // ENEMIES & BOSSES (ALL 17 TYPES WITH TRUE GEOMETRIC SHADOWS & ARTICULATED RIGS)
     // =========================================================================
 
     private void SyncEnemies(GameState state, GameDatabase db, float dt)
@@ -1087,7 +1184,6 @@ public partial class EntityRenderer : Node3D
         var aliveIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var e in state.Enemies)
         {
-            // Keep dead enemies briefly during their death shrink animation (0..DeathDuration), then remove!
             if (e.State == "dead" && e.DeathTimer >= e.DeathDuration) continue;
             aliveIds.Add(e.Id);
 
@@ -1119,43 +1215,95 @@ public partial class EntityRenderer : Node3D
         var root = new Node3D { Name = $"Enemy_{e.Id}" };
         AddChild(root);
 
-        // Contact shadow
-        float shadowR = Mathf.Max(0.55f, (float)e.Radius * 1.15f);
-        root.AddChild(new MeshInstance3D
+        // No fake circular shadow cylinder: 3D enemy meshes cast true geometric directional & omni shadows!
+        GlbHelper.NormalizedGlb? glb = null;
+        ArticulatedDragonRig? dragonRig = null;
+        ArticulatedQuadrupedRig? quadrupedRig = null;
+        Node3D? disguisedChestNode = null;
+
+        if (e.TypeId == "boss_dragon_claw")
         {
-            Mesh = new CylinderMesh { TopRadius = shadowR, BottomRadius = shadowR, Height = 0.02f, RadialSegments = 16 },
-            Position = new Vector3(0f, 0.03f, 0f),
-            MaterialOverride = new StandardMaterial3D
+            // Build the bespoke, multi-jointed 3D articulated PBR Drak-Miaou Dragon-Griffe rig!
+            // Guarantees 100% visibility, majestic wing-flaps, glowing magma core, articulated jaws, and tail lash!
+            dragonRig = BuildArticulatedDragonBossRig(spec.TargetHeight);
+            root.AddChild(dragonRig.Root);
+            glb = new GlbHelper.NormalizedGlb
             {
-                AlbedoColor = new Color(0.05f, 0.03f, 0.07f, 0.44f),
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            },
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        });
-
-        // Hardened GLB instantiation: prevents frustum-cull invisibility, backface-cull invisibility, and gigantic Mimic/Golem scale!
-        var glb = GlbHelper.InstantiateNormalized(
-            spec.Path,
-            spec.TargetHeight,
-            maxHorizontalSpan: spec.MaxSpan,
-            hardenVisibility: true);
-
-        if (glb != null && glb.Meshes.Count > 0)
+                Wrapper = dragonRig.Root,
+                Pivot = dragonRig.Root,
+                AnimPlayer = null,
+                Meshes = dragonRig.AllMeshes,
+            };
+        }
+        else if (e.TypeId is "thorn_wolf" or "boss_sand_sphinx")
         {
-            GlbHelper.ApplyTintAndEmission(glb.Meshes, spec.Tint, spec.TintStrength, spec.Glow, spec.GlowEnergy);
-            root.AddChild(glb.Wrapper);
+            // Try loading GLB AND attach a 4-legged articulated quadruped rig if the GLB has no skeletal walk/gallop clips
+            glb = GlbHelper.InstantiateNormalized(
+                spec.Path,
+                spec.TargetHeight,
+                yOffset: spec.YOffset,
+                maxHorizontalSpan: spec.MaxSpan,
+                hardenVisibility: true);
+
+            bool hasActiveClips = glb?.AnimPlayer != null && glb.AnimPlayer.GetAnimationList().Length > 1;
+            if (glb != null && glb.Meshes.Count > 0 && hasActiveClips)
+            {
+                GlbHelper.ApplyTintAndEmission(glb.Meshes, spec.Tint, spec.TintStrength, spec.Glow, spec.GlowEnergy);
+                root.AddChild(glb.Wrapper);
+            }
+            else
+            {
+                if (glb != null && GodotObject.IsInstanceValid(glb.Wrapper))
+                    glb.Wrapper.QueueFree();
+                bool isSphinx = e.TypeId == "boss_sand_sphinx";
+                quadrupedRig = BuildArticulatedQuadrupedRig(spec.TargetHeight, isSphinx);
+                root.AddChild(quadrupedRig.SpinePivot);
+                glb = new GlbHelper.NormalizedGlb
+                {
+                    Wrapper = quadrupedRig.SpinePivot,
+                    Pivot = quadrupedRig.SpinePivot,
+                    AnimPlayer = null,
+                    Meshes = quadrupedRig.AllMeshes,
+                };
+            }
         }
         else
         {
-            // Guaranteed visible fallback mesh if an asset file is ever missing
-            Color fallbackCol = db.Enemies.TryGetValue(e.TypeId, out var d) ? Color.FromHtml(d.PrimaryColor) : Color.FromHtml("#e74c3c");
-            root.AddChild(new MeshInstance3D
+            glb = GlbHelper.InstantiateNormalized(
+                spec.Path,
+                spec.TargetHeight,
+                yOffset: spec.YOffset,
+                maxHorizontalSpan: spec.MaxSpan,
+                hardenVisibility: true);
+
+            if (glb != null && glb.Meshes.Count > 0)
             {
-                Mesh = new CapsuleMesh { Radius = (float)e.Radius * 0.72f, Height = spec.TargetHeight },
-                Position = new Vector3(0f, spec.TargetHeight * 0.5f, 0f),
-                MaterialOverride = new StandardMaterial3D { AlbedoColor = fallbackCol, Roughness = 0.65f },
-            });
+                GlbHelper.ApplyTintAndEmission(glb.Meshes, spec.Tint, spec.TintStrength, spec.Glow, spec.GlowEnergy);
+                root.AddChild(glb.Wrapper);
+            }
+            else
+            {
+                Color fallbackCol = db.Enemies.TryGetValue(e.TypeId, out var d) ? Color.FromHtml(d.PrimaryColor) : Color.FromHtml("#e74c3c");
+                root.AddChild(new MeshInstance3D
+                {
+                    Mesh = new CapsuleMesh { Radius = (float)e.Radius * 0.72f, Height = spec.TargetHeight },
+                    Position = new Vector3(0f, spec.TargetHeight * 0.5f, 0f),
+                    MaterialOverride = new StandardMaterial3D { AlbedoColor = fallbackCol, Roughness = 0.65f },
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+                });
+            }
+        }
+
+        // MIMIC DISGUISE FIX: When the Mimic is out of combat (!e.Aggroed), display a closed treasure chest
+        // so its tongue and teeth NEVER appear outside of combat!
+        if (e.TypeId == "mimic")
+        {
+            disguisedChestNode = BuildClosedTreasureChestDisguise(spec.TargetHeight);
+            root.AddChild(disguisedChestNode);
+            bool inCombat = e.Aggroed || (e.State != "idle" && e.State != "disguised");
+            disguisedChestNode.Visible = !inCombat;
+            if (glb != null)
+                glb.Wrapper.Visible = inCombat;
         }
 
         // Rat King: golden crown + orbiting 3D mouse swarm!
@@ -1210,12 +1358,11 @@ public partial class EntityRenderer : Node3D
             root.AddChild(phase2Aura);
         }
 
-        // Camera-facing World-Space HP Bar + Stagger Sub-Bar (NO per-child billboard so Scale.X & left-anchoring work 100%!)
+        // Camera-facing World-Space HP Bar + Stagger Sub-Bar
         float barW = e.IsBoss ? 2.4f : 1.50f;
         var hpRoot = new Node3D { Name = "HpBarRoot", Position = new Vector3(0f, spec.TargetHeight + 0.58f, 0f) };
         root.AddChild(hpRoot);
 
-        // Dark oak frame
         hpRoot.AddChild(new MeshInstance3D
         {
             Mesh = new QuadMesh { Size = new Vector2(barW + 0.10f, 0.25f) },
@@ -1229,7 +1376,6 @@ public partial class EntityRenderer : Node3D
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         });
 
-        // Empty track
         hpRoot.AddChild(new MeshInstance3D
         {
             Mesh = new QuadMesh { Size = new Vector2(barW, 0.15f) },
@@ -1242,7 +1388,6 @@ public partial class EntityRenderer : Node3D
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         });
 
-        // Red HP fill (left-anchored & scaled dynamically every frame!)
         var hpFill = new MeshInstance3D
         {
             Mesh = new QuadMesh { Size = new Vector2(barW, 0.15f) },
@@ -1256,7 +1401,6 @@ public partial class EntityRenderer : Node3D
         };
         hpRoot.AddChild(hpFill);
 
-        // Golden-yellow Stagger bar underneath HP
         var staggerFill = new MeshInstance3D
         {
             Mesh = new QuadMesh { Size = new Vector2(barW, 0.045f) },
@@ -1292,7 +1436,6 @@ public partial class EntityRenderer : Node3D
             hpRoot.AddChild(pips[i]);
         }
 
-        // Golden dizzy halo shown above staggered enemies
         var staggerHalo = new MeshInstance3D
         {
             Mesh = new TorusMesh { InnerRadius = Mathf.Max(0.45f, (float)e.Radius * 0.55f), OuterRadius = Mathf.Max(0.58f, (float)e.Radius * 0.72f), Rings = 20, RingSegments = 6 },
@@ -1322,8 +1465,12 @@ public partial class EntityRenderer : Node3D
             Phase2Aura = phase2Aura,
             RatSwarm = ratSwarm,
             StaggerHalo = staggerHalo,
+            DisguisedChestNode = disguisedChestNode,
+            DragonRig = dragonRig,
+            QuadrupedRig = quadrupedRig,
             TargetHeight = spec.TargetHeight,
             BaseScale = baseScale,
+            GroundYOffset = spec.YOffset,
         };
     }
 
@@ -1331,27 +1478,99 @@ public partial class EntityRenderer : Node3D
     {
         float hopY = 0f;
         float speed = Mathf.Sqrt((float)(e.Vx * e.Vx + e.Vz * e.Vz));
+        float baseElevationY = (float)e.ElevationY;
 
         if (e.State == "dead")
         {
-            // Dramatic AAA topple collapse & dissolve shrink!
             float t = Mathf.Clamp((float)(e.DeathTimer / System.Math.Max(0.05, e.DeathDuration)), 0f, 1f);
-            float shrink = 1f - Mathf.Pow(t, 1.8f);
-            vis.Root.Scale = new Vector3(
-                Mathf.Max(0.05f, shrink * (1f + t * 0.25f)),
-                Mathf.Max(0.04f, shrink * (1f - t * 0.35f)),
-                Mathf.Max(0.05f, shrink * (1f + t * 0.25f)));
-            vis.Root.Position = new Vector3((float)e.X, -t * 0.18f, (float)e.Z);
-            if (vis.Model != null)
-                vis.Model.Wrapper.Rotation = new Vector3(t * 1.15f, vis.Model.Wrapper.Rotation.Y, t * 0.45f);
             vis.HpBarRoot.Visible = false;
             if (vis.StaggerHalo != null) vis.StaggerHalo.Visible = false;
+
+            if (e.IsBoss)
+            {
+                // Spectacular 3-stage Boss Death Cinematic (2.4s duration):
+                // Stage 1 (0..0.42): Elemental convulsions & thrashing agony
+                // Stage 2 (0.42..0.75): Skyward final roar & incandescent core overload
+                // Stage 3 (0.75..1.0): Ground-shaking collapse & ash/crystal disintegration
+                float bossPitch, bossRoll, bossScaleY, bossScaleXZ, liftY;
+                if (t < 0.42f)
+                {
+                    float u = t / 0.42f;
+                    float thrash = Mathf.Sin(u * Mathf.Pi * 7f) * (0.28f + u * 0.25f);
+                    bossPitch = -0.25f * u + Mathf.Cos(u * 18f) * 0.14f;
+                    bossRoll = thrash;
+                    bossScaleY = 1.0f + Mathf.Sin(u * 22f) * 0.08f;
+                    bossScaleXZ = 1.0f - Mathf.Sin(u * 22f) * 0.06f;
+                    liftY = Mathf.Abs(thrash) * 0.35f;
+                    if (vis.Model != null)
+                        GlbHelper.SetHitFlash(vis.Model.Meshes, 0.35f + 0.45f * Mathf.Abs(Mathf.Sin(u * 24f)));
+                }
+                else if (t < 0.75f)
+                {
+                    float u = (t - 0.42f) / 0.33f;
+                    bossPitch = Mathf.Lerp(-0.25f, -0.68f, u); // Rears head back toward the heavens
+                    bossRoll = Mathf.Sin(u * 35f) * 0.12f;
+                    bossScaleY = Mathf.Lerp(1.05f, 1.24f, u);
+                    bossScaleXZ = Mathf.Lerp(1.02f, 1.18f, u);
+                    liftY = Mathf.Sin(u * Mathf.Pi) * 0.55f;
+                    if (vis.Model != null)
+                        GlbHelper.SetHitFlash(vis.Model.Meshes, 0.75f + 0.25f * u);
+                }
+                else
+                {
+                    float u = (t - 0.75f) / 0.25f;
+                    float collapse = 1f - Mathf.Pow(u, 1.6f);
+                    bossPitch = Mathf.Lerp(-0.68f, 1.35f, u);
+                    bossRoll = Mathf.Lerp(0f, 0.55f, u);
+                    bossScaleY = Mathf.Max(0.05f, collapse * (1f - u * 0.45f));
+                    bossScaleXZ = Mathf.Max(0.06f, collapse * (1f + u * 0.35f));
+                    liftY = -u * 0.32f;
+                    if (vis.Model != null)
+                        GlbHelper.SetHitFlash(vis.Model.Meshes, 1.0f - u * 0.5f);
+                }
+
+                vis.Root.Scale = new Vector3(bossScaleXZ, bossScaleY, bossScaleXZ);
+                vis.Root.Position = new Vector3((float)e.X, baseElevationY + liftY, (float)e.Z);
+                if (vis.Model != null)
+                    vis.Model.Wrapper.Rotation = new Vector3(bossPitch, vis.Model.Wrapper.Rotation.Y + dt * 1.4f, bossRoll);
+                if (vis.DragonRig != null)
+                    AnimateDragonBossRig(vis.DragonRig, e, speed, _time, isDying: true, deathProgress: t);
+            }
+            else
+            {
+                // Standard enemy topple collapse & dissolve shrink
+                float shrink = 1f - Mathf.Pow(t, 1.8f);
+                vis.Root.Scale = new Vector3(
+                    Mathf.Max(0.05f, shrink * (1f + t * 0.25f)),
+                    Mathf.Max(0.04f, shrink * (1f - t * 0.35f)),
+                    Mathf.Max(0.05f, shrink * (1f + t * 0.25f)));
+                vis.Root.Position = new Vector3((float)e.X, baseElevationY - t * 0.18f, (float)e.Z);
+                if (vis.Model != null)
+                    vis.Model.Wrapper.Rotation = new Vector3(t * 1.15f, vis.Model.Wrapper.Rotation.Y, t * 0.45f);
+            }
+
             if (vis.Model?.AnimPlayer != null && vis.LastAnim != "death")
             {
                 vis.LastAnim = "death";
                 GlbHelper.PlayBestAnimation(vis.Model.AnimPlayer, "death");
             }
             return;
+        }
+
+        // Toggle Mimic closed-chest disguise vs open toothed jaw model:
+        // Tongue and fangs are ONLY visible when the Mimic is aggroed/in combat!
+        if (vis.DisguisedChestNode != null && vis.Model != null)
+        {
+            bool inCombat = e.Aggroed || (e.State != "idle" && e.State != "disguised");
+            vis.DisguisedChestNode.Visible = !inCombat;
+            vis.Model.Wrapper.Visible = inCombat;
+            if (!inCombat)
+            {
+                vis.Root.Position = new Vector3((float)e.X, baseElevationY, (float)e.Z);
+                vis.Root.Scale = Vector3.One;
+                vis.HpBarRoot.Visible = false;
+                return;
+            }
         }
 
         // Detect fresh hit to fire punchy AAA impact recoil squash/tilt!
@@ -1368,7 +1587,6 @@ public partial class EntityRenderer : Node3D
 
         if (e.State == "staggered")
         {
-            // Dizzy wobble + hunched posture
             rollZ = Mathf.Sin(_time * 13.5f + (float)e.SeedPhase) * 0.22f;
             pitchX = 0.16f + Mathf.Cos(_time * 11f) * 0.08f;
             scaleY = 0.88f;
@@ -1377,7 +1595,6 @@ public partial class EntityRenderer : Node3D
         }
         else if (e.State == "windup")
         {
-            // Dramatic coiled anticipation crouch + intense vibration before striking!
             float vibrate = Mathf.Sin(_time * 32f) * 0.055f;
             hopY = Mathf.Abs(vibrate);
             scaleY = 0.84f + vibrate * 0.6f;
@@ -1387,7 +1604,6 @@ public partial class EntityRenderer : Node3D
         }
         else if (e.State == "recover")
         {
-            // Expressive follow-through lunge
             pitchX = 0.24f;
             scaleY = 1.09f;
             scaleX = 0.94f;
@@ -1396,21 +1612,19 @@ public partial class EntityRenderer : Node3D
         else if (speed > 0.35f)
         {
             float stride = Mathf.Sin(_time * 9.5f + (float)e.SeedPhase);
-            hopY = Mathf.Abs(stride) * 0.19f;
+            hopY = Mathf.Abs(stride) * (vis.QuadrupedRig != null ? 0.12f : 0.19f);
             rollZ = stride * 0.08f;
             scaleY = 1.0f + Mathf.Abs(stride) * 0.06f;
             scaleX = 1.0f - Mathf.Abs(stride) * 0.03f;
         }
         else
         {
-            // Subtle idle breathing pulse
             float breathe = Mathf.Sin(_time * 2.8f + (float)e.SeedPhase);
             scaleY = 1.0f + breathe * 0.025f;
             scaleX = 1.0f - breathe * 0.015f;
             scaleZ = 1.0f - breathe * 0.015f;
         }
 
-        // Layer crisp impact recoil squash & knockback tilt on top!
         if (vis.RecoilImpulse > 0.01f)
         {
             float imp = vis.RecoilImpulse;
@@ -1422,14 +1636,26 @@ public partial class EntityRenderer : Node3D
         }
 
         vis.Root.Scale = new Vector3(scaleX, scaleY, scaleZ);
-        vis.Root.Position = new Vector3((float)e.X, hopY, (float)e.Z);
+        vis.Root.Position = new Vector3((float)e.X, baseElevationY + hopY, (float)e.Z);
+
+        // Animate bespoke articulated rigs (Drak-Miaou Dragon Boss & Thorn Wolf / Sand Sphinx Quadrupeds)
+        if (vis.DragonRig != null)
+        {
+            AnimateDragonBossRig(vis.DragonRig, e, speed, _time, isDying: false, deathProgress: 0f);
+        }
+        if (vis.QuadrupedRig != null)
+        {
+            AnimateQuadrupedRig(vis.QuadrupedRig, e, speed, _time);
+        }
 
         // Smooth orientation toward movement or facing + AAA pitch/roll lean
         if (vis.Model != null)
         {
             float yaw = speed > 0.25f
                 ? Mathf.Atan2((float)e.Vx, (float)e.Vz)
-                : (e.FacingX >= 0 ? Mathf.Pi * 0.42f : -Mathf.Pi * 0.42f);
+                : (Mathf.Abs((float)e.FacingAngle) > 0.001f
+                    ? (float)e.FacingAngle
+                    : (e.FacingX >= 0 ? Mathf.Pi * 0.42f : -Mathf.Pi * 0.42f));
             float smoothedYaw = Mathf.LerpAngle(vis.Model.Wrapper.Rotation.Y, yaw, 1f - Mathf.Exp(-11f * dt));
             vis.Model.Wrapper.Rotation = new Vector3(pitchX, smoothedYaw, rollZ);
 
@@ -1445,7 +1671,6 @@ public partial class EntityRenderer : Node3D
                 GlbHelper.PlayBestAnimation(vis.Model.AnimPlayer, desiredAnim);
             }
 
-            // Crisp hit-flash OR subtle crimson anticipation pulse during windup!
             float flashVal = (float)e.HitFlashTimer > 0.01f
                 ? 1.0f
                 : (e.State == "windup" ? 0.24f + 0.18f * Mathf.Abs(Mathf.Sin(_time * 18f)) : 0f);
@@ -1459,7 +1684,6 @@ public partial class EntityRenderer : Node3D
                 vis.StaggerHalo.Rotation = new Vector3(0.25f, _time * 6.0f, Mathf.Sin(_time * 8f) * 0.22f);
         }
 
-        // Boss Phase 2 aura & Rat King orbiting swarm
         if (vis.Phase2Aura != null)
         {
             vis.Phase2Aura.Visible = e.Phase >= 2;
@@ -1506,6 +1730,459 @@ public partial class EntityRenderer : Node3D
         }
     }
 
+    // =========================================================================
+    // BESPOKE 3D ARTICULATED RIGS (MIMIC CHEST DISGUISE, QUADRUPED WOLF, DRAGON BOSS)
+    // =========================================================================
+
+    private static Node3D BuildClosedTreasureChestDisguise(float targetHeight)
+    {
+        var glb = GlbHelper.InstantiateNormalized(
+            "res://assets/models/props/chest_closed.glb",
+            targetHeight,
+            maxHorizontalSpan: 2.08f,
+            hardenVisibility: true);
+        if (glb != null && glb.Meshes.Count > 0)
+            return glb.Wrapper;
+
+        var chest = new Node3D { Name = "MimicDisguisedChest" };
+        var woodMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#7c4722"), Roughness = 0.72f };
+        var goldMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#eab308"), Metallic = 0.65f, Roughness = 0.32f };
+
+        chest.AddChild(new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(1.55f, 0.78f, 1.05f) },
+            Position = new Vector3(0f, 0.39f, 0f),
+            MaterialOverride = woodMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+        });
+        chest.AddChild(new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = 0.52f, BottomRadius = 0.52f, Height = 1.56f, RadialSegments = 14 },
+            Position = new Vector3(0f, 0.78f, 0f),
+            Rotation = new Vector3(0f, 0f, Mathf.Pi * 0.5f),
+            MaterialOverride = woodMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+        });
+        chest.AddChild(new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(0.24f, 0.34f, 1.12f) },
+            Position = new Vector3(0f, 0.62f, 0f),
+            MaterialOverride = goldMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+        });
+        return chest;
+    }
+
+    private static ArticulatedQuadrupedRig BuildArticulatedQuadrupedRig(float targetHeight, bool isSphinx)
+    {
+        float sc = targetHeight / 1.55f;
+        var meshes = new List<MeshInstance3D>();
+        var spine = new Node3D { Name = isSphinx ? "SphinxRig" : "ThornWolfRig" };
+
+        Color furCol = isSphinx ? Color.FromHtml("#d49b35") : Color.FromHtml("#475842");
+        Color maneCol = isSphinx ? Color.FromHtml("#1e3a8a") : Color.FromHtml("#2d3a2a");
+        Color thornCol = isSphinx ? Color.FromHtml("#38bdf8") : Color.FromHtml("#9d3464");
+        Color eyeCol = isSphinx ? Color.FromHtml("#38bdf8") : Color.FromHtml("#ff3b30");
+
+        var furMat = new StandardMaterial3D { AlbedoColor = furCol, Roughness = 0.75f };
+        var maneMat = new StandardMaterial3D { AlbedoColor = maneCol, Roughness = 0.65f, Metallic = isSphinx ? 0.25f : 0.05f };
+        var thornMat = new StandardMaterial3D
+        {
+            AlbedoColor = thornCol,
+            EmissionEnabled = true,
+            Emission = thornCol,
+            EmissionEnergyMultiplier = isSphinx ? 0.85f : 0.45f,
+            Roughness = 0.45f,
+        };
+        var eyeMat = new StandardMaterial3D
+        {
+            AlbedoColor = eyeCol,
+            EmissionEnabled = true,
+            Emission = eyeCol,
+            EmissionEnergyMultiplier = 2.4f,
+        };
+
+        MeshInstance3D AddPart(Node3D parent, Mesh mesh, Vector3 pos, Vector3 rot, Material mat)
+        {
+            var mi = new MeshInstance3D
+            {
+                Mesh = mesh,
+                Position = pos,
+                Rotation = rot,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+            };
+            parent.AddChild(mi);
+            meshes.Add(mi);
+            return mi;
+        }
+
+        // Muscular quadruped chest & hindquarters
+        AddPart(spine, new CapsuleMesh { Radius = 0.36f * sc, Height = 1.48f * sc }, new Vector3(0f, 0.78f * sc, 0f), new Vector3(Mathf.Pi * 0.5f, 0f, 0f), furMat);
+        AddPart(spine, new SphereMesh { Radius = 0.42f * sc }, new Vector3(0f, 0.86f * sc, 0.38f * sc), Vector3.Zero, maneMat);
+
+        // Dorsal thorns / royal ridge spikes along the spine
+        for (int i = 0; i < 4; i++)
+        {
+            float z = (0.38f - i * 0.26f) * sc;
+            AddPart(spine, new CylinderMesh { TopRadius = 0.01f, BottomRadius = 0.09f * sc, Height = 0.36f * sc },
+                new Vector3(0f, 1.18f * sc, z), new Vector3(-0.35f, 0f, 0f), thornMat);
+        }
+
+        // Articulated Head & Snapping Jaw
+        var headPivot = new Node3D { Name = "HeadPivot", Position = new Vector3(0f, 1.04f * sc, 0.72f * sc) };
+        spine.AddChild(headPivot);
+        AddPart(headPivot, new BoxMesh { Size = new Vector3(0.52f * sc, 0.44f * sc, 0.56f * sc) }, new Vector3(0f, 0.06f * sc, 0.14f * sc), Vector3.Zero, furMat);
+        // Snout
+        AddPart(headPivot, new BoxMesh { Size = new Vector3(0.32f * sc, 0.22f * sc, 0.42f * sc) }, new Vector3(0f, 0.02f * sc, 0.46f * sc), Vector3.Zero, furMat);
+        // Pointed ears
+        AddPart(headPivot, new CylinderMesh { TopRadius = 0.01f, BottomRadius = 0.11f * sc, Height = 0.32f * sc }, new Vector3(-0.18f * sc, 0.36f * sc, 0.04f * sc), new Vector3(0.15f, 0f, 0.2f), maneMat);
+        AddPart(headPivot, new CylinderMesh { TopRadius = 0.01f, BottomRadius = 0.11f * sc, Height = 0.32f * sc }, new Vector3(0.18f * sc, 0.36f * sc, 0.04f * sc), new Vector3(0.15f, 0f, -0.2f), maneMat);
+        // Glowing predator eyes
+        AddPart(headPivot, new SphereMesh { Radius = 0.065f * sc }, new Vector3(-0.15f * sc, 0.12f * sc, 0.38f * sc), Vector3.Zero, eyeMat);
+        AddPart(headPivot, new SphereMesh { Radius = 0.065f * sc }, new Vector3(0.15f * sc, 0.12f * sc, 0.38f * sc), Vector3.Zero, eyeMat);
+
+        var jawPivot = new Node3D { Name = "JawPivot", Position = new Vector3(0f, -0.08f * sc, 0.22f * sc) };
+        headPivot.AddChild(jawPivot);
+        AddPart(jawPivot, new BoxMesh { Size = new Vector3(0.28f * sc, 0.12f * sc, 0.40f * sc) }, new Vector3(0f, -0.04f * sc, 0.20f * sc), Vector3.Zero, maneMat);
+
+        // Articulated Tail
+        var tailPivot = new Node3D { Name = "TailPivot", Position = new Vector3(0f, 0.84f * sc, -0.68f * sc) };
+        spine.AddChild(tailPivot);
+        AddPart(tailPivot, new CapsuleMesh { Radius = 0.11f * sc, Height = 0.78f * sc }, new Vector3(0f, 0.06f * sc, -0.32f * sc), new Vector3(-1.1f, 0f, 0f), maneMat);
+
+        // 4 Articulated Legs (Front-Left, Front-Right, Back-Left, Back-Right)
+        var legs = new Node3D[4];
+        Vector3[] legAnchors =
+        [
+            new(-0.24f * sc, 0.64f * sc, 0.44f * sc),
+            new(0.24f * sc, 0.64f * sc, 0.44f * sc),
+            new(-0.26f * sc, 0.64f * sc, -0.44f * sc),
+            new(0.26f * sc, 0.64f * sc, -0.44f * sc),
+        ];
+        for (int i = 0; i < 4; i++)
+        {
+            var lp = new Node3D { Name = $"Leg_{i}", Position = legAnchors[i] };
+            spine.AddChild(lp);
+            AddPart(lp, new CapsuleMesh { Radius = 0.11f * sc, Height = 0.68f * sc }, new Vector3(0f, -0.30f * sc, 0f), Vector3.Zero, furMat);
+            AddPart(lp, new BoxMesh { Size = new Vector3(0.18f * sc, 0.12f * sc, 0.26f * sc) }, new Vector3(0f, -0.58f * sc, 0.06f * sc), Vector3.Zero, maneMat);
+            legs[i] = lp;
+        }
+
+        return new ArticulatedQuadrupedRig
+        {
+            SpinePivot = spine,
+            HeadPivot = headPivot,
+            JawPivot = jawPivot,
+            TailPivot = tailPivot,
+            LegPivots = legs,
+            AllMeshes = meshes,
+        };
+    }
+
+    private static void AnimateQuadrupedRig(ArticulatedQuadrupedRig rig, EnemyInstance e, float speed, float time)
+    {
+        float phase = time * 11.5f + (float)e.SeedPhase;
+        bool running = speed > 0.35f;
+        bool windup = e.State == "windup";
+        bool recover = e.State == "recover";
+
+        if (windup)
+        {
+            // Coiled predator snarl before lunging!
+            rig.HeadPivot.Rotation = new Vector3(-0.28f + Mathf.Sin(time * 28f) * 0.06f, 0f, 0f);
+            rig.JawPivot.Rotation = new Vector3(0.52f + Mathf.Sin(time * 24f) * 0.12f, 0f, 0f);
+            rig.TailPivot.Rotation = new Vector3(0.45f, Mathf.Sin(time * 18f) * 0.35f, 0f);
+            rig.LegPivots[0].Rotation = new Vector3(-0.45f, 0f, 0f);
+            rig.LegPivots[1].Rotation = new Vector3(-0.45f, 0f, 0f);
+            rig.LegPivots[2].Rotation = new Vector3(0.42f, 0f, 0f);
+            rig.LegPivots[3].Rotation = new Vector3(0.42f, 0f, 0f);
+        }
+        else if (recover)
+        {
+            // Ferocious bite snap follow-through!
+            rig.HeadPivot.Rotation = new Vector3(0.22f, 0f, 0f);
+            rig.JawPivot.Rotation = new Vector3(0.08f, 0f, 0f);
+            rig.LegPivots[0].Rotation = new Vector3(0.55f, 0f, 0f);
+            rig.LegPivots[1].Rotation = new Vector3(0.55f, 0f, 0f);
+            rig.LegPivots[2].Rotation = new Vector3(-0.48f, 0f, 0f);
+            rig.LegPivots[3].Rotation = new Vector3(-0.48f, 0f, 0f);
+        }
+        else if (running)
+        {
+            // Rotary quadruped gallop stride: front and hind pairs bound in counter-phase!
+            float g1 = Mathf.Sin(phase) * 0.68f;
+            float g2 = Mathf.Sin(phase + 0.55f) * 0.68f;
+            float h1 = Mathf.Sin(phase + Mathf.Pi) * 0.64f;
+            float h2 = Mathf.Sin(phase + Mathf.Pi + 0.55f) * 0.64f;
+
+            rig.LegPivots[0].Rotation = new Vector3(g1, 0f, 0f);
+            rig.LegPivots[1].Rotation = new Vector3(g2, 0f, 0f);
+            rig.LegPivots[2].Rotation = new Vector3(h1, 0f, 0f);
+            rig.LegPivots[3].Rotation = new Vector3(h2, 0f, 0f);
+
+            rig.HeadPivot.Rotation = new Vector3(Mathf.Cos(phase) * 0.14f, 0f, 0f);
+            rig.JawPivot.Rotation = new Vector3(0.18f + Mathf.Abs(Mathf.Sin(phase * 0.5f)) * 0.16f, 0f, 0f);
+            rig.TailPivot.Rotation = new Vector3(Mathf.Sin(phase) * 0.25f, Mathf.Cos(phase * 0.7f) * 0.28f, 0f);
+        }
+        else
+        {
+            // Alert prowling breath
+            float idle = Mathf.Sin(time * 2.8f + (float)e.SeedPhase);
+            for (int i = 0; i < 4; i++)
+                rig.LegPivots[i].Rotation = Vector3.Zero;
+            rig.HeadPivot.Rotation = new Vector3(idle * 0.06f, Mathf.Sin(time * 1.4f) * 0.12f, 0f);
+            rig.JawPivot.Rotation = new Vector3(0.08f + Mathf.Max(0f, idle) * 0.10f, 0f, 0f);
+            rig.TailPivot.Rotation = new Vector3(0f, Mathf.Sin(time * 2.2f) * 0.26f, 0f);
+        }
+    }
+
+    /// <summary>
+    /// Builds an imposing, multi-jointed 3D articulated PBR Drak-Miaou Dragon-Griffe boss rig
+    /// with crimson-obsidian dragon scales, incandescent molten chest core, horned cat-dragon head,
+    /// snapping jaws, huge articulated leathery wings, 4 clawed legs, and a 5-segment spiked tail!
+    /// </summary>
+    private static ArticulatedDragonRig BuildArticulatedDragonBossRig(float targetHeight)
+    {
+        float sc = targetHeight / 4.15f;
+        var meshes = new List<MeshInstance3D>();
+        var root = new Node3D { Name = "DrakMiaouArticulatedRig" };
+
+        var scaleMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#991b1b"),
+            Metallic = 0.28f,
+            Roughness = 0.46f,
+            RimEnabled = true,
+            Rim = 0.35f,
+            RimTint = 0.4f,
+        };
+        var bellyGoldMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#d97706"),
+            Metallic = 0.52f,
+            Roughness = 0.34f,
+        };
+        var wingMembraneMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#7f1d1d"),
+            Roughness = 0.62f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            EmissionEnabled = true,
+            Emission = Color.FromHtml("#ea580c"),
+            EmissionEnergyMultiplier = 0.28f,
+        };
+        var hornObsidianMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#1f161b"),
+            Metallic = 0.45f,
+            Roughness = 0.32f,
+        };
+        var magmaCoreMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#fb923c"),
+            EmissionEnabled = true,
+            Emission = Color.FromHtml("#ff5a1f"),
+            EmissionEnergyMultiplier = 2.6f,
+            Roughness = 0.2f,
+        };
+
+        MeshInstance3D AddPart(Node3D parent, Mesh mesh, Vector3 pos, Vector3 rot, Material mat)
+        {
+            var mi = new MeshInstance3D
+            {
+                Mesh = mesh,
+                Position = pos,
+                Rotation = rot,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+            };
+            parent.AddChild(mi);
+            meshes.Add(mi);
+            return mi;
+        }
+
+        // Armored Dragon Torso & Golden Chest Plates
+        AddPart(root, new CapsuleMesh { Radius = 0.92f * sc, Height = 2.85f * sc }, new Vector3(0f, 1.65f * sc, 0f), new Vector3(0.65f, 0f, 0f), scaleMat);
+        AddPart(root, new SphereMesh { Radius = 0.86f * sc }, new Vector3(0f, 1.85f * sc, 0.52f * sc), Vector3.Zero, bellyGoldMat);
+        var coreGem = AddPart(root, new SphereMesh { Radius = 0.38f * sc }, new Vector3(0f, 1.92f * sc, 1.18f * sc), Vector3.Zero, magmaCoreMat);
+
+        // Dorsal spines along back
+        for (int i = 0; i < 5; i++)
+        {
+            float t = i / 4f;
+            AddPart(root, new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.16f * sc, Height = 0.62f * sc },
+                new Vector3(0f, (2.55f - t * 0.72f) * sc, (0.35f - t * 1.35f) * sc),
+                new Vector3(-0.55f, 0f, 0f), hornObsidianMat);
+        }
+
+        // Horned Feline-Dragon Head & Articulated Fire-Breathing Jaws
+        var headPivot = new Node3D { Name = "DragonHeadPivot", Position = new Vector3(0f, 2.75f * sc, 1.12f * sc) };
+        root.AddChild(headPivot);
+        AddPart(headPivot, new BoxMesh { Size = new Vector3(1.12f * sc, 0.92f * sc, 1.18f * sc) }, new Vector3(0f, 0.18f * sc, 0.32f * sc), Vector3.Zero, scaleMat);
+        AddPart(headPivot, new BoxMesh { Size = new Vector3(0.76f * sc, 0.48f * sc, 0.82f * sc) }, new Vector3(0f, 0.08f * sc, 0.95f * sc), Vector3.Zero, scaleMat);
+
+        // Twin curved obsidian dragon horns + feline dragon ears
+        AddPart(headPivot, new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.18f * sc, Height = 1.15f * sc }, new Vector3(-0.42f * sc, 0.85f * sc, -0.08f * sc), new Vector3(-0.62f, 0f, 0.32f), hornObsidianMat);
+        AddPart(headPivot, new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.18f * sc, Height = 1.15f * sc }, new Vector3(0.42f * sc, 0.85f * sc, -0.08f * sc), new Vector3(-0.62f, 0f, -0.32f), hornObsidianMat);
+        AddPart(headPivot, new PrismMesh { Size = new Vector3(0.36f * sc, 0.52f * sc, 0.24f * sc) }, new Vector3(-0.46f * sc, 0.66f * sc, 0.26f * sc), new Vector3(0f, 0f, 0.24f), scaleMat);
+        AddPart(headPivot, new PrismMesh { Size = new Vector3(0.36f * sc, 0.52f * sc, 0.24f * sc) }, new Vector3(0.46f * sc, 0.66f * sc, 0.26f * sc), new Vector3(0f, 0f, -0.24f), scaleMat);
+
+        // Blazing molten dragon eyes
+        AddPart(headPivot, new SphereMesh { Radius = 0.14f * sc }, new Vector3(-0.34f * sc, 0.28f * sc, 0.78f * sc), Vector3.Zero, magmaCoreMat);
+        AddPart(headPivot, new SphereMesh { Radius = 0.14f * sc }, new Vector3(0.34f * sc, 0.28f * sc, 0.78f * sc), Vector3.Zero, magmaCoreMat);
+
+        // Lower jaw with fangs & inner throat glow
+        var jawPivot = new Node3D { Name = "DragonJawPivot", Position = new Vector3(0f, -0.14f * sc, 0.42f * sc) };
+        headPivot.AddChild(jawPivot);
+        AddPart(jawPivot, new BoxMesh { Size = new Vector3(0.68f * sc, 0.26f * sc, 0.84f * sc) }, new Vector3(0f, -0.08f * sc, 0.42f * sc), Vector3.Zero, bellyGoldMat);
+        AddPart(jawPivot, new CylinderMesh { TopRadius = 0.01f, BottomRadius = 0.08f * sc, Height = 0.32f * sc }, new Vector3(-0.24f * sc, 0.12f * sc, 0.72f * sc), Vector3.Zero, hornObsidianMat);
+        AddPart(jawPivot, new CylinderMesh { TopRadius = 0.01f, BottomRadius = 0.08f * sc, Height = 0.32f * sc }, new Vector3(0.24f * sc, 0.12f * sc, 0.72f * sc), Vector3.Zero, hornObsidianMat);
+
+        // Articulated Left & Right Dragon Wings
+        Node3D BuildWing(string name, float sideSign)
+        {
+            var pivot = new Node3D { Name = name, Position = new Vector3(sideSign * 0.78f * sc, 2.35f * sc, 0.18f * sc) };
+            root.AddChild(pivot);
+            // Leading wing bone spar
+            AddPart(pivot, new CapsuleMesh { Radius = 0.14f * sc, Height = 2.65f * sc },
+                new Vector3(sideSign * 1.25f * sc, 0.55f * sc, -0.12f * sc),
+                new Vector3(0f, 0f, -sideSign * 1.15f), scaleMat);
+            // Outer wing bone spar
+            AddPart(pivot, new CapsuleMesh { Radius = 0.10f * sc, Height = 2.15f * sc },
+                new Vector3(sideSign * 2.55f * sc, 0.42f * sc, -0.35f * sc),
+                new Vector3(0f, 0f, -sideSign * 1.48f), hornObsidianMat);
+            // Inner & outer leathery wing membranes
+            AddPart(pivot, new PrismMesh { Size = new Vector3(1.85f * sc, 0.08f * sc, 1.95f * sc) },
+                new Vector3(sideSign * 1.25f * sc, 0.15f * sc, -0.58f * sc),
+                new Vector3(0.18f, sideSign * 0.22f, sideSign * 0.25f), wingMembraneMat);
+            AddPart(pivot, new PrismMesh { Size = new Vector3(1.95f * sc, 0.07f * sc, 1.75f * sc) },
+                new Vector3(sideSign * 2.55f * sc, 0.08f * sc, -0.74f * sc),
+                new Vector3(0.22f, sideSign * 0.38f, sideSign * 0.12f), wingMembraneMat);
+            return pivot;
+        }
+
+        var leftWing = BuildWing("LeftWingPivot", -1f);
+        var rightWing = BuildWing("RightWingPivot", 1f);
+
+        // 4 Muscular Clawed Dragon Limbs
+        var legs = new Node3D[4];
+        Vector3[] legPositions =
+        [
+            new(-0.78f * sc, 1.12f * sc, 0.68f * sc),
+            new(0.78f * sc, 1.12f * sc, 0.68f * sc),
+            new(-0.84f * sc, 1.18f * sc, -0.58f * sc),
+            new(0.84f * sc, 1.18f * sc, -0.58f * sc),
+        ];
+        for (int i = 0; i < 4; i++)
+        {
+            var lp = new Node3D { Name = $"DragonLeg_{i}", Position = legPositions[i] };
+            root.AddChild(lp);
+            AddPart(lp, new CapsuleMesh { Radius = 0.28f * sc, Height = 1.28f * sc }, new Vector3(0f, -0.52f * sc, 0f), Vector3.Zero, scaleMat);
+            AddPart(lp, new BoxMesh { Size = new Vector3(0.54f * sc, 0.26f * sc, 0.68f * sc) }, new Vector3(0f, -1.02f * sc, 0.16f * sc), Vector3.Zero, hornObsidianMat);
+            legs[i] = lp;
+        }
+
+        // 4-Segment Articulated Spiked Tail
+        var tailSegs = new Node3D[4];
+        Node3D parentTail = root;
+        for (int s = 0; s < 4; s++)
+        {
+            var seg = new Node3D
+            {
+                Name = $"TailSeg_{s}",
+                Position = s == 0 ? new Vector3(0f, 1.18f * sc, -1.05f * sc) : new Vector3(0f, -0.08f * sc, -0.78f * sc),
+            };
+            parentTail.AddChild(seg);
+            float rad = (0.42f - s * 0.08f) * sc;
+            AddPart(seg, new CapsuleMesh { Radius = rad, Height = 0.95f * sc }, new Vector3(0f, 0f, -0.38f * sc), new Vector3(Mathf.Pi * 0.5f, 0f, 0f), scaleMat);
+            if (s == 3)
+            {
+                AddPart(seg, new PrismMesh { Size = new Vector3(0.68f * sc, 0.24f * sc, 0.72f * sc) }, new Vector3(0f, 0.08f * sc, -0.78f * sc), new Vector3(-Mathf.Pi * 0.5f, 0f, 0f), magmaCoreMat);
+            }
+            tailSegs[s] = seg;
+            parentTail = seg;
+        }
+
+        return new ArticulatedDragonRig
+        {
+            Root = root,
+            LeftWingPivot = leftWing,
+            RightWingPivot = rightWing,
+            HeadPivot = headPivot,
+            JawPivot = jawPivot,
+            TailSegments = tailSegs,
+            LegPivots = legs,
+            CoreGem = coreGem,
+            AllMeshes = meshes,
+        };
+    }
+
+    private static void AnimateDragonBossRig(
+        ArticulatedDragonRig rig,
+        EnemyInstance e,
+        float speed,
+        float time,
+        bool isDying,
+        float deathProgress)
+    {
+        float flapSpeed = isDying ? 14.0f : (e.Phase >= 2 ? 6.4f : (e.State == "windup" ? 8.5f : 3.8f));
+        float flapAmp = isDying ? 0.75f : (e.State == "windup" ? 0.68f : 0.48f);
+        float flap = Mathf.Sin(time * flapSpeed);
+
+        // Powerful articulated 3D wing strokes
+        rig.LeftWingPivot.Rotation = new Vector3(0.12f * flap, -0.18f * flap, flap * flapAmp);
+        rig.RightWingPivot.Rotation = new Vector3(0.12f * flap, 0.18f * flap, -flap * flapAmp);
+
+        // Serpentine 4-segment tail whip
+        for (int s = 0; s < rig.TailSegments.Length; s++)
+        {
+            float tailWave = Mathf.Sin(time * (e.Phase >= 2 ? 5.2f : 3.4f) - s * 0.75f);
+            rig.TailSegments[s].Rotation = new Vector3(0.08f * Mathf.Cos(time * 2.5f + s), tailWave * (0.24f + s * 0.08f), 0f);
+        }
+
+        // Head & fire-breathing jaw articulation
+        if (isDying)
+        {
+            rig.HeadPivot.Rotation = new Vector3(-0.65f * deathProgress, Mathf.Sin(time * 16f) * 0.35f, 0f);
+            rig.JawPivot.Rotation = new Vector3(0.72f, 0f, 0f);
+        }
+        else if (e.State == "windup")
+        {
+            rig.HeadPivot.Rotation = new Vector3(-0.28f, Mathf.Sin(time * 18f) * 0.14f, 0f);
+            rig.JawPivot.Rotation = new Vector3(0.58f + Mathf.Sin(time * 22f) * 0.12f, 0f, 0f);
+        }
+        else if (e.State == "recover")
+        {
+            rig.HeadPivot.Rotation = new Vector3(0.18f, Mathf.Sin(time * 7f) * 0.32f, 0f);
+            rig.JawPivot.Rotation = new Vector3(0.64f, 0f, 0f);
+        }
+        else
+        {
+            rig.HeadPivot.Rotation = new Vector3(Mathf.Sin(time * 2.4f) * 0.08f, Mathf.Sin(time * 1.6f) * 0.14f, 0f);
+            rig.JawPivot.Rotation = new Vector3(0.14f + Mathf.Max(0f, Mathf.Sin(time * 2.4f)) * 0.16f, 0f, 0f);
+        }
+
+        // Heavy clawed stride when chasing
+        if (speed > 0.35f && !isDying)
+        {
+            float stride = time * 6.5f;
+            rig.LegPivots[0].Rotation = new Vector3(Mathf.Sin(stride) * 0.38f, 0f, 0f);
+            rig.LegPivots[1].Rotation = new Vector3(Mathf.Sin(stride + Mathf.Pi) * 0.38f, 0f, 0f);
+            rig.LegPivots[2].Rotation = new Vector3(Mathf.Sin(stride + Mathf.Pi) * 0.34f, 0f, 0f);
+            rig.LegPivots[3].Rotation = new Vector3(Mathf.Sin(stride) * 0.34f, 0f, 0f);
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++)
+                rig.LegPivots[i].Rotation = Vector3.Zero;
+        }
+
+        // Molten chest core pulse
+        float pulse = 1.0f + Mathf.Sin(time * (e.Phase >= 2 ? 9.5f : 4.5f)) * 0.16f;
+        rig.CoreGem.Scale = Vector3.One * pulse;
+    }
+
     private readonly record struct EnemyModelInfo(
         string Path,
         float TargetHeight,
@@ -1513,16 +2190,17 @@ public partial class EntityRenderer : Node3D
         Color? Tint = null,
         float TintStrength = 0f,
         Color? Glow = null,
-        float GlowEnergy = 0f);
+        float GlowEnergy = 0f,
+        float YOffset = 0f);
 
     private static EnemyModelInfo ResolveEnemySpec(string typeId, float s) => typeId switch
     {
         "slime_yarn" => new("res://assets/models/external/enemy_slime_new.glb", 1.25f, 1.65f),
         "mouse_goblin" => new("res://assets/models/external/enemy_goblin_new.glb", 1.50f, 1.85f),
         "thorn_wolf" => new("res://assets/models/external/enemy_wolf_new.glb", 1.52f, 2.20f, Color.FromHtml("#5c7c60"), 0.14f),
-        "fishbone_skeleton" => new("res://assets/models/characters/enemy_skeleton_crossbow.glb", 2.00f, 2.10f, Color.FromHtml("#d6c8ff"), 0.16f, Color.FromHtml("#8e72ff"), 0.35f),
+        // Grounded skeleton with YOffset: -0.14f so feet rest squarely on Y=0
+        "fishbone_skeleton" => new("res://assets/models/characters/enemy_skeleton_crossbow.glb", 2.00f, 2.10f, Color.FromHtml("#d6c8ff"), 0.16f, Color.FromHtml("#8e72ff"), 0.35f, YOffset: -0.14f),
         "frost_golem" => new("res://assets/models/external/enemy_ice_golem.glb", 2.35f, 2.65f, Color.FromHtml("#8be0ff"), 0.28f, Color.FromHtml("#38bdf8"), 0.45f),
-        // Exact visual parity with closed treasure chest (WorldRenderer.BuildChest: h=1.24..1.36, span=1.92..2.11)!
         "mimic" => new("res://assets/models/external/enemy_mimic.glb", 1.34f, 2.08f),
         "corsair_crab" => new("res://assets/models/characters/enemy_crab.glb", 1.32f, 1.95f, Color.FromHtml("#e64833"), 0.34f),
         "swamp_toad" => new("res://assets/models/characters/enemy_slime_frog.glb", 1.50f, 1.95f, Color.FromHtml("#3eb85d"), 0.42f),

@@ -149,6 +149,9 @@ public sealed class PlayerState
     public double LastMeleeAngle { get; set; }
     public string? LastMeleeWeaponId { get; set; }
     public double ElevationY { get; set; }
+    public double VelocityY { get; set; }
+    public bool IsGrounded { get; set; } = true;
+    public double FacingAngle { get; set; }
     public bool OnShipDeck { get; set; }
     public List<ActiveStatusEffect> ActiveStatuses { get; set; } = new();
     public double PerfectDodgeBuffTimer { get; set; }
@@ -282,6 +285,10 @@ public sealed class EnemyInstance
     public double DeathTimer { get; set; }
     public double DeathDuration { get; set; } = 0.85;
     public double SeedPhase { get; set; }
+    public double ElevationY { get; set; }
+    public double VelocityY { get; set; }
+    public bool IsGrounded { get; set; } = true;
+    public double FacingAngle { get; set; }
 }
 
 public sealed class TelegraphZone

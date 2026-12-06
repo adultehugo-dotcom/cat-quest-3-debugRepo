@@ -135,7 +135,8 @@ public static class EnemyAISystem
                             e.KnockbackVx += System.Math.Cos(e.ActiveLungeAngle) * 10.5;
                             e.KnockbackVz += System.Math.Sin(e.ActiveLungeAngle) * 10.5;
                         }
-                        if (pat.SkillBehavior == "projectile" || pat.ProjectileCount > 0)
+                        if (pat.SkillBehavior is "projectile" or "boomerang_bone" or "goblin_dagger_throw" or "cheese_wheel" or "homing_orb" or "spectral_scythe"
+                            || pat.ProjectileCount > 0 || pat.ProjectileSpeed > 0)
                         {
                             int count = System.Math.Max(1, pat.ProjectileCount ?? 1);
                             double spd = pat.ProjectileSpeed ?? 11.5;
@@ -150,6 +151,7 @@ public static class EnemyAISystem
                                     Id = $"eproj_{_nextTelegraphId++}",
                                     OwnerId = e.Id,
                                     OwnerTypeId = e.TypeId,
+                                    Kind = pat.SkillBehavior ?? "dagger",
                                     X = e.X,
                                     Z = e.Z,
                                     Vx = System.Math.Cos(a) * spd,
@@ -210,7 +212,7 @@ public static class EnemyAISystem
 
             if (!e.Aggroed)
             {
-                e.State = "idle";
+                e.State = e.TypeId == "mimic" ? "disguised" : "idle";
                 if (distToHome > 0.6)
                 {
                     var dir = Math2D.Normalize(e.HomeX - e.X, e.HomeZ - e.Z);
@@ -218,6 +220,7 @@ public static class EnemyAISystem
                     e.Vz = dir.Z * moveSpeed * 0.6;
                     e.X += e.Vx * dt;
                     e.Z += e.Vz * dt;
+                    e.FacingAngle = System.Math.Atan2(dir.Z, dir.X);
                     if (System.Math.Abs(dir.X) > 0.1) e.FacingX = dir.X >= 0 ? 1 : -1;
                 }
                 else { e.Vx = 0; e.Vz = 0; }
@@ -256,6 +259,7 @@ public static class EnemyAISystem
                 e.Vz = dir.Z * moveSpeed;
                 e.X += e.Vx * dt;
                 e.Z += e.Vz * dt;
+                e.FacingAngle = System.Math.Atan2(dir.Z, dir.X);
                 if (System.Math.Abs(dir.X) > 0.1) e.FacingX = dir.X >= 0 ? 1 : -1;
             }
             else
@@ -324,6 +328,7 @@ public static class EnemyAISystem
         e.AttackCooldown = pat.Cooldown;
         e.ActivePatternId = pat.Id;
         e.ActiveLungeAngle = angle;
+        e.FacingAngle = angle;
         e.FacingX = System.Math.Cos(angle) >= 0 ? 1 : -1;
 
         events.Add(new GameEvent
@@ -336,6 +341,45 @@ public static class EnemyAISystem
             SfxId = ResolveMonsterTelegraphSfx(e.TypeId),
         });
 
+        // Handle sequential directional wave attacks (e.g. Frost Golem golem_ice_spikes & Frost Colossus colossus_spike_wave)
+        int seqCount = pat.SequentialCount ?? 0;
+        if (seqCount > 1 || pat.SkillBehavior == "ice_spikes_wave")
+        {
+            int steps = System.Math.Max(3, seqCount);
+            double stepDist = pat.SequentialStepDist ?? 2.35;
+            double stepDelay = pat.SequentialStepDelay ?? 0.18;
+            double cosA = System.Math.Cos(angle);
+            double sinA = System.Math.Sin(angle);
+
+            for (int s = 1; s <= steps; s++)
+            {
+                double dist = s * stepDist;
+                double tx = e.X + cosA * dist;
+                double tz = e.Z + sinA * dist;
+                state.Telegraphs.Add(new TelegraphZone
+                {
+                    Id = $"tel_{_nextTelegraphId++}",
+                    OwnerId = e.Id,
+                    OwnerTypeId = e.TypeId,
+                    PatternId = pat.Id,
+                    Shape = pat.Shape,
+                    X = tx,
+                    Z = tz,
+                    Angle = angle,
+                    Radius = pat.Radius,
+                    InnerRadius = pat.InnerRadius ?? 0,
+                    Width = pat.Width ?? 2.0,
+                    ArcAngle = pat.ArcAngle ?? (System.Math.PI * 0.55),
+                    Duration = windup + (s - 1) * stepDelay,
+                    Damage = dmg,
+                    Color = pat.Color ?? "#38bdf8",
+                    Element = pat.Element ?? "frost",
+                    StatusProc = pat.StatusProc,
+                });
+            }
+            return;
+        }
+
         int count = e.Phase >= 2 && pat.MultiCountPhase2.HasValue
             ? pat.MultiCountPhase2.Value
             : System.Math.Max(1, pat.MultiCount ?? 1);
@@ -344,6 +388,16 @@ public static class EnemyAISystem
         {
             double tx = pat.TargetAtPlayer ? p.X : e.X;
             double tz = pat.TargetAtPlayer ? p.Z : e.Z;
+
+            // Project close-range heavy slams forward toward the player so the golem's fist/hammer lands on the target in front of it
+            if (!pat.TargetAtPlayer && pat.Shape == "circle" && (pat.Id is "seismic_slam" or "colossus_glacier_slam"))
+            {
+                double distToPlayer = Math2D.Dist(e.X, e.Z, p.X, p.Z);
+                double forwardOffset = System.Math.Min(distToPlayer * 0.65, 1.45);
+                tx += System.Math.Cos(angle) * forwardOffset;
+                tz += System.Math.Sin(angle) * forwardOffset;
+            }
+
             if (i > 0 && pat.SpreadRadius.HasValue)
             {
                 double a = rng.NextDouble() * Math2D.TwoPi;

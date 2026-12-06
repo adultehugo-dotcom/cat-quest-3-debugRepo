@@ -37,7 +37,15 @@ public partial class WeatherController : Node3D
     public bool ThunderJustTriggered { get; private set; }
     public Vector2 WindDir { get; private set; } = new Vector2(0.82f, 0.57f);
     public float WindIntensity { get; private set; } = 0.35f;
+    public float Wetness { get; private set; }
     public string ActiveWeatherKind { get; private set; } = "clear";
+
+    private const int SplashRingCount = 72;
+    private MultiMeshInstance3D _splashMesh = null!;
+    private MultiMesh _splashMm = null!;
+    private readonly Vector3[] _splashOffsets = new Vector3[SplashRingCount];
+    private readonly float[] _splashPhases = new float[SplashRingCount];
+    private StandardMaterial3D _splashMat = null!;
 
     private readonly struct SkyKeyframe
     {
@@ -144,6 +152,39 @@ public partial class WeatherController : Node3D
             Visible = false,
         };
         AddChild(_rainMesh);
+
+        // Ground splash rings when raindrops hit wet terrain
+        var splashRingMesh = new TorusMesh { InnerRadius = 0.08f, OuterRadius = 0.12f, Rings = 12, RingSegments = 6 };
+        _splashMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.84f, 0.94f, 1.0f, 0.55f),
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            NoDepthTest = false,
+        };
+        splashRingMesh.Material = _splashMat;
+        _splashMm = new MultiMesh
+        {
+            Mesh = splashRingMesh,
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            InstanceCount = SplashRingCount,
+        };
+        for (int i = 0; i < SplashRingCount; i++)
+        {
+            _splashOffsets[i] = new Vector3(
+                rng.RandfRange(-18f, 18f),
+                0.08f,
+                rng.RandfRange(-16f, 16f));
+            _splashPhases[i] = rng.RandfRange(0f, 1.0f);
+        }
+        _splashMesh = new MultiMeshInstance3D
+        {
+            Name = "RainGroundSplashes",
+            Multimesh = _splashMm,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false,
+        };
+        AddChild(_splashMesh);
     }
 
     public void UpdateWeather(float dt, Vector3 focusPos, bool isOverworld, bool isTitle)
@@ -178,6 +219,20 @@ public partial class WeatherController : Node3D
         float blend = 1f - Mathf.Exp(-0.65f * dt);
         FogIntensity = Mathf.Lerp(FogIntensity, targetFog, blend);
         StormIntensity = Mathf.Lerp(StormIntensity, targetStorm, blend);
+
+        // Progressive ground wetness accumulation during rain/storm and gradual solar drying when clear
+        if (StormIntensity > 0.15f)
+        {
+            Wetness = Mathf.Clamp(Wetness + StormIntensity * 0.14f * dt, 0f, 1f);
+        }
+        else if (FogIntensity > 0.25f)
+        {
+            Wetness = Mathf.Lerp(Wetness, 0.28f, 1f - Mathf.Exp(-0.18f * dt));
+        }
+        else
+        {
+            Wetness = Mathf.Max(0f, Wetness - 0.045f * dt);
+        }
 
         // Sample day/night keyframes
         int idx = 0;
@@ -281,12 +336,14 @@ public partial class WeatherController : Node3D
         WindIntensity = 0.28f + 0.12f * Mathf.Sin(_elapsed * 0.45f) + StormIntensity * 0.85f;
         WindDir = new Vector2(Mathf.Cos(0.55f + Mathf.Sin(_elapsed * 0.14f) * 0.25f), Mathf.Sin(0.55f + Mathf.Sin(_elapsed * 0.14f) * 0.25f)).Normalized();
 
-        // Update 520 slanted rain streaks
+        // Update 520 slanted rain streaks + 72 ground splash rings
         bool showRain = isOverworld && StormIntensity > 0.12f;
         _rainMesh.Visible = showRain;
+        _splashMesh.Visible = showRain;
         if (showRain)
         {
             _rainMat.AlbedoColor = new Color(0.76f, 0.89f, 1.0f, 0.42f * StormIntensity);
+            _splashMat.AlbedoColor = new Color(0.84f, 0.94f, 1.0f, 0.48f * StormIntensity);
             Basis slant = Basis.FromEuler(new Vector3(0.18f, 0f, -0.22f));
             for (int i = 0; i < RainDropCount; i++)
             {
@@ -302,6 +359,16 @@ public partial class WeatherController : Node3D
                 }
                 _rainOffsets[i] = o;
                 _rainMm.SetInstanceTransform(i, new Transform3D(slant, focusPos + o));
+            }
+
+            for (int i = 0; i < SplashRingCount; i++)
+            {
+                float ph = (_splashPhases[i] + dt * 2.8f) % 1.0f;
+                _splashPhases[i] = ph;
+                float ringScale = 0.35f + ph * 1.45f;
+                Basis sb = Basis.Identity.Scaled(new Vector3(ringScale, 0.35f, ringScale));
+                Vector3 sp = new(focusPos.X + _splashOffsets[i].X, Mathf.Max(0.05f, focusPos.Y + 0.05f), focusPos.Z + _splashOffsets[i].Z);
+                _splashMm.SetInstanceTransform(i, new Transform3D(sb, sp));
             }
         }
     }

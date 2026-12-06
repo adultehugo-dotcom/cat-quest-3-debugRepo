@@ -15,6 +15,7 @@ uniform float tint_strength : hint_range(0.0, 1.0) = 0.0;
 uniform float tile_size = 7.5;
 uniform vec3 sand_color : source_color = vec3(0.80, 0.70, 0.50);
 uniform vec3 seabed_color : source_color = vec3(0.22, 0.40, 0.46);
+uniform float u_wetness : hint_range(0.0, 1.0) = 0.0;
 
 varying vec3 v_world_pos;
 varying vec4 v_weights;
@@ -64,9 +65,19 @@ void fragment() {
     vec3 final_col = mix(tinted, sand_tex, beach_mask * (1.0 - w.b * 0.55));
     final_col = mix(final_col, seabed_color, sub_mask * 0.72);
 
+    // Progressive rain ground wetness & puddle accumulation (darkens porous soil/stone, lowers roughness, boosts reflections)
+    float wet_factor = clamp(u_wetness + beach_mask * 0.45, 0.0, 1.0);
+    float puddle_noise = sin(v_world_pos.x * 0.52 + cos(v_world_pos.z * 0.37)) * cos(v_world_pos.z * 0.48 - sin(v_world_pos.x * 0.41));
+    float puddle_mask = smoothstep(0.18, 0.68, puddle_noise * 0.5 + 0.5) * u_wetness * (1.0 - w.b * 0.75);
+
+    final_col *= mix(1.0, 0.66, wet_factor * 0.85);
+    final_col = mix(final_col, final_col * vec3(0.78, 0.86, 0.96), puddle_mask * 0.55);
+
     ALBEDO = clamp(final_col * 0.94, vec3(0.0), vec3(0.96));
     NORMAL_MAP = nrm;
-    NORMAL_MAP_DEPTH = 0.88;
-    ROUGHNESS = mix(0.86, 0.62, w.b * 0.45 + beach_mask * 0.35 + w.a * 0.22);
-    METALLIC = 0.02;
+    NORMAL_MAP_DEPTH = mix(0.88, 0.18, puddle_mask);
+    float base_rough = mix(0.84, 0.58, w.b * 0.45 + beach_mask * 0.35 + w.a * 0.22);
+    ROUGHNESS = mix(base_rough, 0.14, clamp(wet_factor * 0.62 + puddle_mask * 0.65, 0.0, 0.92));
+    SPECULAR = mix(0.48, 0.88, wet_factor);
+    METALLIC = mix(0.02, 0.08, puddle_mask);
 }

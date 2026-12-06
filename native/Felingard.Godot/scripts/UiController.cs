@@ -83,6 +83,20 @@ public partial class UiController : CanvasLayer
     private PanelContainer _toastPanel = null!;
     private Label _toastLabel = null!;
 
+    // Ornate Loot Pickup Showcase Card (Sprite + Name + Rarity + Stat Bonuses)
+    private PanelContainer _lootBannerPanel = null!;
+    private TextureRect _lootBannerIcon = null!;
+    private Label _lootBannerHeader = null!;
+    private Label _lootBannerTitle = null!;
+    private Label _lootBannerStats = null!;
+    private float _lootBannerTimer;
+
+    // Grandiose Level-Up Ascension Banner
+    private PanelContainer _levelUpBannerPanel = null!;
+    private Label _levelUpBannerTitle = null!;
+    private Label _levelUpBannerSub = null!;
+    private float _levelUpBannerTimer;
+
     // Dialogue box with speaker portrait
     private PanelContainer _dialoguePanel = null!;
     private TextureRect _dialoguePortrait = null!;
@@ -586,6 +600,58 @@ public partial class UiController : CanvasLayer
         _toastLabel.HorizontalAlignment = HorizontalAlignment.Center;
         _toastPanel.AddChild(_toastLabel);
 
+        // --- TOP-CENTER: Ornate Loot Pickup Showcase Card (Sprite + Name + Rarity + Stats) ---
+        _lootBannerPanel = new PanelContainer { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore };
+        _lootBannerPanel.AddThemeStyleboxOverride("panel", MakeParchmentBox(14, 12, "#fff9e6", ColGoldDeep, 3, 0.98f));
+        _lootBannerPanel.AnchorLeft = 0.5f; _lootBannerPanel.AnchorRight = 0.5f;
+        _lootBannerPanel.OffsetLeft = -235; _lootBannerPanel.OffsetRight = 235;
+        _lootBannerPanel.OffsetTop = 136; _lootBannerPanel.OffsetBottom = 216;
+        _hudRoot.AddChild(_lootBannerPanel);
+
+        var lootH = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        lootH.AddThemeConstantOverride("separation", 14);
+        _lootBannerPanel.AddChild(lootH);
+
+        var lootIconFrame = new PanelContainer { CustomMinimumSize = new Vector2(58, 58), MouseFilter = Control.MouseFilterEnum.Ignore };
+        lootIconFrame.AddThemeStyleboxOverride("panel", MakeWoodBox(10, 4, ColWoodDark, ColGoldBright, 2));
+        _lootBannerIcon = new TextureRect
+        {
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            CustomMinimumSize = new Vector2(50, 50),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        lootIconFrame.AddChild(_lootBannerIcon);
+        lootH.AddChild(lootIconFrame);
+
+        var lootV = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, Alignment = BoxContainer.AlignmentMode.Center, MouseFilter = Control.MouseFilterEnum.Ignore };
+        lootV.AddThemeConstantOverride("separation", 2);
+        _lootBannerHeader = MakeInkLabel("★ NOUVEL ÉQUIPEMENT OBTENU !", 11, ColGoldDeep);
+        _lootBannerTitle = MakeInkLabel("Épée Royale", 17, ColInk);
+        _lootBannerStats = MakeInkLabel("ATQ +10  •  MAG +5", 12, ColInkSoft);
+        lootV.AddChild(_lootBannerHeader);
+        lootV.AddChild(_lootBannerTitle);
+        lootV.AddChild(_lootBannerStats);
+        lootH.AddChild(lootV);
+
+        // --- TOP-CENTER: Grandiose Level-Up Ascension Banner ---
+        _levelUpBannerPanel = new PanelContainer { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore };
+        _levelUpBannerPanel.AddThemeStyleboxOverride("panel", MakeWoodBox(14, 12, ColWoodDark, ColGoldBright, 3, 0.96f));
+        _levelUpBannerPanel.AnchorLeft = 0.5f; _levelUpBannerPanel.AnchorRight = 0.5f;
+        _levelUpBannerPanel.OffsetLeft = -245; _levelUpBannerPanel.OffsetRight = 245;
+        _levelUpBannerPanel.OffsetTop = 224; _levelUpBannerPanel.OffsetBottom = 288;
+        _hudRoot.AddChild(_levelUpBannerPanel);
+
+        var lvV = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center, MouseFilter = Control.MouseFilterEnum.Ignore };
+        lvV.AddThemeConstantOverride("separation", 3);
+        _levelUpBannerTitle = MakeInkLabel("★  NIVEAU SUPÉRIEUR !  ★", 19, ColGoldBright);
+        _levelUpBannerTitle.HorizontalAlignment = HorizontalAlignment.Center;
+        _levelUpBannerSub = MakeInkLabel("PV & PM restaurés  •  Toutes les caractéristiques augmentent !", 12, ColParchLight);
+        _levelUpBannerSub.HorizontalAlignment = HorizontalAlignment.Center;
+        lvV.AddChild(_levelUpBannerTitle);
+        lvV.AddChild(_levelUpBannerSub);
+        _levelUpBannerPanel.AddChild(lvV);
+
         // --- BOTTOM-LEFT: Grand Galleon Maritime Wind Compass & Knots HUD ---
         _maritimePanel = new PanelContainer { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore };
         _maritimePanel.AddThemeStyleboxOverride("panel", MakeWoodBox(12, 8, ColWoodDark, ColGoldMid, 3, 0.92f));
@@ -899,6 +965,8 @@ public partial class UiController : CanvasLayer
 
         if (!isTitle)
         {
+            ProcessCelebrationEvents(s, events);
+            UpdateCelebrationBanners(dt);
             SyncHud(s, dt);
             SyncDialogue(s);
             SyncModalsAndEndScreens(s, dt);
@@ -909,11 +977,81 @@ public partial class UiController : CanvasLayer
             _dialoguePanel.Visible = false;
             _modalBackdrop.Visible = false;
             _dungeonMistOverlay.Visible = false;
+            _lootBannerPanel.Visible = false;
+            _levelUpBannerPanel.Visible = false;
         }
 
         if (_options.ShowDamageNumbers)
             SpawnFloatingNumbers(events);
         UpdateFloatingNumbers(dt);
+    }
+
+    private void ProcessCelebrationEvents(GameState s, List<GameEvent> events)
+    {
+        foreach (var ev in events)
+        {
+            if (ev.Type == "loot_item" && !string.IsNullOrEmpty(ev.ItemId) && _engine.Db.Equipment.TryGetValue(ev.ItemId, out var def))
+            {
+                int lv = s.Player.Inventory.TryGetValue(ev.ItemId, out var owned) ? owned.Level : System.Math.Max(1, ev.ItemLevel);
+                int upLv = s.Player.Inventory.TryGetValue(ev.ItemId, out var ownedUp) ? ownedUp.UpgradeLevel : 0;
+                var eff = ProgressionSystem.ComputeEffectiveItemStats(def, lv, upLv);
+
+                string rarityLabel = def.Rarity switch
+                {
+                    "epic" => "★ ÉQUIPEMENT ÉPIQUE OBTENU !",
+                    "rare" => "✦ ÉQUIPEMENT RARE OBTENU !",
+                    _ => "🎁 NOUVEL ÉQUIPEMENT OBTENU !",
+                };
+                string rarityHex = def.Rarity switch
+                {
+                    "epic" => "#9333ea",
+                    "rare" => "#2563eb",
+                    _ => ColGoldDeep,
+                };
+
+                _lootBannerIcon.Texture = ResolveEquipIconTexture(def.Id, def.Slot);
+                _lootBannerHeader.Text = rarityLabel;
+                _lootBannerHeader.AddThemeColorOverride("font_color", Hex(rarityHex));
+                _lootBannerTitle.Text = $"{def.Name}  (Niv. {lv})";
+                _lootBannerTitle.AddThemeColorOverride("font_color", Hex(rarityHex));
+                _lootBannerStats.Text = $"ATQ +{eff.Atk}   •   MAG +{eff.Mag}   •   DÉF +{eff.Def}   •   PV +{eff.Hp}";
+                _lootBannerPanel.AddThemeStyleboxOverride("panel", MakeParchmentBox(14, 12, "#fff9e6", rarityHex, 3, 0.98f));
+                _lootBannerTimer = 3.8f;
+            }
+            else if (ev.Type == "level_up")
+            {
+                _levelUpBannerTitle.Text = $"★  NIVEAU {(int)ev.Value} ATTEINT !  ★";
+                _levelUpBannerSub.Text = $"PV & PM restaurés  •  ATQ {s.Player.Stats.Atk}  •  MAG {s.Player.Stats.Mag}  •  DÉF {s.Player.Stats.Def}";
+                _levelUpBannerTimer = 3.4f;
+            }
+        }
+    }
+
+    private void UpdateCelebrationBanners(float dt)
+    {
+        if (_lootBannerTimer > 0f)
+        {
+            _lootBannerTimer -= dt;
+            _lootBannerPanel.Visible = true;
+            float fade = Mathf.Clamp(_lootBannerTimer / 0.45f, 0f, 1f);
+            _lootBannerPanel.Modulate = new Color(1f, 1f, 1f, fade);
+        }
+        else
+        {
+            _lootBannerPanel.Visible = false;
+        }
+
+        if (_levelUpBannerTimer > 0f)
+        {
+            _levelUpBannerTimer -= dt;
+            _levelUpBannerPanel.Visible = true;
+            float fade = Mathf.Clamp(_levelUpBannerTimer / 0.45f, 0f, 1f);
+            _levelUpBannerPanel.Modulate = new Color(1f, 1f, 1f, fade);
+        }
+        else
+        {
+            _levelUpBannerPanel.Visible = false;
+        }
     }
 
     private void SyncDungeonMistOverlay(GameState s)
@@ -1193,6 +1331,30 @@ public partial class UiController : CanvasLayer
         statPanel.AddChild(stRow);
         _modalBody.AddChild(statPanel);
 
+        // Identify the Best Weapon in the player's inventory & currently equipped weapon stats
+        string? bestWeaponId = null;
+        double bestWeaponScore = double.MinValue;
+        EquipmentStatBonusesDef? equippedWeaponEff = null;
+        if (p.Equipped.TryGetValue("weapon", out string? curWepId)
+            && !string.IsNullOrEmpty(curWepId)
+            && p.Inventory.TryGetValue(curWepId, out var curWepOwned)
+            && _engine.Db.Equipment.TryGetValue(curWepId, out var curWepDef))
+        {
+            equippedWeaponEff = ProgressionSystem.ComputeEffectiveItemStats(curWepDef, curWepOwned.Level, curWepOwned.UpgradeLevel);
+        }
+
+        foreach (var owned in p.Inventory.Values)
+        {
+            if (!_engine.Db.Equipment.TryGetValue(owned.Id, out var def) || def.Slot != "weapon") continue;
+            var eff = ProgressionSystem.ComputeEffectiveItemStats(def, owned.Level, owned.UpgradeLevel);
+            double score = eff.Atk * 1.15 + eff.Mag * 1.0 + eff.Def * 0.5 + eff.Hp * 0.15 + eff.CritChance * 100.0;
+            if (score > bestWeaponScore)
+            {
+                bestWeaponScore = score;
+                bestWeaponId = owned.Id;
+            }
+        }
+
         // Equipment Grid
         _modalBody.AddChild(MakeInkLabel("Équipements possédés", 17, ColWoodBase));
         var grid = new GridContainer { Columns = 2 };
@@ -1200,15 +1362,22 @@ public partial class UiController : CanvasLayer
         grid.AddThemeConstantOverride("v_separation", 8);
         _modalBody.AddChild(grid);
 
-        foreach (var owned in p.Inventory.Values.OrderBy(i => i.Id))
+        foreach (var owned in p.Inventory.Values
+            .OrderByDescending(i => i.Id == bestWeaponId)
+            .ThenBy(i => i.Id))
         {
             if (!_engine.Db.Equipment.TryGetValue(owned.Id, out var def)) continue;
             bool equipped = p.Equipped.TryGetValue(def.Slot, out string? eqId) && eqId == def.Id;
+            bool isBestWeapon = def.Slot == "weapon" && owned.Id == bestWeaponId;
             var eff = ProgressionSystem.ComputeEffectiveItemStats(def, owned.Level, owned.UpgradeLevel);
 
             string rarityCol = def.Rarity switch { "epic" => "#9333ea", "rare" => "#2573d9", _ => "#6f7c8a" };
+            string borderCol = isBestWeapon ? "#d97706" : (equipped ? ColGoldDeep : rarityCol);
+            string bgCol = isBestWeapon ? "#fff3c4" : (equipped ? "#fff6d1" : ColParchBase);
+            int borderW = (isBestWeapon || equipped) ? 3 : 2;
+
             var card = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-            card.AddThemeStyleboxOverride("panel", MakeParchmentBox(10, 8, equipped ? "#fff6d1" : ColParchBase, equipped ? ColGoldDeep : rarityCol, equipped ? 3 : 2));
+            card.AddThemeStyleboxOverride("panel", MakeParchmentBox(10, 8, bgCol, borderCol, borderW));
 
             var h = new HBoxContainer();
             h.AddThemeConstantOverride("separation", 10);
@@ -1224,8 +1393,30 @@ public partial class UiController : CanvasLayer
 
             var infoV = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             string forgeTag = owned.UpgradeLevel > 0 ? $" +{owned.UpgradeLevel}" : "";
-            infoV.AddChild(MakeInkLabel($"{def.Name}{forgeTag}  (N.{owned.Level})", 14, rarityCol));
+            var titleRow = new HBoxContainer();
+            titleRow.AddThemeConstantOverride("separation", 6);
+            titleRow.AddChild(MakeInkLabel($"{def.Name}{forgeTag}  (N.{owned.Level})", 14, rarityCol));
+            if (isBestWeapon)
+            {
+                var bestPill = new PanelContainer();
+                bestPill.AddThemeStyleboxOverride("panel", MakeWoodBox(6, 2, "#b45309", ColGoldBright, 1));
+                bestPill.AddChild(MakeInkLabel("★ MEILLEURE ARME", 10, ColGoldBright));
+                titleRow.AddChild(bestPill);
+            }
+            infoV.AddChild(titleRow);
             infoV.AddChild(MakeInkLabel($"ATQ +{eff.Atk}  MAG +{eff.Mag}  DÉF +{eff.Def}  PV +{eff.Hp}", 11, ColInkSoft));
+
+            if (def.Slot == "weapon" && !equipped && equippedWeaponEff != null)
+            {
+                int dAtk = eff.Atk - equippedWeaponEff.Atk;
+                int dMag = eff.Mag - equippedWeaponEff.Mag;
+                if (dAtk > 0 || dMag > 0)
+                {
+                    string dAtkStr = dAtk >= 0 ? $"+{dAtk} ATQ" : $"{dAtk} ATQ";
+                    string dMagStr = dMag >= 0 ? $"+{dMag} MAG" : $"{dMag} MAG";
+                    infoV.AddChild(MakeInkLabel($"▲ Gain vs équipée : {dAtkStr}  •  {dMagStr}", 11, "#15803d"));
+                }
+            }
             h.AddChild(infoV);
 
             string itemId = def.Id;
@@ -1247,8 +1438,9 @@ public partial class UiController : CanvasLayer
             grid.AddChild(card);
         }
 
-        // Spell Upgrades Section
-        _modalBody.AddChild(MakeInkLabel("Amélioration des Sorts (Grimoire)", 17, ColWoodBase));
+        // Grimoire Inspection Section (Read-only in Inventory — upgrades reserved exclusively for the Forge/Sanctuary!)
+        _modalBody.AddChild(MakeInkLabel("Grimoire des Sorts (Consultation)", 17, ColWoodBase));
+        _modalBody.AddChild(MakeInkLabel("💡 Pour améliorer vos sorts ou forger vos armes, rendez-vous à la Forge & Sanctuaire de Kit-Chat à Miaou-bourg.", 12, ColInkSoft));
         var spGrid = new GridContainer { Columns = 2 };
         spGrid.AddThemeConstantOverride("h_separation", 10);
         spGrid.AddThemeConstantOverride("v_separation", 8);
@@ -1258,8 +1450,6 @@ public partial class UiController : CanvasLayer
         {
             if (!_engine.Db.Spells.TryGetValue(sid, out var def)) continue;
             int lv = p.SpellLevels.TryGetValue(sid, out int l) ? l : 1;
-            int cost = _engine.Db.GetSpellUpgradeCost(sid, lv);
-            bool maxed = lv >= def.MaxLevel;
 
             var card = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             card.AddThemeStyleboxOverride("panel", MakeParchmentBox(10, 8, ColParchBase, ColWoodBase, 2));
@@ -1268,15 +1458,10 @@ public partial class UiController : CanvasLayer
             card.AddChild(h);
 
             var v = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-            v.AddChild(MakeInkLabel($"{def.Name} — Niv. {lv}/{def.MaxLevel}", 13, ColInk));
+            v.AddChild(MakeInkLabel($"{def.Name} — Niv. {lv}/{def.MaxLevel}  ({def.MpCost} PM)", 13, ColInk));
             v.AddChild(MakeInkLabel(def.ShortDesc, 11, ColInkSoft));
             h.AddChild(v);
 
-            string capId = sid;
-            var upBtn = maxed ? MakeWoodButton("MAX", 12, 92, 32) : MakeGoldButton($"{cost} Or", 12, 92, 32);
-            upBtn.Disabled = maxed || p.Gold < cost;
-            upBtn.Pressed += () => { _engine.UpgradeSpell(capId); _renderedModalKey = ""; };
-            h.AddChild(upBtn);
             spGrid.AddChild(card);
         }
     }
@@ -1284,7 +1469,7 @@ public partial class UiController : CanvasLayer
     private void BuildForgeModal()
     {
         var p = _engine.State.Player;
-        _modalTitle.Text = $"⚒  Forge de Kit-Chat — Votre Or : {p.Gold}";
+        _modalTitle.Text = $"⚒  Forge & Sanctuaire de Kit-Chat — Votre Or : {p.Gold}";
 
         // Mystery Chest Banner
         var gachaCard = new PanelContainer();
@@ -1341,6 +1526,39 @@ public partial class UiController : CanvasLayer
             btn.Pressed += () => { _engine.ForgeUpgrade(capId); _renderedModalKey = ""; };
             h.AddChild(btn);
             grid.AddChild(card);
+        }
+
+        // Spell Sanctuary Upgrades (reserved to the Forge/Sanctuary interface!)
+        _modalBody.AddChild(MakeInkLabel("✨ Sanctuaire des Sorts — Améliorer votre Grimoire", 17, ColWoodBase));
+        var spGrid = new GridContainer { Columns = 2 };
+        spGrid.AddThemeConstantOverride("h_separation", 10);
+        spGrid.AddThemeConstantOverride("v_separation", 8);
+        _modalBody.AddChild(spGrid);
+
+        foreach (string sid in GameConstants.AllSpellIds)
+        {
+            if (!_engine.Db.Spells.TryGetValue(sid, out var def)) continue;
+            int lv = p.SpellLevels.TryGetValue(sid, out int l) ? l : 1;
+            int cost = _engine.Db.GetSpellUpgradeCost(sid, lv);
+            bool maxed = lv >= def.MaxLevel;
+
+            var card = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            card.AddThemeStyleboxOverride("panel", MakeParchmentBox(10, 8, ColParchBase, ColWoodBase, 2));
+            var h = new HBoxContainer();
+            h.AddThemeConstantOverride("separation", 8);
+            card.AddChild(h);
+
+            var v = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            v.AddChild(MakeInkLabel($"{def.Name} — Niv. {lv}/{def.MaxLevel}", 13, ColInk));
+            v.AddChild(MakeInkLabel(def.ShortDesc, 11, ColInkSoft));
+            h.AddChild(v);
+
+            string capId = sid;
+            var upBtn = maxed ? MakeWoodButton("MAX", 12, 92, 32) : MakeGoldButton($"{cost} Or", 12, 92, 32);
+            upBtn.Disabled = maxed || p.Gold < cost;
+            upBtn.Pressed += () => { _engine.UpgradeSpell(capId); _renderedModalKey = ""; };
+            h.AddChild(upBtn);
+            spGrid.AddChild(card);
         }
     }
 
