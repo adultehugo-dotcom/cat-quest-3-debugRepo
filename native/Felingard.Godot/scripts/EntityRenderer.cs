@@ -1009,31 +1009,35 @@ public partial class EntityRenderer : Node3D
         string lower = capeId.ToLowerInvariant();
         if (lower.Contains("dragon"))
         {
-            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#991b1b");
+            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#8c1b1b");
             _heroCapeMaterial.EmissionEnabled = true;
-            _heroCapeMaterial.Emission = Color.FromHtml("#f97316");
-            _heroCapeMaterial.EmissionEnergyMultiplier = 0.38f;
-            _heroCapeMaterial.Roughness = 0.62f;
+            _heroCapeMaterial.Emission = Color.FromHtml("#ea580c");
+            _heroCapeMaterial.EmissionEnergyMultiplier = 0.18f;
+            _heroCapeMaterial.Backlight = new Color(0.38f, 0.12f, 0.05f);
+            _heroCapeMaterial.Roughness = 0.72f;
         }
         else if (lower.Contains("star") || lower.Contains("arcane"))
         {
-            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#312e81");
+            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#2b2973");
             _heroCapeMaterial.EmissionEnabled = true;
             _heroCapeMaterial.Emission = Color.FromHtml("#38bdf8");
-            _heroCapeMaterial.EmissionEnergyMultiplier = 0.45f;
-            _heroCapeMaterial.Roughness = 0.58f;
+            _heroCapeMaterial.EmissionEnergyMultiplier = 0.22f;
+            _heroCapeMaterial.Backlight = new Color(0.10f, 0.22f, 0.38f);
+            _heroCapeMaterial.Roughness = 0.68f;
         }
         else if (lower.Contains("knight") || lower.Contains("royal"))
         {
             _heroCapeMaterial.AlbedoColor = Color.FromHtml("#1e3a8a");
             _heroCapeMaterial.EmissionEnabled = false;
-            _heroCapeMaterial.Roughness = 0.72f;
+            _heroCapeMaterial.Backlight = new Color(0.08f, 0.16f, 0.34f);
+            _heroCapeMaterial.Roughness = 0.76f;
         }
         else
         {
-            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#b91c1c");
+            _heroCapeMaterial.AlbedoColor = Color.FromHtml("#a82020");
             _heroCapeMaterial.EmissionEnabled = false;
-            _heroCapeMaterial.Roughness = 0.78f;
+            _heroCapeMaterial.Backlight = new Color(0.32f, 0.08f, 0.06f);
+            _heroCapeMaterial.Roughness = 0.80f;
         }
     }
 

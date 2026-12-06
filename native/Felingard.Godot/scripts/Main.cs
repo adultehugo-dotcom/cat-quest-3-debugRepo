@@ -240,10 +240,10 @@ public partial class Main : Node3D
         ApplyLightingAndEnvironment(isOverworld);
         UpdateCamera(dt, snapCamera);
 
-        _worldRenderer.SyncZone(_engine.State, _engine.Db, _weather, dt);
+        _shipRenderer.Sync(_engine.State, _weather, dt);
+        _worldRenderer.SyncZone(_engine.State, _engine.Db, _weather, _shipRenderer, dt);
         _underwaterRenderer.Sync(_engine.State, _weather, dt);
         _wildlifeRenderer.Sync(_engine.State, _weather, _options.WildlifeMultiplier, dt);
-        _shipRenderer.Sync(_engine.State, _weather, dt);
         _entityRenderer.Sync(_engine.State, _engine.Db, _weather, dt);
         _effectsRenderer.SpawnEventVfx(events);
         _effectsRenderer.Sync(_engine.State, _engine.Db, dt);
@@ -274,9 +274,10 @@ public partial class Main : Node3D
 
         if (s.Ship.IsSailing)
         {
-            float leadX = Mathf.Clamp((float)s.Ship.Vx * 0.36f, -5.2f, 5.2f);
-            float leadZ = Mathf.Clamp((float)s.Ship.Vz * 0.36f, -5.2f, 5.2f);
-            return new Vector3((float)s.Ship.X + leadX, 0.95f + (float)s.Ship.BobY * 0.35f, (float)s.Ship.Z + leadZ);
+            float leadX = Mathf.Clamp((float)s.Ship.Vx * 0.38f, -5.4f, 5.4f);
+            float leadZ = Mathf.Clamp((float)s.Ship.Vz * 0.38f, -5.4f, 5.4f);
+            // Horizon-stabilized vertical tracking (gentle 0.22 bob coupling avoids seasick camera bounce)
+            return new Vector3((float)s.Ship.X + leadX, 0.95f + (float)s.Ship.BobY * 0.22f, (float)s.Ship.Z + leadZ);
         }
 
         return new Vector3((float)s.Player.X, (float)s.Player.ElevationY + 0.5f, (float)s.Player.Z - 0.8f);
@@ -292,7 +293,8 @@ public partial class Main : Node3D
             SkyHorizonColor = Color.FromHtml("#a3defa"),
             GroundBottomColor = Color.FromHtml("#072e54"),
             GroundHorizonColor = Color.FromHtml("#29bab5"),
-            SunAngleMax = 28f,
+            SunAngleMax = 24f,
+            SunCurve = 0.08f,
         };
 
         var env = new global::Godot.Environment
@@ -302,32 +304,34 @@ public partial class Main : Node3D
             Sky = new Sky { SkyMaterial = _skyMat },
             AmbientLightSource = global::Godot.Environment.AmbientSource.Color,
             AmbientLightColor = Color.FromHtml("#f0e4d0"),
-            AmbientLightEnergy = 0.30f,
-            AmbientLightSkyContribution = _isForwardPlus ? 0.16f : 0.0f,
+            AmbientLightEnergy = 0.32f,
+            AmbientLightSkyContribution = _isForwardPlus ? 0.34f : 0.0f,
             FogEnabled = true,
             FogLightColor = Color.FromHtml("#3f8cb3"),
-            FogDensity = 0.0020f,
+            FogDensity = 0.0018f,
+            FogAerialPerspective = _isForwardPlus ? 0.42f : 0.20f,
             TonemapMode = global::Godot.Environment.ToneMapper.Filmic,
-            TonemapExposure = _isForwardPlus ? 0.94f : 0.92f,
+            TonemapExposure = _isForwardPlus ? 0.96f : 0.93f,
             AdjustmentEnabled = true,
-            AdjustmentSaturation = 1.12f,
-            AdjustmentContrast = 1.07f,
+            // Natural cinematic realism: rich but believable colors without artificial oversaturation
+            AdjustmentSaturation = 1.03f,
+            AdjustmentContrast = 1.04f,
             GlowEnabled = true,
-            GlowIntensity = 0.24f,
-            GlowBloom = 0.08f,
-            GlowHdrThreshold = 1.24f,
+            GlowIntensity = 0.16f,
+            GlowBloom = 0.03f,
+            GlowHdrThreshold = 1.38f,
             SsaoEnabled = _isForwardPlus,
-            SsaoRadius = 0.85f,
-            SsaoIntensity = 1.35f,
+            SsaoRadius = 0.95f,
+            SsaoIntensity = 1.25f,
             SsilEnabled = _isForwardPlus,
-            SsilRadius = 2.2f,
-            SsilIntensity = 0.60f,
+            SsilRadius = 2.4f,
+            SsilIntensity = 0.55f,
             SsrEnabled = _isForwardPlus,
-            SsrMaxSteps = 48,
+            SsrMaxSteps = 56,
             SsrFadeIn = 0.15f,
             SsrFadeOut = 2.0f,
             VolumetricFogEnabled = _isForwardPlus,
-            VolumetricFogDensity = 0.0038f,
+            VolumetricFogDensity = 0.0032f,
             VolumetricFogAlbedo = Color.FromHtml("#9ed8f5"),
         };
         _worldEnv = new WorldEnvironment { Name = "WorldEnvironment", Environment = env };
@@ -336,13 +340,13 @@ public partial class Main : Node3D
         _sunLight = new DirectionalLight3D
         {
             Name = "SunLight",
-            LightColor = Color.FromHtml("#fff0d4"),
-            LightEnergy = 1.08f,
+            LightColor = Color.FromHtml("#fff2db"),
+            LightEnergy = 1.06f,
             ShadowEnabled = true,
-            ShadowBias = _isForwardPlus ? 0.035f : 0.06f,
-            ShadowNormalBias = _isForwardPlus ? 1.4f : 1.0f,
-            ShadowBlur = _isForwardPlus ? 1.15f : 1.8f,
-            LightAngularDistance = _isForwardPlus ? 0.45f : 0.0f,
+            ShadowBias = _isForwardPlus ? 0.032f : 0.06f,
+            ShadowNormalBias = _isForwardPlus ? 1.35f : 1.0f,
+            ShadowBlur = _isForwardPlus ? 1.10f : 1.8f,
+            LightAngularDistance = _isForwardPlus ? 0.50f : 0.0f,
             DirectionalShadowMode = _isForwardPlus
                 ? DirectionalLight3D.ShadowMode.Parallel4Splits
                 : DirectionalLight3D.ShadowMode.Parallel2Splits,
@@ -350,7 +354,7 @@ public partial class Main : Node3D
             DirectionalShadowSplit2 = 0.22f,
             DirectionalShadowSplit3 = 0.50f,
             DirectionalShadowBlendSplits = _isForwardPlus,
-            DirectionalShadowMaxDistance = _isForwardPlus ? 95f : 110f,
+            DirectionalShadowMaxDistance = _isForwardPlus ? 105f : 115f,
             RotationDegrees = new Vector3(-54f, 30f, 0f),
         };
         AddChild(_sunLight);
@@ -379,15 +383,15 @@ public partial class Main : Node3D
         {
             env.BackgroundMode = global::Godot.Environment.BGMode.Sky;
             env.AmbientLightSource = global::Godot.Environment.AmbientSource.Color;
-            env.AmbientLightSkyContribution = _isForwardPlus ? 0.16f : 0.0f;
+            env.AmbientLightSkyContribution = _isForwardPlus ? 0.34f : 0.0f;
             _skyMat.SkyTopColor = _weather.SkyTopColor;
             _skyMat.SkyHorizonColor = _weather.SkyHorizonColor;
             _skyMat.GroundHorizonColor = _weather.WaterMid;
             _skyMat.GroundBottomColor = _weather.WaterDeep;
 
             env.AmbientLightColor = _weather.AmbientColor;
-            env.AmbientLightEnergy = Mathf.Clamp(_weather.AmbientEnergy, 0.20f, 0.44f);
-            env.TonemapExposure = _isForwardPlus ? 0.92f : 0.88f;
+            env.AmbientLightEnergy = Mathf.Clamp(_weather.AmbientEnergy, 0.22f, 0.42f);
+            env.TonemapExposure = _isForwardPlus ? 0.95f : 0.90f;
             env.FogEnabled = true;
             env.FogLightColor = _weather.FogColor;
             env.FogDensity = _weather.FogDensity;
@@ -396,7 +400,7 @@ public partial class Main : Node3D
             {
                 env.VolumetricFogEnabled = true;
                 env.VolumetricFogAlbedo = _weather.FogColor;
-                env.VolumetricFogDensity = 0.0028f + _weather.FogIntensity * 0.014f + _weather.StormIntensity * 0.0085f;
+                env.VolumetricFogDensity = 0.0024f + _weather.FogIntensity * 0.013f + _weather.StormIntensity * 0.0080f;
             }
 
             _sunLight.LightColor = _weather.SunColor;

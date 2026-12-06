@@ -118,7 +118,7 @@ public partial class WorldRenderer : Node3D
         BuildOverworld();
     }
 
-    public void SyncZone(GameState state, GameDatabase db, WeatherController weather, float dt)
+    public void SyncZone(GameState state, GameDatabase db, WeatherController weather, ShipRenderer shipRenderer, float dt)
     {
         _time += dt;
 
@@ -132,11 +132,12 @@ public partial class WorldRenderer : Node3D
                 RebuildDungeon(state.ZoneId);
         }
 
-        // Update animated crystalline ocean uniforms from WeatherController + live galleon hull/wake state
+        // Update animated crystalline ocean uniforms from WeatherController + live galleon hull & trajectory wake state
         if (_oceanMat != null && _overworldRoot.Visible)
         {
             var s = state.Ship;
-            float wakeState = (s.IsSailing || s.Transition != null) ? Mathf.Max(0.12f, (float)s.WakeIntensity) : 0.05f;
+            // True physics-driven wake intensity: 0 when stationary, rises smoothly with speed
+            float wakeState = Mathf.Clamp((float)s.WakeIntensity, 0f, 1f);
             _oceanMat.SetShaderParameter("u_time", _time);
             _oceanMat.SetShaderParameter("u_wave_amp", weather.WaveAmplitude);
             _oceanMat.SetShaderParameter("u_shallow_color", weather.WaterShallow);
@@ -147,6 +148,9 @@ public partial class WorldRenderer : Node3D
             _oceanMat.SetShaderParameter("u_sun_color", weather.SunColor);
             _oceanMat.SetShaderParameter("u_sun_dir", weather.SunDirection);
             _oceanMat.SetShaderParameter("u_ship_state", new Vector4((float)s.X, (float)s.Z, (float)s.Angle, wakeState));
+            _oceanMat.SetShaderParameter("u_ship_vel", new Vector2((float)s.Vx, (float)s.Vz));
+            _oceanMat.SetShaderParameter("u_wake_node_count", shipRenderer.ActiveWakeNodeCount);
+            _oceanMat.SetShaderParameter("u_wake_nodes", shipRenderer.ShaderWakeArray);
         }
 
         // Update progressive rain ground wetness on all island terrain meshes

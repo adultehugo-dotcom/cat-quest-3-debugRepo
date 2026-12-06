@@ -6,14 +6,17 @@ using Godot;
 namespace Felingard.Godot;
 
 /// <summary>
-/// Renders the enlarged Grand Realistic Galleon (~9.4m) with:
+/// Renders the Grand Realistic Galleon (~9.4m) with:
 /// - Poly Haven CC0 wooden sailing ship (galleon_pinnace.gltf) or upgraded multi-mast galleon fallback
+/// - Anisotropic weathered wood shader (ship_wood.gdshader) & woven translucent sail canvas shader (sail_fabric.gdshader)
 /// - 4 real-time Verlet physical cloth simulations:
 ///   1) Grand-Voile (Mainsail 15x15 = 225 particles, 1204 constraints)
 ///   2) Hunier (Topsail 13x11 = 143 particles, 742 constraints)
 ///   3) Misaine (Foresail 13x13 = 169 particles, 888 constraints)
 ///   4) Pavillon (Pennant 12x5 = 60 particles, 273 constraints)
-/// - 3D sculpted curling Kelvin bow-wave crests + persistent curved V-shaped foam wake trail + heavy crashing bow spray
+/// - Trajectory-driven persistent world-space hydrodynamic wake buffer (24 nodes) fed directly into ocean_water.gdshader
+///   (zero artificial painted cylinders or ribbons!)
+/// - Fine physically lit bow sea-spray mist droplets triggered by wave-crest impacts
 /// - Swinging pendular stern lantern + raised quarterdeck helm wheel
 /// </summary>
 public partial class ShipRenderer : Node3D
@@ -33,39 +36,57 @@ public partial class ShipRenderer : Node3D
     private Node3D _lanternPivot = null!;
     private Node3D _helmWheel = null!;
 
-    // 3D sculpted curling Kelvin bow-wave crests flanking port & starboard bow
+    private ShaderMaterial? _darkOakShaderMat;
+    private ShaderMaterial? _sailCanvasShaderMat;
+    private ShaderMaterial? _pennantShaderMat;
+
+    // 3D sculpted translucent Kelvin bow-wave water lip flanking port & starboard bow
     private Node3D _bowWaveRoot = null!;
     private MeshInstance3D _portBowWaveCrest = null!;
     private MeshInstance3D _stbdBowWaveCrest = null!;
     private StandardMaterial3D _bowWaveMat = null!;
 
-    // Persistent world-space curved foam wake ribbons (left & right stern trails)
-    private const int WakeRibbonCount = 34;
-    private readonly WakeDrop[] _wakeDrops = new WakeDrop[WakeRibbonCount];
-    private int _wakeCursor;
-    private float _wakeSpawnAccum;
+    // Trajectory-driven persistent wake ring buffer (fed directly to ocean_water.gdshader)
+    public const int MaxWakeTrailNodes = 24;
+    private readonly WakeTrailNode[] _wakeTrail = new WakeTrailNode[MaxWakeTrailNodes];
+    private readonly global::Godot.Collections.Array<Vector4> _shaderWakeArray = new();
+    private Vector2 _lastRecordedWakePos;
+    private bool _hasRecordedWakePos;
 
-    private struct WakeDrop
+    private struct WakeTrailNode
     {
-        public MeshInstance3D Mesh;
-        public StandardMaterial3D Mat;
+        public Vector2 WorldPosXZ;
+        public float HeadingRad;
+        public float InitialStrength;
         public float Age;
         public float MaxAge;
-        public float BaseScale;
+        public bool Active;
     }
 
-    // Crashing bow spray droplets
+    public int ActiveWakeNodeCount { get; private set; }
+    public global::Godot.Collections.Array<Vector4> ShaderWakeArray => _shaderWakeArray;
+
+    // Fine physically lit bow spray mist droplets
     private MultiMeshInstance3D _sprayMesh = null!;
     private MultiMesh _sprayMm = null!;
-    private const int SprayCount = 36;
+    private StandardMaterial3D _sprayMat = null!;
+    private const int SprayCount = 64;
     private readonly float[] _sprayPhases = new float[SprayCount];
+    private readonly Vector3[] _sprayRandoms = new Vector3[SprayCount];
 
     private MeshInstance3D _disembarkRing = null!;
     private float _time;
     private double _lastShipSpeed;
+    private float _smoothedPitch;
+    private float _smoothedRoll;
+    private float _smoothedHeave;
+    private float _smoothedTurnBank;
 
     public void Initialize()
     {
+        for (int i = 0; i < MaxWakeTrailNodes; i++)
+            _shaderWakeArray.Add(Vector4.Zero);
+
         _shipRoot = new Node3D { Name = "GrandGalleonRoot" };
         AddChild(_shipRoot);
 
@@ -78,18 +99,32 @@ public partial class ShipRenderer : Node3D
             targetSize: 9.4f,
             fitByMaxHorizontalSpan: true,
             yawOffsetDeg: 180f,
-            yOffset: -0.30f,
+            yOffset: -0.32f,
             castShadow: true,
             hardenVisibility: true);
 
         bool usingWebShip = webShip != null;
         if (webShip != null)
         {
-            // Hide frozen static sails from the GLTF so our 4 real-time Verlet physical cloth sails take over cleanly!
+            // Hide static GLTF sails so our 4 real-time Verlet physical cloth sails take over cleanly,
+            // and refine hull material roughness so wood responds naturally to sunlight
             foreach (var mi in webShip.Meshes)
             {
                 if (mi.Name.ToString().Contains("sail", StringComparison.OrdinalIgnoreCase))
+                {
                     mi.Visible = false;
+                }
+                else if (mi.Mesh != null)
+                {
+                    for (int s = 0; s < mi.Mesh.GetSurfaceCount(); s++)
+                    {
+                        if (mi.Mesh.SurfaceGetMaterial(s) is StandardMaterial3D sm)
+                        {
+                            sm.Roughness = Mathf.Clamp(sm.Roughness, 0.46f, 0.78f);
+                            sm.Metallic = Mathf.Min(sm.Metallic, 0.15f);
+                        }
+                    }
+                }
             }
             _hullPivot.AddChild(webShip.Wrapper);
         }
@@ -110,19 +145,18 @@ public partial class ShipRenderer : Node3D
         BuildGalleonSuperstructureAndVerletSails(usingWebShip);
         BuildSwingingSternLantern();
         BuildSculpted3DBowWaves();
-        BuildPersistentFoamWake();
         BuildBowSpray();
 
-        // Glowing disembark target ring on nearby sandy beach
+        // Subtle natural disembark target ring on nearby sandy beach
         _disembarkRing = new MeshInstance3D
         {
-            Mesh = new TorusMesh { InnerRadius = 1.05f, OuterRadius = 1.28f, Rings = 24, RingSegments = 8 },
+            Mesh = new TorusMesh { InnerRadius = 1.05f, OuterRadius = 1.24f, Rings = 28, RingSegments = 8 },
             MaterialOverride = new StandardMaterial3D
             {
-                AlbedoColor = Color.FromHtml("#4ade80"),
+                AlbedoColor = new Color(0.32f, 0.85f, 0.62f, 0.72f),
                 EmissionEnabled = true,
-                Emission = Color.FromHtml("#22c55e"),
-                EmissionEnergyMultiplier = 2.1f,
+                Emission = Color.FromHtml("#10b981"),
+                EmissionEnergyMultiplier = 1.15f,
                 Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             },
             Visible = false,
@@ -133,44 +167,87 @@ public partial class ShipRenderer : Node3D
 
     private void BuildGalleonSuperstructureAndVerletSails(bool usingWebShip)
     {
-        var darkOakMat = new StandardMaterial3D
+        var woodShader = GlbHelper.LoadShader("res://shaders/ship_wood.gdshader");
+        Material darkOakMat;
+        if (woodShader != null)
         {
-            AlbedoColor = Color.FromHtml("#4a2f1d"),
-            Roughness = 0.78f,
-        };
+            _darkOakShaderMat = new ShaderMaterial { Shader = woodShader };
+            _darkOakShaderMat.SetShaderParameter("u_base_wood_color", Color.FromHtml("#4e311d"));
+            _darkOakShaderMat.SetShaderParameter("u_grain_dark_color", Color.FromHtml("#2b190d"));
+            _darkOakShaderMat.SetShaderParameter("u_weather_tint", Color.FromHtml("#5c5349"));
+            _darkOakShaderMat.SetShaderParameter("u_base_roughness", 0.62f);
+            _darkOakShaderMat.SetShaderParameter("u_weathering", 0.36f);
+            darkOakMat = _darkOakShaderMat;
+        }
+        else
+        {
+            darkOakMat = new StandardMaterial3D
+            {
+                AlbedoColor = Color.FromHtml("#4a2f1d"),
+                Roughness = 0.68f,
+            };
+        }
+
+        // Weathered naval bronze/brass with realistic metallic sheen and subtle patina roughness
         var brassMat = new StandardMaterial3D
         {
-            AlbedoColor = Color.FromHtml("#c79b42"),
-            Metallic = 0.72f,
-            Roughness = 0.34f,
+            AlbedoColor = Color.FromHtml("#b88e3e"),
+            Metallic = 0.82f,
+            Roughness = 0.32f,
         };
-        var canvasMat = new StandardMaterial3D
+
+        var sailShader = GlbHelper.LoadShader("res://shaders/sail_fabric.gdshader");
+        Material canvasMat;
+        Material pennantMat;
+        if (sailShader != null)
         {
-            AlbedoColor = Color.FromHtml("#f5ecd8"),
-            Roughness = 0.84f,
-            Metallic = 0.02f,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-            RimEnabled = true,
-            Rim = 0.26f,
-            RimTint = 0.30f,
-        };
-        var pennantMat = new StandardMaterial3D
+            _sailCanvasShaderMat = new ShaderMaterial { Shader = sailShader };
+            _sailCanvasShaderMat.SetShaderParameter("u_albedo_color", Color.FromHtml("#f3ead8"));
+            _sailCanvasShaderMat.SetShaderParameter("u_seam_color", Color.FromHtml("#cbbda2"));
+            _sailCanvasShaderMat.SetShaderParameter("u_backlight_tint", Color.FromHtml("#6e5e44"));
+            _sailCanvasShaderMat.SetShaderParameter("u_weave_scale", 52.0f);
+            _sailCanvasShaderMat.SetShaderParameter("u_panel_count", 7.0f);
+            _sailCanvasShaderMat.SetShaderParameter("u_roughness", 0.82f);
+            _sailCanvasShaderMat.SetShaderParameter("u_weathering", 0.28f);
+            canvasMat = _sailCanvasShaderMat;
+
+            _pennantShaderMat = new ShaderMaterial { Shader = sailShader };
+            _pennantShaderMat.SetShaderParameter("u_albedo_color", Color.FromHtml("#b52424"));
+            _pennantShaderMat.SetShaderParameter("u_seam_color", Color.FromHtml("#7d1616"));
+            _pennantShaderMat.SetShaderParameter("u_backlight_tint", Color.FromHtml("#661414"));
+            _pennantShaderMat.SetShaderParameter("u_weave_scale", 38.0f);
+            _pennantShaderMat.SetShaderParameter("u_panel_count", 2.0f);
+            _pennantShaderMat.SetShaderParameter("u_roughness", 0.74f);
+            _pennantShaderMat.SetShaderParameter("u_weathering", 0.22f);
+            pennantMat = _pennantShaderMat;
+        }
+        else
         {
-            AlbedoColor = Color.FromHtml("#c82828"),
-            EmissionEnabled = true,
-            Emission = Color.FromHtml("#991b1b"),
-            EmissionEnergyMultiplier = 0.24f,
-            Roughness = 0.68f,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-            RimEnabled = true,
-            Rim = 0.32f,
-        };
+            canvasMat = new StandardMaterial3D
+            {
+                AlbedoColor = Color.FromHtml("#f3ead8"),
+                Roughness = 0.82f,
+                Metallic = 0.0f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                RimEnabled = true,
+                Rim = 0.22f,
+                RimTint = 0.25f,
+            };
+            pennantMat = new StandardMaterial3D
+            {
+                AlbedoColor = Color.FromHtml("#b52424"),
+                Roughness = 0.74f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                RimEnabled = true,
+                Rim = 0.26f,
+            };
+        }
 
         // Raised quarterdeck helm wheel right in front of the cat captain (aft Z = +0.52)
         _helmWheel = new Node3D { Position = new Vector3(0f, 1.85f, 0.52f) };
         _helmWheel.AddChild(new MeshInstance3D
         {
-            Mesh = new TorusMesh { InnerRadius = 0.30f, OuterRadius = 0.37f, Rings = 14, RingSegments = 6 },
+            Mesh = new TorusMesh { InnerRadius = 0.30f, OuterRadius = 0.37f, Rings = 16, RingSegments = 8 },
             RotationDegrees = new Vector3(90f, 0f, 0f),
             MaterialOverride = darkOakMat,
         });
@@ -178,7 +255,7 @@ public partial class ShipRenderer : Node3D
         {
             _helmWheel.AddChild(new MeshInstance3D
             {
-                Mesh = new CylinderMesh { TopRadius = 0.025f, BottomRadius = 0.025f, Height = 0.92f, RadialSegments = 6 },
+                Mesh = new CylinderMesh { TopRadius = 0.024f, BottomRadius = 0.024f, Height = 0.92f, RadialSegments = 8 },
                 RotationDegrees = new Vector3(0f, 0f, sp * 45f),
                 MaterialOverride = brassMat,
             });
@@ -194,7 +271,7 @@ public partial class ShipRenderer : Node3D
                 {
                     _hullPivot.AddChild(new MeshInstance3D
                     {
-                        Mesh = new CylinderMesh { TopRadius = 0.11f, BottomRadius = 0.15f, Height = 0.78f, RadialSegments = 8 },
+                        Mesh = new CylinderMesh { TopRadius = 0.11f, BottomRadius = 0.15f, Height = 0.78f, RadialSegments = 10 },
                         Position = new Vector3(side * 1.72f, 1.15f, cz),
                         RotationDegrees = new Vector3(0f, 0f, side * 90f),
                         MaterialOverride = brassMat,
@@ -207,13 +284,12 @@ public partial class ShipRenderer : Node3D
         _mainYardPivot = new Node3D { Position = new Vector3(0f, usingWebShip ? 4.45f : 4.15f, -0.45f) };
         _mainYardPivot.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.07f, BottomRadius = 0.09f, Height = 4.6f, RadialSegments = 8 },
+            Mesh = new CylinderMesh { TopRadius = 0.07f, BottomRadius = 0.09f, Height = 4.6f, RadialSegments = 10 },
             RotationDegrees = new Vector3(0f, 0f, 90f),
             MaterialOverride = darkOakMat,
         });
         _mainSailCloth = new ClothMeshNode3D { Name = "VerletMainsail" };
         var mainSolver = ClothVerletCore.CreateMainsailPreset();
-        // Vertical mast cylinder collider behind the sail (Z = +0.26) so backing wind never pushes cloth through the mast
         mainSolver.AddOrUpdateVerticalCylinderCollider(0, centerX: 0f, centerZ: 0.26f, radius: 0.26f);
         _mainSailCloth.InitializeWithSolver(mainSolver, canvasMat);
         _mainYardPivot.AddChild(_mainSailCloth);
@@ -223,7 +299,7 @@ public partial class ShipRenderer : Node3D
         _topYardPivot = new Node3D { Position = new Vector3(0f, usingWebShip ? 6.25f : 5.75f, -0.45f) };
         _topYardPivot.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.07f, Height = 3.45f, RadialSegments = 8 },
+            Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.07f, Height = 3.45f, RadialSegments = 10 },
             RotationDegrees = new Vector3(0f, 0f, 90f),
             MaterialOverride = darkOakMat,
         });
@@ -238,7 +314,7 @@ public partial class ShipRenderer : Node3D
         _foreYardPivot = new Node3D { Position = new Vector3(0f, usingWebShip ? 3.65f : 3.35f, -2.55f) };
         _foreYardPivot.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.07f, Height = 3.2f, RadialSegments = 8 },
+            Mesh = new CylinderMesh { TopRadius = 0.055f, BottomRadius = 0.07f, Height = 3.2f, RadialSegments = 10 },
             RotationDegrees = new Vector3(0f, 0f, 90f),
             MaterialOverride = darkOakMat,
         });
@@ -263,11 +339,9 @@ public partial class ShipRenderer : Node3D
         _bowWaveRoot = new Node3D { Name = "Sculpted3DBowWaves", Visible = false };
         _bowWaveMat = new StandardMaterial3D
         {
-            AlbedoColor = new Color(0.88f, 0.97f, 1.0f, 0.78f),
-            EmissionEnabled = true,
-            Emission = new Color(0.72f, 0.94f, 1.0f),
-            EmissionEnergyMultiplier = 0.35f,
-            Roughness = 0.18f,
+            AlbedoColor = new Color(0.84f, 0.96f, 0.99f, 0.52f),
+            Roughness = 0.12f,
+            SpecularMode = BaseMaterial3D.SpecularModeEnum.SchlickGgx,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
         };
@@ -276,16 +350,16 @@ public partial class ShipRenderer : Node3D
         _portBowWaveCrest = new MeshInstance3D
         {
             Mesh = curlingWaveMesh,
-            Position = new Vector3(-0.95f, 0.08f, -3.45f),
-            RotationDegrees = new Vector3(0f, -24f, 0f),
+            Position = new Vector3(-0.92f, 0.04f, -3.45f),
+            RotationDegrees = new Vector3(0f, -21f, 0f),
             MaterialOverride = _bowWaveMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
         _stbdBowWaveCrest = new MeshInstance3D
         {
             Mesh = curlingWaveMesh,
-            Position = new Vector3(0.95f, 0.08f, -3.45f),
-            RotationDegrees = new Vector3(0f, 24f, 0f),
+            Position = new Vector3(0.92f, 0.04f, -3.45f),
+            RotationDegrees = new Vector3(0f, 21f, 0f),
             Scale = new Vector3(-1f, 1f, 1f),
             MaterialOverride = _bowWaveMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -299,21 +373,21 @@ public partial class ShipRenderer : Node3D
     {
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
-        const int segsZ = 10;
-        const int segsU = 6;
+        const int segsZ = 12;
+        const int segsU = 7;
         Vector3[,] pts = new Vector3[segsZ + 1, segsU + 1];
 
         for (int iz = 0; iz <= segsZ; iz++)
         {
-            float tz = iz / (float)segsZ; // 0 = bow tip, 1 = midship trail
-            float z = tz * 4.4f;
-            float archHeight = Mathf.Sin(Mathf.Pow(tz, 0.65f) * Mathf.Pi) * 0.62f;
-            float spreadX = -tz * 1.45f;
+            float tz = iz / (float)segsZ;
+            float z = tz * 3.8f;
+            float archHeight = Mathf.Sin(Mathf.Pow(tz, 0.68f) * Mathf.Pi) * 0.44f;
+            float spreadX = -tz * 1.28f;
             for (int iu = 0; iu <= segsU; iu++)
             {
-                float tu = iu / (float)segsU; // 0 = water surface base, 1 = curling lip crest
-                float curlX = spreadX - Mathf.Pow(tu, 1.4f) * (0.45f + tz * 0.55f);
-                float curlY = Mathf.Sin(tu * Mathf.Pi * 0.78f) * archHeight - (1f - tu) * 0.08f;
+                float tu = iu / (float)segsU;
+                float curlX = spreadX - Mathf.Pow(tu, 1.35f) * (0.36f + tz * 0.42f);
+                float curlY = Mathf.Sin(tu * Mathf.Pi * 0.80f) * archHeight - (1f - tu) * 0.06f;
                 pts[iz, iu] = new Vector3(curlX, curlY, z);
             }
         }
@@ -337,18 +411,24 @@ public partial class ShipRenderer : Node3D
 
     private void BuildSwingingSternLantern()
     {
-        var ironMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#26221e"), Metallic = 0.7f, Roughness = 0.45f };
+        var ironMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#24201c"),
+            Metallic = 0.78f,
+            Roughness = 0.42f,
+        };
         var glassMat = new StandardMaterial3D
         {
-            AlbedoColor = Color.FromHtml("#ffdfa0"),
+            AlbedoColor = Color.FromHtml("#ffe4ad"),
             EmissionEnabled = true,
-            Emission = Color.FromHtml("#ffae34"),
-            EmissionEnergyMultiplier = 2.6f,
+            Emission = Color.FromHtml("#f59e0b"),
+            EmissionEnergyMultiplier = 1.85f,
+            Roughness = 0.18f,
         };
 
         _hullPivot.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.04f, BottomRadius = 0.05f, Height = 1.45f, RadialSegments = 6 },
+            Mesh = new CylinderMesh { TopRadius = 0.04f, BottomRadius = 0.05f, Height = 1.45f, RadialSegments = 8 },
             Position = new Vector3(0f, 2.45f, 3.45f),
             RotationDegrees = new Vector3(-20f, 0f, 0f),
             MaterialOverride = ironMat,
@@ -357,13 +437,13 @@ public partial class ShipRenderer : Node3D
         _lanternPivot = new Node3D { Position = new Vector3(0f, 3.05f, 3.72f) };
         _lanternPivot.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.02f, Height = 0.48f, RadialSegments = 5 },
+            Mesh = new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.02f, Height = 0.48f, RadialSegments = 6 },
             Position = new Vector3(0f, -0.24f, 0f),
             MaterialOverride = ironMat,
         });
         _lanternPivot.AddChild(new MeshInstance3D
         {
-            Mesh = new CylinderMesh { TopRadius = 0.16f, BottomRadius = 0.12f, Height = 0.34f, RadialSegments = 6 },
+            Mesh = new CylinderMesh { TopRadius = 0.16f, BottomRadius = 0.12f, Height = 0.34f, RadialSegments = 8 },
             Position = new Vector3(0f, -0.58f, 0f),
             MaterialOverride = glassMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -372,55 +452,47 @@ public partial class ShipRenderer : Node3D
         {
             Position = new Vector3(0f, -0.58f, 0f),
             LightColor = Color.FromHtml("#ffcf75"),
-            LightEnergy = 1.85f,
-            OmniRange = 13.0f,
+            LightEnergy = 1.45f,
+            OmniRange = 12.5f,
             ShadowEnabled = true,
         });
         _hullPivot.AddChild(_lanternPivot);
     }
 
-    private void BuildPersistentFoamWake()
-    {
-        // 3D volumetric flattened foam ellipsoids instead of flat 2D quads
-        var wakeRibbonMesh = new CylinderMesh { TopRadius = 0.72f, BottomRadius = 0.92f, Height = 0.11f, RadialSegments = 12 };
-        for (int i = 0; i < WakeRibbonCount; i++)
-        {
-            var mat = new StandardMaterial3D
-            {
-                AlbedoColor = new Color(0.94f, 0.99f, 1.0f, 0f),
-                EmissionEnabled = true,
-                Emission = new Color(0.82f, 0.96f, 1.0f),
-                EmissionEnergyMultiplier = 0.22f,
-                Roughness = 0.35f,
-                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-            };
-            var mi = new MeshInstance3D
-            {
-                Mesh = wakeRibbonMesh,
-                MaterialOverride = mat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                Visible = false,
-            };
-            AddChild(mi);
-            _wakeDrops[i] = new WakeDrop { Mesh = mi, Mat = mat, Age = 99f, MaxAge = 1.85f, BaseScale = 1f };
-        }
-    }
-
     private void BuildBowSpray()
     {
-        var dropMesh = new SphereMesh { Radius = 0.16f, RadialSegments = 6, Rings = 4 };
-        dropMesh.Material = new StandardMaterial3D
+        // Fine physically shaded sea-spray mist droplets (never giant opaque unshaded spheres)
+        var dropMesh = new SphereMesh { Radius = 0.068f, RadialSegments = 6, Rings = 4 };
+        _sprayMat = new StandardMaterial3D
         {
-            AlbedoColor = new Color(0.95f, 0.99f, 1.0f, 0.82f),
+            AlbedoColor = new Color(0.92f, 0.98f, 1.0f, 0.56f),
+            Roughness = 0.14f,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
         };
-        _sprayMm = new MultiMesh { Mesh = dropMesh, TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, InstanceCount = SprayCount };
-        _sprayMesh = new MultiMeshInstance3D { Multimesh = _sprayMm, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off, Visible = false };
+        dropMesh.Material = _sprayMat;
+        _sprayMm = new MultiMesh
+        {
+            Mesh = dropMesh,
+            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+            InstanceCount = SprayCount,
+        };
+        _sprayMesh = new MultiMeshInstance3D
+        {
+            Multimesh = _sprayMm,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false,
+        };
         _shipRoot.AddChild(_sprayMesh);
+
+        var rng = new RandomNumberGenerator { Seed = 9182 };
         for (int i = 0; i < SprayCount; i++)
+        {
             _sprayPhases[i] = i / (float)SprayCount;
+            _sprayRandoms[i] = new Vector3(
+                rng.RandfRange(0.75f, 1.35f),
+                rng.RandfRange(0.70f, 1.40f),
+                rng.RandfRange(-0.45f, 0.45f));
+        }
     }
 
     public void Sync(GameState state, WeatherController weather, float dt)
@@ -432,17 +504,39 @@ public partial class ShipRenderer : Node3D
         _time += dt;
         var s = state.Ship;
 
-        float waveBoost = Mathf.Clamp(weather.WaveAmplitude, 0.7f, 1.8f);
-        float bob = (float)s.BobY * waveBoost;
-        _shipRoot.Position = new Vector3((float)s.X, (float)ShorelineNavigation.WaterLevelY + bob, (float)s.Z);
-        _shipRoot.Rotation = new Vector3(0f, (float)s.Angle, 0f);
-        _hullPivot.Rotation = new Vector3((float)s.Pitch * waveBoost, 0f, (float)s.Roll * waveBoost);
+        float waveBoost = Mathf.Clamp(weather.WaveAmplitude, 0.75f, 1.75f);
+        float speedRatio = Mathf.Clamp((float)System.Math.Abs(s.Speed) / 15.6f, 0f, 1f);
 
-        // Turn wooden helm wheel with rudder!
+        // Hydrodynamic hull response: 4-point Gerstner buoyancy + dynamic speed bow-rise (planing trim) + turn banking
+        float targetHeave = (float)s.BobY * waveBoost + speedRatio * 0.045f;
+        float dynamicBowRise = speedRatio * speedRatio * 0.048f; // Bow lifts slightly as hull planes over water
+        float targetPitch = (float)s.Pitch * waveBoost + dynamicBowRise;
+        float targetTurnBank = -(float)s.Rudder * speedRatio * 0.085f;
+        float targetRoll = (float)s.Roll * waveBoost + targetTurnBank;
+
+        float hullBlend = 1f - Mathf.Exp(-11.5f * Mathf.Max(0.001f, dt));
+        _smoothedHeave = Mathf.Lerp(_smoothedHeave, targetHeave, hullBlend);
+        _smoothedPitch = Mathf.Lerp(_smoothedPitch, targetPitch, hullBlend);
+        _smoothedRoll = Mathf.Lerp(_smoothedRoll, targetRoll, hullBlend);
+        _smoothedTurnBank = Mathf.Lerp(_smoothedTurnBank, targetTurnBank, hullBlend);
+
+        _shipRoot.Position = new Vector3((float)s.X, (float)ShorelineNavigation.WaterLevelY + _smoothedHeave, (float)s.Z);
+        _shipRoot.Rotation = new Vector3(0f, (float)s.Angle, 0f);
+        _hullPivot.Rotation = new Vector3(_smoothedPitch, 0f, _smoothedRoll);
+
+        // Update wood & sail wetness from weather + sea spray
+        float wake = Mathf.Clamp((float)s.WakeIntensity, 0f, 1f);
+        float effectiveWetness = Mathf.Clamp(weather.Wetness + wake * 0.25f, 0f, 1f);
+        _darkOakShaderMat?.SetShaderParameter("u_wetness", effectiveWetness);
+        _sailCanvasShaderMat?.SetShaderParameter("u_wetness", weather.Wetness * 0.85f);
+        _pennantShaderMat?.SetShaderParameter("u_wetness", weather.Wetness * 0.85f);
+
+        // Turn wooden helm wheel smoothly with rudder
         _helmWheel.Rotation = new Vector3(0f, 0f, -(float)s.Rudder * 2.2f);
 
-        // Orient yardarms smoothly toward the trade wind
-        float yardYaw = (float)s.SailYardAngle;
+        // Orient yardarms smoothly toward the trade wind with subtle aerodynamic oscillation
+        float yardGust = Mathf.Sin(_time * 1.35f) * 0.025f * (0.4f + weather.WindIntensity);
+        float yardYaw = (float)s.SailYardAngle + yardGust;
         _mainYardPivot.Rotation = new Vector3(0f, yardYaw, 0f);
         _topYardPivot.Rotation = new Vector3(0f, yardYaw * 0.96f, 0f);
         _foreYardPivot.Rotation = new Vector3(0f, yardYaw * 0.92f, 0f);
@@ -454,126 +548,169 @@ public partial class ShipRenderer : Node3D
         // Step the 4 physical Verlet cloth simulations (Mainsail, Topsail, Foresail, Pennant)
         if (dt > 0.0001f)
         {
-            float billow = Mathf.Clamp((float)s.SailBillow, 0.22f, 1.18f);
-            float windMetersPerSec = (3.8f + (float)s.WindStrength * 6.5f + weather.WindIntensity * 4.2f) * (0.65f + billow * 0.75f);
-            float forwardPushZ = -windMetersPerSec; // -Z in yardarm local space pushes the belly toward the bow!
-            float crossWindX = Mathf.Sin(relWindYaw - yardYaw) * windMetersPerSec * 0.38f;
-            float liftY = 0.65f + billow * 0.95f;
+            // Natural wind gust breathing so sails tension and relax organically
+            float gustWave = 1.0f + 0.14f * Mathf.Sin(_time * 1.85f) + 0.08f * Mathf.Cos(_time * 3.10f);
+            float billow = Mathf.Clamp((float)s.SailBillow * gustWave, 0.20f, 1.18f);
+            float windMetersPerSec = (3.6f + (float)s.WindStrength * 6.4f + weather.WindIntensity * 4.2f) * (0.62f + billow * 0.74f);
+            float forwardPushZ = -windMetersPerSec;
+            float crossWindX = Mathf.Sin(relWindYaw - yardYaw) * windMetersPerSec * 0.42f;
+            float liftY = 0.62f + billow * 0.92f;
 
             float shipAccel = (float)((s.Speed - _lastShipSpeed) / System.Math.Max(0.004, dt));
             _lastShipSpeed = s.Speed;
 
             var sailWind = new System.Numerics.Vector3(crossWindX, liftY, forwardPushZ);
             var sailInertial = new System.Numerics.Vector3(
-                Mathf.Clamp(-(float)s.Roll * 4.5f, -5.0f, 5.0f),
-                Mathf.Clamp(-(float)s.Pitch * 3.5f, -4.0f, 4.0f),
-                Mathf.Clamp(shipAccel * 0.32f, -6.0f, 6.0f));
-            float sailTurb = 1.45f + (float)s.WindStrength * 1.65f + weather.WindIntensity * 1.4f;
+                Mathf.Clamp(-_smoothedRoll * 4.2f, -4.8f, 4.8f),
+                Mathf.Clamp(-_smoothedPitch * 3.4f, -3.8f, 3.8f),
+                Mathf.Clamp(shipAccel * 0.30f, -5.5f, 5.5f));
+            float sailTurb = (1.25f + (float)s.WindStrength * 1.45f + weather.WindIntensity * 1.35f) * gustWave;
+
+            // Update sail furling/deployment open ratio smoothly
+            float openRatio = s.IsSailing ? Mathf.Clamp(0.45f + billow * 0.55f, 0.35f, 1.0f) : 0.28f;
+            _mainSailCloth.Solver.UpdateSailOpenRatio(openRatio);
+            _topSailCloth.Solver.UpdateSailOpenRatio(openRatio);
+            _foreSailCloth.Solver.UpdateSailOpenRatio(openRatio);
 
             _mainSailCloth.Solver.SetExternalForces(sailWind, sailInertial, sailTurb);
             _mainSailCloth.StepAndUpload(dt);
 
-            _topSailCloth.Solver.SetExternalForces(sailWind * 1.12f, sailInertial, sailTurb * 1.15f);
+            _topSailCloth.Solver.SetExternalForces(sailWind * 1.10f, sailInertial, sailTurb * 1.12f);
             _topSailCloth.StepAndUpload(dt);
 
-            _foreSailCloth.Solver.SetExternalForces(sailWind * 1.05f, sailInertial, sailTurb * 1.08f);
+            _foreSailCloth.Solver.SetExternalForces(sailWind * 1.04f, sailInertial, sailTurb * 1.06f);
             _foreSailCloth.StepAndUpload(dt);
 
-            // Pennant streams along +X in its local wind-aligned pivot space
-            var pennantWind = new System.Numerics.Vector3(windMetersPerSec * 1.45f + (float)s.Speed * 0.55f, 0.45f, 0f);
-            _pennantCloth.Solver.SetExternalForces(pennantWind, sailInertial * 0.5f, sailTurb * 1.8f);
+            var pennantWind = new System.Numerics.Vector3(windMetersPerSec * 1.40f + (float)s.Speed * 0.52f, 0.42f, Mathf.Sin(_time * 4.2f) * 0.65f);
+            _pennantCloth.Solver.SetExternalForces(pennantWind, sailInertial * 0.45f, sailTurb * 1.65f);
             _pennantCloth.StepAndUpload(dt);
         }
 
         // Swinging pendular stern lantern reacting to sea roll & pitch
         _lanternPivot.Rotation = new Vector3((float)s.LanternSwingZ, 0f, (float)s.LanternSwingX);
 
-        // Update 3D sculpted curling Kelvin bow-wave crests
-        float wake = Mathf.Clamp((float)s.WakeIntensity, 0f, 1f);
+        // Update 3D sculpted translucent Kelvin bow-wave water crests
         _bowWaveRoot.Visible = wake > 0.08f;
         if (_bowWaveRoot.Visible)
         {
-            float bowScale = 0.55f + wake * 0.85f;
-            float surge = Mathf.Sin(_time * 9.5f) * 0.06f * wake;
+            float bowScale = 0.50f + wake * 0.80f;
+            float surge = Mathf.Sin(_time * 8.2f) * 0.05f * wake;
             _portBowWaveCrest.Scale = new Vector3(bowScale, bowScale + surge, bowScale);
             _stbdBowWaveCrest.Scale = new Vector3(-bowScale, bowScale - surge, bowScale);
-            _bowWaveMat.AlbedoColor = new Color(0.90f, 0.98f, 1.0f, Mathf.Clamp(wake * 0.86f, 0.15f, 0.88f));
+            _bowWaveMat.AlbedoColor = new Color(0.84f, 0.96f, 0.99f, Mathf.Clamp(wake * 0.58f, 0.08f, 0.62f));
         }
 
-        // Spawn persistent 3D volumetric V-wake foam cushions in world space as the galleon moves
-        if (wake > 0.10f)
-        {
-            _wakeSpawnAccum += dt * (4.5f + wake * 8.5f);
-            while (_wakeSpawnAccum >= 1f)
-            {
-                _wakeSpawnAccum -= 1f;
-                SpawnWakePair(s, wake);
-            }
-        }
+        // Update trajectory-driven persistent world-space wake buffer (fed to ocean_water.gdshader)
+        UpdateTrajectoryWakeBuffer(s, wake, dt);
 
-        // Update existing world-space wake foam cushions riding the 6-wave Gerstner surface
-        for (int i = 0; i < WakeRibbonCount; i++)
-        {
-            ref var w = ref _wakeDrops[i];
-            if (w.Age >= w.MaxAge) continue;
-            w.Age += dt;
-            if (w.Age >= w.MaxAge)
-            {
-                w.Mesh.Visible = false;
-                continue;
-            }
-            float u = w.Age / w.MaxAge;
-            float scXZ = w.BaseScale * (0.65f + u * 2.35f);
-            float scY = w.BaseScale * (1.15f - u * 0.65f);
-            var pos = w.Mesh.Position;
-            double waveH = ShipPhysics.SampleOceanWave(pos.X, pos.Z, state.ElapsedTime, weather.WaveAmplitude).Height;
-            w.Mesh.Position = new Vector3(pos.X, (float)(ShorelineNavigation.WaterLevelY + waveH + 0.04), pos.Z);
-            w.Mesh.Scale = new Vector3(scXZ, scY, scXZ);
-            w.Mat.AlbedoColor = new Color(0.93f, 0.98f, 1.0f, (1f - u) * (1f - u) * 0.64f);
-        }
-
-        // Heavy crashing bow spray droplets slicing through ocean waves
-        _sprayMesh.Visible = wake > 0.16f;
+        // Update fine physically shaded bow spray mist droplets
+        _sprayMesh.Visible = wake > 0.14f;
         if (_sprayMesh.Visible)
         {
+            _sprayMat.AlbedoColor = new Color(0.92f, 0.98f, 1.0f, Mathf.Clamp(wake * 0.62f, 0.12f, 0.62f));
             for (int i = 0; i < SprayCount; i++)
             {
-                float t = (_time * (1.75f + wake * 0.85f) + _sprayPhases[i]) % 1.0f;
+                Vector3 rnd = _sprayRandoms[i];
+                float t = (_time * (1.55f + wake * 0.95f) * rnd.X + _sprayPhases[i]) % 1.0f;
                 float side = (i & 1) == 0 ? 1f : -1f;
-                float x = side * (0.85f + t * 2.55f);
-                float y = Mathf.Sin(t * Mathf.Pi) * (0.85f + wake * 0.85f);
-                float z = -3.85f + t * 3.8f;
-                float sc = (1f - t) * (0.65f + wake * 0.75f);
+                // Parabolic trajectory bursting outward from the Kelvin bow wave and drifting aft
+                float x = side * (0.78f + t * 2.15f * rnd.Y);
+                float y = (4.0f * t * (1.0f - t)) * (0.65f + wake * 0.75f * rnd.Y) - t * 0.18f;
+                float z = -3.75f + t * 3.4f + rnd.Z * 0.4f;
+                float sc = Mathf.Sin(t * Mathf.Pi) * (0.55f + wake * 0.65f);
                 _sprayMm.SetInstanceTransform(i, new Transform3D(Basis.Identity.Scaled(Vector3.One * sc), new Vector3(x, y, z)));
             }
         }
 
-        // Highlight safe disembark spot on nearby beach when sailing!
+        // Highlight safe disembark spot on nearby beach when sailing
         bool showLanding = s.IsSailing && s.DisembarkStatus.CanDisembark && s.DisembarkStatus.LandingPos.HasValue;
         _disembarkRing.Visible = showLanding;
         if (showLanding)
         {
             var lp = s.DisembarkStatus.LandingPos!.Value;
             _disembarkRing.Position = new Vector3((float)lp.X, 0.16f, (float)lp.Z);
-            float pulse = 1.0f + Mathf.Sin(_time * 5.2f) * 0.12f;
+            float pulse = 1.0f + Mathf.Sin(_time * 4.2f) * 0.08f;
             _disembarkRing.Scale = new Vector3(pulse, 1f, pulse);
         }
     }
 
-    private void SpawnWakePair(ShipState s, float wake)
+    private void UpdateTrajectoryWakeBuffer(ShipState s, float wake, float dt)
     {
-        for (int side = -1; side <= 1; side += 2)
+        // 1. Age and naturally dissipate all active trajectory nodes
+        for (int i = 0; i < MaxWakeTrailNodes; i++)
         {
-            ref var drop = ref _wakeDrops[_wakeCursor];
-            _wakeCursor = (_wakeCursor + 1) % WakeRibbonCount;
-            var worldPt = ShipPhysics.ShipLocalToWorld(s.X, s.Z, s.Angle, side * 1.65, 3.65);
-            drop.Mesh.Position = new Vector3((float)worldPt.X, (float)ShorelineNavigation.WaterLevelY + 0.05f, (float)worldPt.Z);
-            drop.Mesh.RotationDegrees = new Vector3(0f, (float)GD.RandRange(0.0, 360.0), 0f);
-            drop.Mesh.Visible = true;
-            drop.Age = 0f;
-            drop.MaxAge = 1.65f + wake * 0.90f;
-            drop.BaseScale = 0.78f + wake * 0.72f;
-            drop.Mat.AlbedoColor = new Color(0.94f, 0.99f, 1.0f, 0.62f * wake);
+            if (!_wakeTrail[i].Active) continue;
+            _wakeTrail[i].Age += dt;
+            if (_wakeTrail[i].Age >= _wakeTrail[i].MaxAge)
+            {
+                _wakeTrail[i].Active = false;
+            }
         }
+
+        // 2. Record new trajectory nodes ONLY when the boat actually moves through water
+        Vector2 sternWorld = new(
+            (float)(s.X + System.Math.Sin(s.Angle) * 1.85),
+            (float)(s.Z + System.Math.Cos(s.Angle) * 1.85));
+
+        if (wake > 0.04f && System.Math.Abs(s.Speed) > 0.35)
+        {
+            if (!_hasRecordedWakePos)
+            {
+                _lastRecordedWakePos = sternWorld;
+                _hasRecordedWakePos = true;
+                PushWakeTrailNode(sternWorld, (float)s.Angle, wake);
+            }
+            else
+            {
+                float distMoved = sternWorld.DistanceTo(_lastRecordedWakePos);
+                if (distMoved >= 1.35f)
+                {
+                    _lastRecordedWakePos = sternWorld;
+                    PushWakeTrailNode(sternWorld, (float)s.Angle, wake);
+                }
+            }
+        }
+        else if (System.Math.Abs(s.Speed) < 0.15)
+        {
+            _hasRecordedWakePos = false;
+        }
+
+        // 3. Pack active nodes ordered from newest (0) to oldest into _shaderWakeArray
+        int count = 0;
+        for (int i = 0; i < MaxWakeTrailNodes; i++)
+        {
+            ref var n = ref _wakeTrail[i];
+            if (!n.Active) continue;
+            float lifeRatio = Mathf.Clamp(1.0f - (n.Age / n.MaxAge), 0f, 1f);
+            // Smooth quadratic dissipation curve so old wake disturbances fade naturally into the sea
+            float remStrength = n.InitialStrength * lifeRatio * lifeRatio;
+            if (remStrength <= 0.01f) continue;
+
+            _shaderWakeArray[count] = new Vector4(n.WorldPosXZ.X, n.WorldPosXZ.Y, n.HeadingRad, remStrength);
+            count++;
+        }
+        ActiveWakeNodeCount = count;
+        for (int i = count; i < MaxWakeTrailNodes; i++)
+        {
+            _shaderWakeArray[i] = Vector4.Zero;
+        }
+    }
+
+    private void PushWakeTrailNode(Vector2 worldPosXZ, float headingRad, float wakeIntensity)
+    {
+        // Shift existing nodes down by 1 so index 0 is always the freshest disturbance behind the stern
+        for (int i = MaxWakeTrailNodes - 1; i > 0; i--)
+        {
+            _wakeTrail[i] = _wakeTrail[i - 1];
+        }
+        _wakeTrail[0] = new WakeTrailNode
+        {
+            WorldPosXZ = worldPosXZ,
+            HeadingRad = headingRad,
+            InitialStrength = Mathf.Clamp(wakeIntensity, 0.05f, 1.0f),
+            Age = 0f,
+            MaxAge = 3.2f + wakeIntensity * 2.6f,
+            Active = true,
+        };
     }
 }
