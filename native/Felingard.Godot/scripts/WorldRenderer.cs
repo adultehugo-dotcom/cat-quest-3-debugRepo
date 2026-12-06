@@ -342,8 +342,8 @@ public partial class WorldRenderer : Node3D
             {
                 float x = -halfSpan + ix * step;
                 var sample = _shoreline.SampleShorelineField(x, z);
-                // sample.SignedWaterDistance > 0 in open water, <= 0 on land
-                float waterDist = (float)sample.SignedWaterDistance;
+                // sample.SignedDistance > 0 in open water, <= 0 on land
+                float waterDist = (float)sample.SignedDistance;
 
                 float shallow = Mathf.Clamp(1.0f - (waterDist / 16.0f), 0f, 1f);
                 float shore = waterDist < 4.5f
@@ -475,9 +475,9 @@ public partial class WorldRenderer : Node3D
             sm.SetShaderParameter("tex_path_albedo", GlbHelper.LoadTexture("res://assets/textures/path_albedo.png"));
             sm.SetShaderParameter("tex_path_normal", GlbHelper.LoadTexture("res://assets/textures/path_normal.png"));
 
-            var tintInfo = IslandTints.TryGetValue(islandId, out var t) ? t : (Colors.White, 0f);
-            sm.SetShaderParameter("island_tint", tintInfo.Tint);
-            sm.SetShaderParameter("tint_strength", tintInfo.Strength);
+            var (tintCol, tintStr) = IslandTints.TryGetValue(islandId, out var t) ? t : (Colors.White, 0f);
+            sm.SetShaderParameter("island_tint", tintCol);
+            sm.SetShaderParameter("tint_strength", tintStr);
             sm.SetShaderParameter("tile_size", islandId == "felingard" ? 7.2f : 6.4f);
             mat = sm;
         }
@@ -1478,8 +1478,8 @@ public partial class WorldRenderer : Node3D
     private float GetOverworldGroundY(float x, float z)
     {
         var sample = _shoreline.SampleShorelineField(x, z);
-        if (!string.IsNullOrEmpty(sample.IslandId))
-            return Mathf.Max(0f, (float)_shoreline.GetIslandTerrainHeight(sample.IslandId, x, z));
+        if (!string.IsNullOrEmpty(sample.NearestIslandId))
+            return Mathf.Max(0f, (float)_shoreline.GetIslandTerrainHeight(sample.NearestIslandId, x, z));
         return 0f;
     }
 }

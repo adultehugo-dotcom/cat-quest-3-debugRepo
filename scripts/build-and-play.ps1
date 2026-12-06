@@ -5,11 +5,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
+$env:DOTNET_MULTILEVEL_LOOKUP = '0'
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $NativeDir = Join-Path $RepoRoot 'native'
@@ -35,12 +36,40 @@ function Write-Step([string]$msg) {
     Write-Host "[Felingard] $msg" -ForegroundColor Cyan
 }
 
+function Download-FileFast([string]$url, [string]$outFile) {
+    $parent = Split-Path -Parent $outFile
+    if ($parent -and -not (Test-Path $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $partFile = "$outFile.part"
+    Remove-Item $partFile -Force -ErrorAction SilentlyContinue
+    $wc = New-Object System.Net.WebClient
+    $wc.Headers.Add('User-Agent', 'FelingardNativeLauncher')
+    try {
+        $wc.DownloadFile($url, $partFile)
+        if (-not (Test-Path $partFile) -or (Get-Item $partFile).Length -le 0) {
+            throw "Fichier telecharge vide depuis $url"
+        }
+        Move-Item -Path $partFile -Destination $outFile -Force
+    } catch {
+        Remove-Item $partFile -Force -ErrorAction SilentlyContinue
+        throw
+    } finally {
+        $wc.Dispose()
+    }
+}
+
 function Expand-ZipFast([string]$zipPath, [string]$destDir) {
     if (Test-Path $destDir) {
         Remove-Item -Recurse -Force $destDir
     }
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destDir)
+    try {
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destDir)
+    } catch {
+        Remove-Item -Recurse -Force $destDir -ErrorAction SilentlyContinue
+        throw
+    }
 }
 
 function Test-AssetsReady([string]$dir) {
@@ -54,14 +83,16 @@ function Test-AssetsReady([string]$dir) {
 }
 
 function Sync-AssetTree([string]$src, [string]$dst) {
-    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    $srcClean = $src.TrimEnd('\')
+    $dstClean = $dst.TrimEnd('\')
+    New-Item -ItemType Directory -Force -Path $dstClean | Out-Null
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & robocopy $src $dst /E /XD aistudio /XF *.import *.md *.txt .gitkeep /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+    & robocopy $srcClean $dstClean /E /R:3 /W:1 /XD aistudio /XF *.import *.md *.txt .gitkeep /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
     $rc = $LASTEXITCODE
     $ErrorActionPreference = $prevEap
     if ($rc -ge 8) {
-        throw "Echec de la copie des assets depuis $src (robocopy exit code $rc)"
+        throw "Echec de la copie des assets depuis $srcClean (robocopy exit code $rc)"
     }
 }
 
@@ -154,7 +185,7 @@ function Try-RestoreAssetsFromGitHubUrl([string]$repoUrl, [string]$dstDir) {
     foreach ($assetPath in @('native/Felingard.Godot/assets', 'public/assets')) {
         try {
             $apiUrl = "https://api.github.com/repos/$owner/$repo/commits?path=$assetPath&per_page=8"
-            $commits = Invoke-RestMethod -Uri $apiUrl -Headers $headers
+            $commits = Invoke-RestMethod -Uri $apiUrl -Headers $headers -UseBasicParsing
             foreach ($c in $commits) {
                 if ($c.parents -and $c.parents.Count -gt 0 -and $c.parents[0].sha) {
                     if (-not $candidateShas.Contains($c.parents[0].sha)) { $candidateShas.Add($c.parents[0].sha) }
@@ -173,7 +204,7 @@ function Try-RestoreAssetsFromGitHubUrl([string]$repoUrl, [string]$dstDir) {
         $tmpZip = Join-Path $ToolchainRoot 'github-assets-restore.zip'
         try {
             Write-Step "Telechargement unique des assets depuis le commit $($sha.Substring(0, 7))..."
-            Invoke-WebRequest -Uri $zipUrl -OutFile $tmpZip -Headers $headers
+            Download-FileFast -url $zipUrl -outFile $tmpZip
             if (Extract-AssetsFromZip -zipPath $tmpZip -dstDir $dstDir) {
                 Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
                 return $true
@@ -262,6 +293,22 @@ function Try-RecoverAssetsAutomatically([string]$targetAssetsDir) {
         return $true
     }
 
+    # 4b. Zero-prompt automatic download from known public assets snapshot
+    $defaultAssetZip = 'https://github.com/adultehugo-dotcom/cat-quest-3-debugRepo/archive/cd07964.zip'
+    $tmpDefaultZip = Join-Path $ToolchainRoot 'github-assets-default.zip'
+    try {
+        Write-Step "Telechargement automatique unique des assets 3D/audio (114 Mo)..."
+        Download-FileFast -url $defaultAssetZip -outFile $tmpDefaultZip
+        if (Extract-AssetsFromZip -zipPath $tmpDefaultZip -dstDir $targetAssetsDir) {
+            Remove-Item $tmpDefaultZip -Force -ErrorAction SilentlyContinue
+            return $true
+        }
+    } catch {
+        # Fallback to interactive recovery below
+    } finally {
+        Remove-Item $tmpDefaultZip -Force -ErrorAction SilentlyContinue
+    }
+
     # 5. Interactive one-time recovery from GitHub URL or local ZIP/folder path
     if (-not $SkipLaunch) {
         Write-Host ""
@@ -314,7 +361,13 @@ function Invoke-NativeStep {
     )
 
     $quotedArgs = ($Arguments | ForEach-Object {
-        if ($_ -match '[\s"()]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+        if ([string]::IsNullOrEmpty($_) -or $_ -match '[\s"()&^;'']') {
+            $esc = $_ -replace '(\\*)"', '$1$1\"'
+            $esc = $esc -replace '(\\+)$', '$1$1'
+            '"' + $esc + '"'
+        } else {
+            $_
+        }
     }) -join ' '
 
     Add-Content -Path $LogFile -Value ("`n=== $Label ===`n> `"$FilePath`" $quotedArgs`n") -Encoding UTF8
@@ -416,12 +469,16 @@ function Get-SourceFingerprint {
 function Test-ExportComplete {
     if (-not (Test-Path $ExePath)) { return $false }
     if (-not (Test-Path $PckPath)) { return $false }
-    $dll = Get-ChildItem -Path $BuildDir -Recurse -Filter 'Felingard.Godot.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
-    return ($null -ne $dll)
+    if ((Get-Item $ExePath).Length -lt 1MB) { return $false }
+    if ((Get-Item $PckPath).Length -lt 1MB) { return $false }
+    $godotDll = Get-ChildItem -Path $BuildDir -Recurse -Filter 'Felingard.Godot.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $coreDll = Get-ChildItem -Path $BuildDir -Recurse -Filter 'Felingard.Core.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+    return ($null -ne $godotDll -and $null -ne $coreDll)
 }
 
 $currentHash = Get-SourceFingerprint
-$previousHash = if (Test-Path $HashFile) { (Get-Content $HashFile -Raw).Trim() } else { '' }
+$rawHash = if (Test-Path $HashFile) { Get-Content $HashFile -Raw -ErrorAction SilentlyContinue } else { '' }
+$previousHash = if ($rawHash) { $rawHash.Trim() } else { '' }
 $assetsDir = Join-Path $GodotProjectDir 'assets'
 
 if (-not $ForceRebuild -and (Test-ExportComplete) -and (Test-AssetsReady $assetsDir) -and ($currentHash -eq $previousHash)) {
@@ -444,27 +501,38 @@ if ($running) {
     Start-Sleep -Milliseconds 300
 }
 
-# 1. Ensure .NET 8 SDK (system or portable)
+# 1. Ensure 64-bit .NET 8 SDK (system x64 or portable x64)
 $dotnetExe = $null
 $sysDotnet = Get-Command dotnet -ErrorAction SilentlyContinue
-if ($sysDotnet) {
+if ($sysDotnet -and ($sysDotnet.Source -notmatch 'Program Files \(x86\)')) {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $sdks = & dotnet --list-sdks 2>$null
+    $sdks = & $sysDotnet.Source --list-sdks 2>$null
+    $infoOut = (& $sysDotnet.Source --info 2>$null) -join "`n"
     $ErrorActionPreference = $prevEap
-    if ($sdks -match '^8\.') {
+    if (($sdks -match '^8\.') -and ($infoOut -match 'Architecture:\s*x64|RID:.*x64')) {
         $dotnetExe = $sysDotnet.Source
     }
 }
 if (-not $dotnetExe) {
     $portableDotnet = Join-Path $DotnetDir 'dotnet.exe'
-    if (-not (Test-Path $portableDotnet)) {
+    $portableValid = $false
+    if (Test-Path $portableDotnet) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $pSdks = & $portableDotnet --list-sdks 2>$null
+        $ErrorActionPreference = $prevEap
+        if ($pSdks -match '^8\.') { $portableValid = $true }
+    }
+    if (-not $portableValid) {
         Write-Step "Telechargement unique du SDK .NET 8 portable (aucune installation requise)..."
         $installScript = Join-Path $ToolchainRoot 'dotnet-install.ps1'
-        Invoke-WebRequest -Uri 'https://dot.net/v1/dotnet-install.ps1' -OutFile $installScript
-        Invoke-NativeStep -Label 'Install .NET 8 portable' -FilePath 'powershell.exe' -Arguments @(
+        Download-FileFast -url 'https://dot.net/v1/dotnet-install.ps1' -outFile $installScript
+        $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if (-not (Test-Path $psExe)) { $psExe = 'powershell.exe' }
+        Invoke-NativeStep -Label 'Install .NET 8 portable' -FilePath $psExe -Arguments @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installScript,
-            '-Channel', '8.0', '-InstallDir', $DotnetDir
+            '-Channel', '8.0', '-Architecture', 'x64', '-InstallDir', $DotnetDir
         )
     }
     $dotnetExe = $portableDotnet
@@ -477,13 +545,17 @@ Write-Step ".NET 8 pret : $dotnetExe"
 # 2. Ensure portable Godot 4.4.1-stable (.NET)
 $godotConsole = $null
 if (Test-Path $GodotDir) {
-    $godotConsole = Get-ChildItem -Path $GodotDir -Recurse -Filter '*console.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $candConsole = Get-ChildItem -Path $GodotDir -Recurse -Filter '*console.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $candSharp = Get-ChildItem -Path $GodotDir -Recurse -Directory -Filter 'GodotSharp' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($candConsole -and $candSharp) {
+        $godotConsole = $candConsole
+    }
 }
 if (-not $godotConsole) {
     Write-Step "Telechargement unique du moteur portable Godot $GodotVersion (.NET)..."
     $godotZip = Join-Path $ToolchainRoot "Godot_v${GodotVersion}_mono_win64.zip"
     $godotUrl = "https://github.com/godotengine/godot/releases/download/${GodotVersion}/Godot_v${GodotVersion}_mono_win64.zip"
-    Invoke-WebRequest -Uri $godotUrl -OutFile $godotZip
+    Download-FileFast -url $godotUrl -outFile $godotZip
     Write-Step "Extraction du moteur portable Godot..."
     Expand-ZipFast -zipPath $godotZip -destDir $GodotDir
     Remove-Item $godotZip -Force -ErrorAction SilentlyContinue
@@ -495,13 +567,16 @@ if (-not $godotConsole) {
 Write-Step "Moteur portable pret : $($godotConsole.Name)"
 
 # 3. Ensure Godot 4.4.1-stable Mono export templates
-$windowsTemplate = Join-Path $TemplatesTargetDir 'windows_release_x86_64.exe'
-if (-not (Test-Path $windowsTemplate)) {
+$windowsReleaseTpl = Join-Path $TemplatesTargetDir 'windows_release_x86_64.exe'
+$windowsDebugTpl = Join-Path $TemplatesTargetDir 'windows_debug_x86_64.exe'
+$templatesReady = (Test-Path $windowsReleaseTpl) -and (Test-Path $windowsDebugTpl) -and
+    ((Get-Item $windowsReleaseTpl).Length -gt 10MB) -and ((Get-Item $windowsDebugTpl).Length -gt 10MB)
+if (-not $templatesReady) {
     Write-Step "Telechargement unique des modeles d'export Windows (Godot $GodotVersion, ~900 Mo)..."
     $tplZip = Join-Path $ToolchainRoot "godot_templates_${GodotVersion}.zip"
     $tplExtract = Join-Path $ToolchainRoot "godot_templates_extract"
     $tplUrl = "https://github.com/godotengine/godot/releases/download/${GodotVersion}/Godot_v${GodotVersion}_mono_export_templates.tpz"
-    Invoke-WebRequest -Uri $tplUrl -OutFile $tplZip
+    Download-FileFast -url $tplUrl -outFile $tplZip
     Write-Step "Extraction des modeles d'export Windows..."
     Expand-ZipFast -zipPath $tplZip -destDir $tplExtract
     New-Item -ItemType Directory -Force -Path $TemplatesTargetDir | Out-Null

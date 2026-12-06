@@ -87,16 +87,16 @@ public partial class WorldMapControl : Control
             outline[segs] = land[0];
             DrawColoredPolygon(halo, new Color(0.18f, 0.76f, 0.75f, 0.34f));
 
-            var st = IslandStyles.TryGetValue(iid, out var info)
+            var (islandFill, islandEdge, islandName) = IslandStyles.TryGetValue(iid, out var info)
                 ? info
                 : (Color.FromHtml("#6eb55c"), Color.FromHtml("#f3dfb4"), prof.Name);
-            DrawColoredPolygon(land, st.Fill);
-            DrawPolyline(outline, st.Edge, 2.2f, true);
+            DrawColoredPolygon(land, islandFill);
+            DrawPolyline(outline, islandEdge, 2.2f, true);
 
             // Island Name Label
             Vector2 labelPt = WorldToMap(prof.CenterX, prof.CenterZ - prof.BaseRadius * 0.15);
-            DrawString(font, labelPt + new Vector2(-38f, 5f), st.Name, HorizontalAlignment.Center, 120f, 13, Color.FromHtml("#2b1e16"));
-            DrawString(font, labelPt + new Vector2(-39f, 4f), st.Name, HorizontalAlignment.Center, 120f, 13, Color.FromHtml("#fdf6e4"));
+            DrawString(font, labelPt + new Vector2(-38f, 5f), islandName, HorizontalAlignment.Center, 120f, 13, Color.FromHtml("#2b1e16"));
+            DrawString(font, labelPt + new Vector2(-39f, 4f), islandName, HorizontalAlignment.Center, 120f, 13, Color.FromHtml("#fdf6e4"));
         }
 
         // Miaou-bourg Village Star
