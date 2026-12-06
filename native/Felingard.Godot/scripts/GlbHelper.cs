@@ -529,7 +529,8 @@ public static class GlbHelper
                     continue;
 
                 NodePath path = anim.TrackGetPath(t);
-                if (path.GetSubnameCount() > 0) continue; // Skip bone/property sub-tracks
+                string pathStr = path.ToString();
+                if (string.IsNullOrEmpty(pathStr) || pathStr.Contains(':')) continue; // Skip bone/property sub-tracks
 
                 if (animRoot.GetNodeOrNull(path) is not Node3D target) continue;
 
