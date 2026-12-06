@@ -491,6 +491,13 @@ public sealed class GameEngine
             return;
         }
 
+        if (State.DungeonTransition != null)
+        {
+            StepDungeonTransition(dt);
+            StepCompanion(dt);
+            return;
+        }
+
         StepPlayerTimers(dt);
 
         if (State.ZoneId == "overworld" && State.Ship.Mode != "parked")
@@ -500,7 +507,7 @@ public sealed class GameEngine
         else
         {
             if (State.ZoneId == "overworld")
-                ShipPhysics.UpdateIdleBobbing(State.Ship, dt);
+                ShipPhysics.UpdateIdleBobbing(State.Ship, dt, State.ElapsedTime);
             StepOnFootPlayer(dt, input);
         }
 
@@ -514,11 +521,91 @@ public sealed class GameEngine
             HandleInteract();
     }
 
+    private void StepDungeonTransition(double dt)
+    {
+        var tr = State.DungeonTransition;
+        if (tr == null) return;
+        var p = State.Player;
+        tr.Elapsed += dt;
+        double u = Math2D.Clamp(tr.Elapsed / System.Math.Max(0.1, tr.Duration), 0.0, 1.0);
+
+        if (tr.Phase == "entering")
+        {
+            // Heroic stride toward the portal arch, then descending proudly into the arcane mist & runic lightning
+            double walkU = Math2D.Clamp(u / 0.58, 0.0, 1.0);
+            double easeWalk = walkU * walkU * (3.0 - 2.0 * walkU);
+            p.X = Math2D.Lerp(tr.StartX, tr.PortalX, easeWalk);
+            p.Z = Math2D.Lerp(tr.StartZ, tr.PortalZ, easeWalk);
+            double dx = tr.PortalX - tr.StartX;
+            double dz = tr.PortalZ - tr.StartZ;
+            p.Vx = walkU < 0.95 ? dx * 1.4 : 0.0;
+            p.Vz = walkU < 0.95 ? dz * 1.4 : 0.0;
+            if (System.Math.Abs(dx) > 0.05) p.FacingX = dx >= 0 ? 1 : -1;
+
+            double descU = Math2D.Clamp((u - 0.35) / 0.65, 0.0, 1.0);
+            double baseY = State.ZoneId == "overworld" ? Shoreline.GetIslandTerrainHeight(State.IslandId, p.X, p.Z) : 0.0;
+            p.ElevationY = baseY - descU * descU * 1.55;
+
+            if (u >= 1.0)
+            {
+                string nextZone = tr.TargetZoneId;
+                Vec2? nextSpawn = tr.TargetSpawn;
+                LoadZone(nextZone, nextSpawn, emitEvent: true);
+
+                double spawnX = State.Player.X;
+                double spawnZ = State.Player.Z;
+                double baseAfter = State.ZoneId == "overworld" ? Shoreline.GetIslandTerrainHeight(State.IslandId, spawnX, spawnZ) : 0.0;
+                tr.Phase = "exiting";
+                tr.Elapsed = 0.0;
+                tr.Duration = 1.08;
+                tr.StartX = spawnX;
+                tr.StartZ = spawnZ;
+                tr.PortalX = spawnX;
+                tr.PortalZ = spawnZ + 1.15;
+                State.Player.ElevationY = baseAfter - 1.15;
+                State.Player.InvulnTimer = System.Math.Max(State.Player.InvulnTimer, 1.4);
+
+                _events.Add(new GameEvent
+                {
+                    Type = "dungeon_transition_exit",
+                    X = spawnX,
+                    Z = spawnZ,
+                    ZoneId = State.ZoneId,
+                    Color = tr.AccentColor,
+                    SfxId = "ui_portal_vortex",
+                });
+            }
+        }
+        else
+        {
+            // Heroic emergence up from swirling runic mist onto solid ground
+            double riseU = Math2D.Clamp(u / 0.72, 0.0, 1.0);
+            double easeRise = 1.0 - System.Math.Pow(1.0 - riseU, 3.0);
+            double stepU = Math2D.Clamp((u - 0.15) / 0.85, 0.0, 1.0);
+            p.X = Math2D.Lerp(tr.StartX, tr.PortalX, stepU);
+            p.Z = Math2D.Lerp(tr.StartZ, tr.PortalZ, stepU);
+            p.Vx = 0.0;
+            p.Vz = stepU < 0.92 ? 2.4 : 0.0;
+            double baseY = State.ZoneId == "overworld" ? Shoreline.GetIslandTerrainHeight(State.IslandId, p.X, p.Z) : 0.0;
+            p.ElevationY = Math2D.Lerp(baseY - 1.15, baseY, easeRise);
+            ResolvePlayerCollisions();
+
+            if (u >= 1.0)
+            {
+                p.Vx = 0;
+                p.Vz = 0;
+                p.ElevationY = State.ZoneId == "overworld" ? Shoreline.GetIslandTerrainHeight(State.IslandId, p.X, p.Z) : 0.0;
+                State.DungeonTransition = null;
+            }
+        }
+    }
+
     private void StepPlayerTimers(double dt)
     {
         var p = State.Player;
         if (p.AttackCooldown > 0) p.AttackCooldown = System.Math.Max(0, p.AttackCooldown - dt);
         if (p.AttackAnimTimer > 0) p.AttackAnimTimer = System.Math.Max(0, p.AttackAnimTimer - dt);
+        if (p.SpellCastAnimTimer > 0) p.SpellCastAnimTimer = System.Math.Max(0, p.SpellCastAnimTimer - dt);
         if (p.ComboResetTimer > 0) p.ComboResetTimer = System.Math.Max(0, p.ComboResetTimer - dt);
         if (p.DodgeCooldown > 0) p.DodgeCooldown = System.Math.Max(0, p.DodgeCooldown - dt);
         if (p.InvulnTimer > 0) p.InvulnTimer = System.Math.Max(0, p.InvulnTimer - dt);
@@ -681,7 +768,7 @@ public sealed class GameEngine
 
         if (ship.Mode is "boarding" or "disembarking" && ship.Transition != null)
         {
-            ShipPhysics.UpdateIdleBobbing(ship, dt);
+            ShipPhysics.UpdateIdleBobbing(ship, dt, State.ElapsedTime);
             var tr = ship.Transition;
             tr.Elapsed += dt;
             double t = Math2D.Clamp(tr.Elapsed / System.Math.Max(0.05, tr.Duration), 0, 1);
@@ -697,7 +784,7 @@ public sealed class GameEngine
                     ship.IsSailing = true;
                     ship.Transition = null;
                     p.OnShipDeck = true;
-                    ShowToast("En mer ! Utilisez E près d'une plage pour accoster.");
+                    ShowToast("En mer sur le Grand Galion ! Cap avec le vent, [E] près d'une plage pour accoster.");
                 }
             }
             else
@@ -721,7 +808,7 @@ public sealed class GameEngine
         if (ship.Mode == "sailing")
         {
             var (throttle, steer) = ShipPhysics.MapInputToShipControls(input.MoveX, input.MoveZ);
-            ShipPhysics.Step(ship, throttle, steer, dt, Shoreline);
+            ShipPhysics.Step(ship, throttle, steer, dt, Shoreline, null, State.ElapsedTime, _events);
             var deck = ShipPhysics.GetHeroDeckAnchor(ship);
             p.X = deck.X;
             p.ElevationY = deck.Y;
@@ -942,15 +1029,65 @@ public sealed class GameEngine
                 }
                 if (!string.IsNullOrEmpty(item.TargetZoneId))
                 {
-                    _events.Add(new GameEvent { Type = "portal_enter", X = item.X, Z = item.Z, SfxId = "ui_portal_vortex" });
-                    LoadZone(item.TargetZoneId, item.TargetSpawn);
+                    string accent = item.TargetZoneId == "dragon_lair" ? "#ff5c24"
+                        : item.TargetZoneId == "frost_forge" ? "#38bdf8"
+                        : item.TargetZoneId == "sphinx_tomb" ? "#f59e0b"
+                        : item.TargetZoneId == "sunken_sanctum" ? "#34d399"
+                        : "#9b66ff";
+                    State.DungeonTransition = new DungeonTransitionState
+                    {
+                        Phase = "entering",
+                        Elapsed = 0.0,
+                        Duration = 1.42,
+                        TargetZoneId = item.TargetZoneId,
+                        TargetSpawn = item.TargetSpawn,
+                        StartX = State.Player.X,
+                        StartZ = State.Player.Z,
+                        PortalX = item.X,
+                        PortalZ = item.Z,
+                        AccentColor = accent,
+                        IsDungeonEntry = true,
+                    };
+                    _events.Add(new GameEvent
+                    {
+                        Type = "dungeon_transition_start",
+                        X = item.X,
+                        Z = item.Z,
+                        ZoneId = item.TargetZoneId,
+                        Color = accent,
+                        SfxId = "ui_portal_vortex",
+                    });
                 }
                 break;
 
             case "dungeon_exit":
-                _events.Add(new GameEvent { Type = "portal_exit", X = item.X, Z = item.Z, SfxId = "ui_portal_vortex" });
-                LoadZone(item.TargetZoneId ?? "overworld", item.TargetSpawn);
+            {
+                string exitAccent = "#38bdf8";
+                State.DungeonTransition = new DungeonTransitionState
+                {
+                    Phase = "entering",
+                    Elapsed = 0.0,
+                    Duration = 1.25,
+                    TargetZoneId = item.TargetZoneId ?? "overworld",
+                    TargetSpawn = item.TargetSpawn,
+                    StartX = State.Player.X,
+                    StartZ = State.Player.Z,
+                    PortalX = item.X,
+                    PortalZ = item.Z,
+                    AccentColor = exitAccent,
+                    IsDungeonEntry = false,
+                };
+                _events.Add(new GameEvent
+                {
+                    Type = "dungeon_transition_start",
+                    X = item.X,
+                    Z = item.Z,
+                    ZoneId = item.TargetZoneId ?? "overworld",
+                    Color = exitAccent,
+                    SfxId = "ui_portal_vortex",
+                });
                 break;
+            }
         }
     }
 

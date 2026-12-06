@@ -69,6 +69,15 @@ public partial class UiController : CanvasLayer
     private MinimapControl _minimap = null!;
     private Label _minimapZoneLabel = null!;
 
+    // Maritime Grand Galleon Wind Compass & Knots HUD (shown while sailing)
+    private PanelContainer _maritimePanel = null!;
+    private MaritimeCompassControl _maritimeCompass = null!;
+    private Label _maritimeKnotsLabel = null!;
+    private Label _maritimeWindLabel = null!;
+
+    // Full-screen atmospheric mist vignette during dungeon entry/exit cinematics
+    private ColorRect _dungeonMistOverlay = null!;
+
     private PanelContainer _interactPanel = null!;
     private Label _interactLabel = null!;
     private PanelContainer _toastPanel = null!;
@@ -577,7 +586,52 @@ public partial class UiController : CanvasLayer
         _toastLabel.HorizontalAlignment = HorizontalAlignment.Center;
         _toastPanel.AddChild(_toastLabel);
 
+        // --- BOTTOM-LEFT: Grand Galleon Maritime Wind Compass & Knots HUD ---
+        _maritimePanel = new PanelContainer { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore };
+        _maritimePanel.AddThemeStyleboxOverride("panel", MakeWoodBox(12, 8, ColWoodDark, ColGoldMid, 3, 0.92f));
+        _maritimePanel.AnchorLeft = 0f; _maritimePanel.AnchorRight = 0f;
+        _maritimePanel.AnchorTop = 1f; _maritimePanel.AnchorBottom = 1f;
+        _maritimePanel.OffsetLeft = 16; _maritimePanel.OffsetRight = 186;
+        _maritimePanel.OffsetTop = -194; _maritimePanel.OffsetBottom = -16;
+        _hudRoot.AddChild(_maritimePanel);
+
+        var marV = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.Center, MouseFilter = Control.MouseFilterEnum.Ignore };
+        marV.AddThemeConstantOverride("separation", 4);
+        _maritimePanel.AddChild(marV);
+
+        var marTitle = MakeInkLabel("⚓ VENT & CAP", 11, ColGoldBright);
+        marTitle.HorizontalAlignment = HorizontalAlignment.Center;
+        marTitle.MouseFilter = Control.MouseFilterEnum.Ignore;
+        marV.AddChild(marTitle);
+
+        var compCenter = new CenterContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        _maritimeCompass = new MaritimeCompassControl { Name = "MaritimeCompass" };
+        _maritimeCompass.Initialize(_engine);
+        compCenter.AddChild(_maritimeCompass);
+        marV.AddChild(compCenter);
+
+        _maritimeKnotsLabel = MakeInkLabel("0.0 nds", 13, "#7dd3fc");
+        _maritimeKnotsLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        _maritimeKnotsLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
+        marV.AddChild(_maritimeKnotsLabel);
+
+        _maritimeWindLabel = MakeInkLabel("Plein Vent", 11, "#86efac");
+        _maritimeWindLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        _maritimeWindLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
+        marV.AddChild(_maritimeWindLabel);
+
         BuildSpellHotbar();
+
+        // Full-screen atmospheric mist overlay for heroic dungeon entry/exit cinematics
+        _dungeonMistOverlay = new ColorRect
+        {
+            Name = "DungeonMistOverlay",
+            Color = new Color(0.06f, 0.04f, 0.12f, 0f),
+            Visible = false,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _dungeonMistOverlay.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        _root.AddChild(_dungeonMistOverlay);
     }
 
     private Button MakeIconActionButton(string iconPath, string keycap, string tooltip, Action onPressed)
@@ -848,16 +902,37 @@ public partial class UiController : CanvasLayer
             SyncHud(s, dt);
             SyncDialogue(s);
             SyncModalsAndEndScreens(s, dt);
+            SyncDungeonMistOverlay(s);
         }
         else
         {
             _dialoguePanel.Visible = false;
             _modalBackdrop.Visible = false;
+            _dungeonMistOverlay.Visible = false;
         }
 
         if (_options.ShowDamageNumbers)
             SpawnFloatingNumbers(events);
         UpdateFloatingNumbers(dt);
+    }
+
+    private void SyncDungeonMistOverlay(GameState s)
+    {
+        var tr = s.DungeonTransition;
+        if (tr == null)
+        {
+            _dungeonMistOverlay.Visible = false;
+            return;
+        }
+        float u = Mathf.Clamp((float)(tr.Elapsed / System.Math.Max(0.1, tr.Duration)), 0f, 1f);
+        float alpha = tr.Phase == "entering"
+            ? Mathf.Pow(Mathf.Clamp((u - 0.35f) / 0.65f, 0f, 1f), 1.6f) * 0.96f
+            : Mathf.Pow(Mathf.Clamp(1f - u / 0.72f, 0f, 1f), 1.4f) * 0.96f;
+        Color accent = Color.FromHtml(tr.AccentColor);
+        Color mist = new Color(0.04f, 0.03f, 0.08f, 1f).Lerp(accent, 0.22f);
+        mist.A = alpha;
+        _dungeonMistOverlay.Color = mist;
+        _dungeonMistOverlay.Visible = alpha > 0.01f;
     }
 
     private void SyncHud(GameState s, float dt)
@@ -874,6 +949,23 @@ public partial class UiController : CanvasLayer
             zoneText = "Félingard — Miaou-bourg";
         _zoneNameLabel.Text = zoneText;
         _minimapZoneLabel.Text = zoneText;
+
+        // Live Grand Galleon Maritime Wind Compass & Knots HUD
+        bool showMaritime = s.ZoneId == "overworld" && s.Ship.IsSailing;
+        _maritimePanel.Visible = showMaritime;
+        if (showMaritime)
+        {
+            _maritimeCompass.Tick();
+            _maritimeKnotsLabel.Text = $"{s.Ship.SpeedKnots:F1} nds";
+            string allure = s.Ship.SailEfficiency >= 1.15
+                ? "Plein Vent !"
+                : (s.Ship.SailEfficiency >= 0.85 ? "Vent de Travers" : "Près serré");
+            Color allureCol = s.Ship.SailEfficiency >= 1.15
+                ? Color.FromHtml("#4ade80")
+                : (s.Ship.SailEfficiency >= 0.85 ? Color.FromHtml("#fde047") : Color.FromHtml("#fb923c"));
+            _maritimeWindLabel.Text = allure;
+            _maritimeWindLabel.AddThemeColorOverride("font_color", allureCol);
+        }
 
         _hpBar.MaxValue = p.MaxHp;
         _hpBar.Value = p.Hp;

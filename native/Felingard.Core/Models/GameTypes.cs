@@ -152,6 +152,8 @@ public sealed class PlayerState
     public bool OnShipDeck { get; set; }
     public List<ActiveStatusEffect> ActiveStatuses { get; set; } = new();
     public double PerfectDodgeBuffTimer { get; set; }
+    public double SpellCastAnimTimer { get; set; }
+    public string? LastSpellCastId { get; set; }
 }
 
 public sealed class ShipTransitionState
@@ -210,6 +212,35 @@ public sealed class ShipState
     public int MaxHullHp { get; set; } = 200;
     public int Ammo { get; set; } = 12;
     public int MaxAmmo { get; set; } = 12;
+
+    // Realistic grand galleon maritime telemetry (wind, sails, leeway drift, wave swell, hull creak)
+    public double WindAngle { get; set; } = 0.72;
+    public double WindStrength { get; set; } = 0.78;
+    public double SailEfficiency { get; set; } = 0.90;
+    public double SailYardAngle { get; set; }
+    public double SailBillow { get; set; } = 0.45;
+    public double LateralDrift { get; set; }
+    public double SpeedKnots { get; set; }
+    public double HullStress { get; set; }
+    public double SailSnapCooldown { get; set; }
+    public double HullCreakCooldown { get; set; }
+    public double LanternSwingX { get; set; }
+    public double LanternSwingZ { get; set; }
+}
+
+public sealed class DungeonTransitionState
+{
+    public string Phase { get; set; } = "entering"; // entering | exiting
+    public double Elapsed { get; set; }
+    public double Duration { get; set; } = 1.40;
+    public string TargetZoneId { get; set; } = "overworld";
+    public Vec2? TargetSpawn { get; set; }
+    public double StartX { get; set; }
+    public double StartZ { get; set; }
+    public double PortalX { get; set; }
+    public double PortalZ { get; set; }
+    public string AccentColor { get; set; } = "#7c3aed";
+    public bool IsDungeonEntry { get; set; } = true;
 }
 
 public sealed class EnemyInstance
@@ -535,6 +566,7 @@ public sealed class GameState
     public string IslandId { get; set; } = "felingard";
     public double ElapsedTime { get; set; }
     public double HitstopTimer { get; set; }
+    public DungeonTransitionState? DungeonTransition { get; set; }
     public PlayerState Player { get; set; } = new();
     public ShipState Ship { get; set; } = new();
     public CompanionState Companion { get; set; } = new();

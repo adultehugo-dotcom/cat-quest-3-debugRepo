@@ -311,15 +311,17 @@ public partial class AudioController : Node
             if (!state.Ship.IsSailing && !harshBiome)
                 targetBirds = 0.28f * dayFactor * (1f - weather.StormIntensity * 0.85f);
 
-            // Ocean waves & shoreline surf
+            // Ocean waves & shoreline surf (dynamically louder as the grand galleon slices through waves!)
+            float wakeBoost = state.Ship.IsSailing ? (float)state.Ship.WakeIntensity * 0.24f : 0f;
             targetOcean = state.Ship.IsSailing
-                ? 0.34f + weather.StormIntensity * 0.16f
+                ? 0.36f + wakeBoost + weather.StormIntensity * 0.16f
                 : 0.10f + nearCoast * 0.20f + weather.StormIntensity * 0.08f;
-            targetShore = state.Ship.IsSailing ? 0.16f : nearCoast * 0.24f;
+            targetShore = state.Ship.IsSailing ? 0.16f + wakeBoost * 0.65f : nearCoast * 0.24f;
 
             // Wind breeze (stronger on mountain/desert/volcanic/sea and during storms)
             float biomeWindBoost = state.IslandId is "mountain" or "desert" or "volcanic" ? 0.18f : 0f;
-            targetWind = 0.08f + weather.WindIntensity * 0.16f + biomeWindBoost + weather.StormIntensity * 0.22f;
+            float seaWindBoost = state.Ship.IsSailing ? (float)state.Ship.WindStrength * 0.16f : 0f;
+            targetWind = 0.08f + weather.WindIntensity * 0.16f + biomeWindBoost + seaWindBoost + weather.StormIntensity * 0.22f;
 
             // Rain storm
             targetRain = weather.StormIntensity * 0.44f;
@@ -442,6 +444,21 @@ public partial class AudioController : Node
             // Also layer monster hurt grunt on non-lethal enemy damage hits!
             if (ev.Type == "damage_enemy" && GD.Randf() < 0.45f)
                 PlaySfx("monster_hurt");
+
+            // Authentic grand galleon wooden hull creaking under sea swell & canvas sail snapping!
+            if (ev.Type == "ship_hull_creak" && _sfxGroups.TryGetValue("loot_chest_creak", out var creakGrp) && creakGrp.Variants.Count > 0)
+            {
+                PlayDirectStream(creakGrp.Variants[0], 0.34f + (float)ev.Value * 0.18f, 0.08f, basePitch: 0.62f);
+            }
+            else if (ev.Type == "ship_sail_snap" && _sfxGroups.TryGetValue("combat_dodge_whoosh", out var snapGrp) && snapGrp.Variants.Count > 0)
+            {
+                PlayDirectStream(snapGrp.Variants[0], 0.42f, 0.12f, basePitch: 0.76f);
+            }
+            else if (ev.Type is "dungeon_transition_start" or "dungeon_transition_exit")
+            {
+                // Layer crackling runic lightning over the portal vortex!
+                PlaySfx("combat_spell_lightnyan");
+            }
         }
     }
 
@@ -466,7 +483,7 @@ public partial class AudioController : Node
         PlayDirectStream(group.Variants[variantIdx], group.DefaultGain * 0.85f, group.PitchJitter);
     }
 
-    private void PlayDirectStream(string path, float gain, float pitchJitter)
+    private void PlayDirectStream(string path, float gain, float pitchJitter, float basePitch = 1.0f)
     {
         var stream = LoadStreamCached(path);
         if (stream == null) return;
@@ -476,7 +493,7 @@ public partial class AudioController : Node
         player.Stream = stream;
         player.VolumeDb = Mathf.LinearToDb(Mathf.Clamp(gain, 0.04f, 1.0f));
         float jitter = Mathf.Max(0f, pitchJitter);
-        player.PitchScale = jitter > 0.001f ? (float)GD.RandRange(1.0 - jitter, 1.0 + jitter) : 1.0f;
+        player.PitchScale = basePitch * (jitter > 0.001f ? (float)GD.RandRange(1.0 - jitter, 1.0 + jitter) : 1.0f);
         player.Play();
     }
 

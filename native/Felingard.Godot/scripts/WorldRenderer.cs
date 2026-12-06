@@ -130,7 +130,7 @@ public partial class WorldRenderer : Node3D
                 RebuildDungeon(state.ZoneId);
         }
 
-        // Update animated ocean uniforms from WeatherController
+        // Update animated crystalline ocean uniforms from WeatherController
         if (_oceanMat != null && _overworldRoot.Visible)
         {
             _oceanMat.SetShaderParameter("u_time", _time);
@@ -139,6 +139,7 @@ public partial class WorldRenderer : Node3D
             _oceanMat.SetShaderParameter("u_mid_color", weather.WaterMid);
             _oceanMat.SetShaderParameter("u_deep_color", weather.WaterDeep);
             _oceanMat.SetShaderParameter("u_foam_color", weather.WaterFoam);
+            _oceanMat.SetShaderParameter("u_sky_reflect_color", weather.SkyHorizonColor);
             _oceanMat.SetShaderParameter("u_sun_color", weather.SunColor);
             _oceanMat.SetShaderParameter("u_sun_dir", weather.SunDirection);
         }
@@ -527,26 +528,111 @@ public partial class WorldRenderer : Node3D
         Material mat;
         if (oceanShader != null)
         {
-            _oceanMat = new ShaderMaterial { Shader = oceanShader };
+            _oceanMat = new ShaderMaterial { Shader = oceanShader, RenderPriority = 2 };
             mat = _oceanMat;
         }
         else
         {
             mat = new StandardMaterial3D
             {
-                AlbedoColor = Color.FromHtml("#126e9e"),
-                Roughness = 0.25f,
+                AlbedoColor = new Color(0.08f, 0.48f, 0.66f, 0.72f),
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                Roughness = 0.14f,
             };
         }
 
         var mi = new MeshInstance3D
         {
-            Name = "StylizedOcean",
+            Name = "CrystallineOcean",
             Mesh = oceanMesh,
             MaterialOverride = mat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
         };
         _overworldRoot.AddChild(mi);
+
+        // Sculpted sandy seabed visible right through the crystalline transparent ocean!
+        BuildSandySeabed();
+    }
+
+    private void BuildSandySeabed()
+    {
+        const int segs = 72;
+        const float halfSpan = 198f;
+        float step = (halfSpan * 2f) / segs;
+
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+
+        var verts = new Vector3[(segs + 1) * (segs + 1)];
+        var cols = new Color[(segs + 1) * (segs + 1)];
+
+        for (int iz = 0; iz <= segs; iz++)
+        {
+            float z = -halfSpan + iz * step;
+            for (int ix = 0; ix <= segs; ix++)
+            {
+                float x = -halfSpan + ix * step;
+                float waterDist = Mathf.Max(0f, (float)_shoreline.SampleShorelineField(x, z).SignedDistance);
+                float depth = Mathf.Clamp(0.55f + waterDist * 0.20f, 0.55f, 4.8f);
+                float ripple = Mathf.Sin(x * 0.22f) * Mathf.Cos(z * 0.19f) * 0.16f;
+                int idx = iz * (segs + 1) + ix;
+                verts[idx] = new Vector3(x, (float)ShorelineNavigation.WaterLevelY - depth + ripple, z);
+
+                float shallowT = Mathf.Clamp(1f - waterDist / 20f, 0f, 1f);
+                cols[idx] = Color.FromHtml("#0d364a").Lerp(Color.FromHtml("#dfc993"), shallowT);
+            }
+        }
+
+        for (int iz = 0; iz < segs; iz++)
+        {
+            for (int ix = 0; ix < segs; ix++)
+            {
+                int i00 = iz * (segs + 1) + ix;
+                int i10 = i00 + 1;
+                int i01 = i00 + (segs + 1);
+                int i11 = i01 + 1;
+
+                st.SetNormal(Vector3.Up);
+                st.SetColor(cols[i00]); st.AddVertex(verts[i00]);
+                st.SetColor(cols[i10]); st.AddVertex(verts[i10]);
+                st.SetColor(cols[i11]); st.AddVertex(verts[i11]);
+
+                st.SetNormal(Vector3.Up);
+                st.SetColor(cols[i00]); st.AddVertex(verts[i00]);
+                st.SetColor(cols[i11]); st.AddVertex(verts[i11]);
+                st.SetColor(cols[i01]); st.AddVertex(verts[i01]);
+            }
+        }
+
+        st.GenerateNormals();
+        var sandAlbedo = LoadRealisticOrFallbackTex("sand", "albedo", "res://assets/textures/path_albedo.png");
+        var sandNormal = LoadRealisticOrFallbackTex("sand", "normal", "res://assets/textures/path_normal.png");
+        var seabedMat = new StandardMaterial3D
+        {
+            VertexColorUseAsAlbedo = true,
+            AlbedoTexture = sandAlbedo,
+            NormalEnabled = sandNormal != null,
+            NormalTexture = sandNormal,
+            NormalScale = 0.7f,
+            Uv1Triplanar = true,
+            Uv1Scale = new Vector3(0.14f, 0.14f, 0.14f),
+            Roughness = 0.88f,
+        };
+        _overworldRoot.AddChild(new MeshInstance3D
+        {
+            Name = "SandySeabed",
+            Mesh = st.Commit(),
+            MaterialOverride = seabedMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        });
+    }
+
+    private static Texture2D? LoadRealisticOrFallbackTex(string webSlot, string mapType, string fallbackPath)
+    {
+        string webPath = $"res://assets/realistic_web/pbr/{webSlot}_{mapType}.jpg";
+        var tex = GlbHelper.LoadTexture(webPath);
+        if (tex != null) return tex;
+        return GlbHelper.LoadTexture(fallbackPath);
     }
 
     private void BuildIslandTerrainMesh(string islandId)
@@ -610,14 +696,14 @@ public partial class WorldRenderer : Node3D
         if (shader != null)
         {
             var sm = new ShaderMaterial { Shader = shader };
-            sm.SetShaderParameter("tex_grass_albedo", GlbHelper.LoadTexture("res://assets/textures/grass_albedo.png"));
-            sm.SetShaderParameter("tex_grass_normal", GlbHelper.LoadTexture("res://assets/textures/grass_normal.png"));
-            sm.SetShaderParameter("tex_forest_albedo", GlbHelper.LoadTexture("res://assets/textures/forest_albedo.png"));
-            sm.SetShaderParameter("tex_forest_normal", GlbHelper.LoadTexture("res://assets/textures/forest_normal.png"));
-            sm.SetShaderParameter("tex_snow_albedo", GlbHelper.LoadTexture("res://assets/textures/snow_albedo.png"));
-            sm.SetShaderParameter("tex_snow_normal", GlbHelper.LoadTexture("res://assets/textures/snow_normal.png"));
-            sm.SetShaderParameter("tex_path_albedo", GlbHelper.LoadTexture("res://assets/textures/path_albedo.png"));
-            sm.SetShaderParameter("tex_path_normal", GlbHelper.LoadTexture("res://assets/textures/path_normal.png"));
+            sm.SetShaderParameter("tex_grass_albedo", LoadRealisticOrFallbackTex("grass", "albedo", "res://assets/textures/grass_albedo.png"));
+            sm.SetShaderParameter("tex_grass_normal", LoadRealisticOrFallbackTex("grass", "normal", "res://assets/textures/grass_normal.png"));
+            sm.SetShaderParameter("tex_forest_albedo", LoadRealisticOrFallbackTex("forest", "albedo", "res://assets/textures/forest_albedo.png"));
+            sm.SetShaderParameter("tex_forest_normal", LoadRealisticOrFallbackTex("forest", "normal", "res://assets/textures/forest_normal.png"));
+            sm.SetShaderParameter("tex_snow_albedo", LoadRealisticOrFallbackTex("snow", "albedo", "res://assets/textures/snow_albedo.png"));
+            sm.SetShaderParameter("tex_snow_normal", LoadRealisticOrFallbackTex("snow", "normal", "res://assets/textures/snow_normal.png"));
+            sm.SetShaderParameter("tex_path_albedo", LoadRealisticOrFallbackTex("path", "albedo", "res://assets/textures/path_albedo.png"));
+            sm.SetShaderParameter("tex_path_normal", LoadRealisticOrFallbackTex("path", "normal", "res://assets/textures/path_normal.png"));
 
             var (tintCol, tintStr) = IslandTints.TryGetValue(islandId, out var t) ? t : (Colors.White, 0f);
             sm.SetShaderParameter("island_tint", tintCol);
@@ -1443,28 +1529,31 @@ public partial class WorldRenderer : Node3D
 
         var visTheme = DungeonVisualThemes.TryGetValue(d.Theme, out var vt) ? vt : DungeonVisualThemes["ghost_cave"];
 
-        // Textured stone floor material
+        // Realistic PBR stone floor & wall materials (Poly Haven CC0 with local fallback)
         var floorMat = new StandardMaterial3D
         {
-            AlbedoTexture = GlbHelper.LoadTexture($"res://assets/textures/{visTheme.FloorTex}_albedo.png"),
+            AlbedoTexture = LoadRealisticOrFallbackTex("dungeon_floor", "albedo", $"res://assets/textures/{visTheme.FloorTex}_albedo.png"),
             NormalEnabled = true,
-            NormalTexture = GlbHelper.LoadTexture($"res://assets/textures/{visTheme.FloorTex}_normal.png"),
-            RoughnessTexture = GlbHelper.LoadTexture($"res://assets/textures/{visTheme.FloorTex}_roughness.png"),
-            AlbedoColor = Color.FromHtml(d.FloorColor).Lerp(Colors.White, 0.55f),
+            NormalTexture = LoadRealisticOrFallbackTex("dungeon_floor", "normal", $"res://assets/textures/{visTheme.FloorTex}_normal.png"),
+            NormalScale = 1.15f,
+            RoughnessTexture = LoadRealisticOrFallbackTex("dungeon_floor", "roughness", $"res://assets/textures/{visTheme.FloorTex}_roughness.png"),
+            AlbedoColor = Color.FromHtml(d.FloorColor).Lerp(Colors.White, 0.58f),
             Uv1Triplanar = true,
             Uv1Scale = new Vector3(0.22f, 0.22f, 0.22f),
-            Roughness = 0.85f,
+            Roughness = 0.80f,
         };
 
         var wallMat = new StandardMaterial3D
         {
-            AlbedoTexture = GlbHelper.LoadTexture($"res://assets/textures/{visTheme.FloorTex}_albedo.png"),
+            AlbedoTexture = LoadRealisticOrFallbackTex("dungeon_wall", "albedo", $"res://assets/textures/{visTheme.FloorTex}_albedo.png"),
             NormalEnabled = true,
-            NormalTexture = GlbHelper.LoadTexture($"res://assets/textures/{visTheme.FloorTex}_normal.png"),
-            AlbedoColor = Color.FromHtml(d.WallColor).Lerp(Colors.White, 0.35f),
+            NormalTexture = LoadRealisticOrFallbackTex("dungeon_wall", "normal", $"res://assets/textures/{visTheme.FloorTex}_normal.png"),
+            NormalScale = 1.25f,
+            RoughnessTexture = LoadRealisticOrFallbackTex("dungeon_wall", "roughness", $"res://assets/textures/{visTheme.FloorTex}_roughness.png"),
+            AlbedoColor = Color.FromHtml(d.WallColor).Lerp(Colors.White, 0.40f),
             Uv1Triplanar = true,
             Uv1Scale = new Vector3(0.26f, 0.26f, 0.26f),
-            Roughness = 0.9f,
+            Roughness = 0.86f,
         };
 
         // Floors per room

@@ -15,6 +15,7 @@ public partial class Main : Node3D
     private ProceduralSkyMaterial _skyMat = null!;
     private WeatherController _weather = null!;
     private WorldRenderer _worldRenderer = null!;
+    private UnderwaterLifeRenderer _underwaterRenderer = null!;
     private WildlifeRenderer _wildlifeRenderer = null!;
     private ShipRenderer _shipRenderer = null!;
     private EntityRenderer _entityRenderer = null!;
@@ -25,6 +26,8 @@ public partial class Main : Node3D
 
     private float _cameraZoom = 1.0f;
     private float _cameraShake;
+    private float _impactFovKick;
+    private Vector3 _shakeImpulseDir = Vector3.Zero;
     private string _cameraSnappedZone = "";
     private string _lastScreenMode = "";
     private float _titleOrbitAngle;
@@ -78,6 +81,10 @@ public partial class Main : Node3D
         AddChild(_worldRenderer);
         _worldRenderer.Initialize(db, _engine.Shoreline);
 
+        _underwaterRenderer = new UnderwaterLifeRenderer { Name = "UnderwaterLifeRenderer" };
+        AddChild(_underwaterRenderer);
+        _underwaterRenderer.Initialize(db, _engine.Shoreline);
+
         _wildlifeRenderer = new WildlifeRenderer { Name = "WildlifeRenderer" };
         AddChild(_wildlifeRenderer);
         _wildlifeRenderer.Initialize(db, _engine.Shoreline);
@@ -127,16 +134,70 @@ public partial class Main : Node3D
         _engine.Step(delta, input);
 
         var events = _engine.ConsumeEvents();
+        float shakeScale = _options.CameraShakeScale;
         foreach (var ev in events)
         {
-            if (ev.Type is "damage_player" or "telegraph_impact" or "boss_phase_two")
-                _cameraShake = Mathf.Max(_cameraShake, 0.34f * _options.CameraShakeScale);
-            else if (ev.Type == "meteor_impact")
-                _cameraShake = Mathf.Max(_cameraShake, 0.20f * _options.CameraShakeScale);
-            else if (ev.Type == "damage_enemy" && ev.IsCrit)
-                _cameraShake = Mathf.Max(_cameraShake, 0.14f * _options.CameraShakeScale);
-            else if (ev.Type == "spell_cast")
-                _cameraShake = Mathf.Max(_cameraShake, 0.11f * _options.CameraShakeScale);
+            switch (ev.Type)
+            {
+                case "boss_phase_two":
+                    _cameraShake = Mathf.Max(_cameraShake, 0.72f * shakeScale);
+                    _impactFovKick = Mathf.Max(_impactFovKick, 3.6f);
+                    break;
+                case "damage_player":
+                case "telegraph_impact":
+                    _cameraShake = Mathf.Max(_cameraShake, 0.56f * shakeScale);
+                    _impactFovKick = Mathf.Max(_impactFovKick, 2.5f);
+                    break;
+                case "enemy_staggered":
+                    _cameraShake = Mathf.Max(_cameraShake, 0.52f * shakeScale);
+                    _impactFovKick = Mathf.Max(_impactFovKick, 3.2f);
+                    break;
+                case "meteor_impact":
+                    _cameraShake = Mathf.Max(_cameraShake, 0.44f * shakeScale);
+                    _impactFovKick = Mathf.Max(_impactFovKick, 2.2f);
+                    break;
+                case "enemy_death":
+                case "enemy_killed":
+                    _cameraShake = Mathf.Max(_cameraShake, 0.30f * shakeScale);
+                    _impactFovKick = Mathf.Max(_impactFovKick, 1.8f);
+                    break;
+                case "damage_enemy":
+                    if (ev.IsCrit)
+                    {
+                        _cameraShake = Mathf.Max(_cameraShake, 0.42f * shakeScale);
+                        _impactFovKick = Mathf.Max(_impactFovKick, 2.6f);
+                    }
+                    else
+                    {
+                        _cameraShake = Mathf.Max(_cameraShake, 0.16f * shakeScale);
+                        _impactFovKick = Mathf.Max(_impactFovKick, 0.85f);
+                    }
+                    _shakeImpulseDir = new Vector3(
+                        Mathf.Clamp((float)(ev.X - _engine.State.Player.X), -1f, 1f),
+                        0f,
+                        Mathf.Clamp((float)(ev.Z - _engine.State.Player.Z), -1f, 1f));
+                    break;
+                case "player_attack":
+                case "melee_swing":
+                    if (ev.ComboStep >= 3)
+                    {
+                        _cameraShake = Mathf.Max(_cameraShake, 0.24f * shakeScale);
+                        _impactFovKick = Mathf.Max(_impactFovKick, 1.35f);
+                    }
+                    break;
+                case "perfect_dodge":
+                    _impactFovKick = Mathf.Max(_impactFovKick, 2.4f);
+                    break;
+                case "spell_cast":
+                    _cameraShake = Mathf.Max(_cameraShake, 0.24f * shakeScale);
+                    _impactFovKick = Mathf.Max(_impactFovKick, 1.65f);
+                    break;
+                case "dungeon_transition_start":
+                case "dungeon_transition_exit":
+                    _cameraShake = Mathf.Max(_cameraShake, 0.36f * shakeScale);
+                    _impactFovKick = Mathf.Max(_impactFovKick, 2.2f);
+                    break;
+            }
         }
 
         bool snapCamera = _cameraSnappedZone != _engine.State.ZoneId || _lastScreenMode != _engine.State.ScreenMode;
@@ -156,6 +217,7 @@ public partial class Main : Node3D
         UpdateCamera(dt, snapCamera);
 
         _worldRenderer.SyncZone(_engine.State, _engine.Db, _weather, dt);
+        _underwaterRenderer.Sync(_engine.State, _weather, dt);
         _wildlifeRenderer.Sync(_engine.State, _weather, _options.WildlifeMultiplier, dt);
         _shipRenderer.Sync(_engine.State, _weather, dt);
         _entityRenderer.Sync(_engine.State, _engine.Db, _weather, dt);
@@ -173,11 +235,20 @@ public partial class Main : Node3D
         if (s.ScreenMode == "title")
             return new Vector3(0f, 0.6f, 22.0f);
 
+        if (s.DungeonTransition != null)
+        {
+            float tr = Mathf.Clamp((float)(s.DungeonTransition.Elapsed / System.Math.Max(0.05, s.DungeonTransition.Duration)), 0f, 1f);
+            float portalBlend = s.DungeonTransition.Phase == "entering" ? tr * 0.65f : (1f - tr) * 0.45f;
+            float fx = Mathf.Lerp((float)s.Player.X, (float)s.DungeonTransition.PortalX, portalBlend);
+            float fz = Mathf.Lerp((float)s.Player.Z, (float)s.DungeonTransition.PortalZ, portalBlend);
+            return new Vector3(fx, 0.85f, fz - 0.35f);
+        }
+
         if (s.Ship.IsSailing)
         {
-            float leadX = Mathf.Clamp((float)s.Ship.Vx * 0.28f, -3.6f, 3.6f);
-            float leadZ = Mathf.Clamp((float)s.Ship.Vz * 0.28f, -3.6f, 3.6f);
-            return new Vector3((float)s.Ship.X + leadX, 0.45f, (float)s.Ship.Z + leadZ);
+            float leadX = Mathf.Clamp((float)s.Ship.Vx * 0.36f, -5.2f, 5.2f);
+            float leadZ = Mathf.Clamp((float)s.Ship.Vz * 0.36f, -5.2f, 5.2f);
+            return new Vector3((float)s.Ship.X + leadX, 0.95f + (float)s.Ship.BobY * 0.35f, (float)s.Ship.Z + leadZ);
         }
 
         return new Vector3((float)s.Player.X, (float)s.Player.ElevationY + 0.5f, (float)s.Player.Z - 0.8f);
@@ -207,14 +278,14 @@ public partial class Main : Node3D
             FogLightColor = Color.FromHtml("#3f8cb3"),
             FogDensity = 0.0020f,
             TonemapMode = global::Godot.Environment.ToneMapper.Filmic,
-            TonemapExposure = 0.88f,
+            TonemapExposure = 0.92f,
             AdjustmentEnabled = true,
-            AdjustmentSaturation = 1.08f,
-            AdjustmentContrast = 1.03f,
+            AdjustmentSaturation = 1.12f,
+            AdjustmentContrast = 1.07f,
             GlowEnabled = true,
-            GlowIntensity = 0.16f,
-            GlowBloom = 0.04f,
-            GlowHdrThreshold = 1.45f,
+            GlowIntensity = 0.24f,
+            GlowBloom = 0.08f,
+            GlowHdrThreshold = 1.24f,
         };
         _worldEnv = new WorldEnvironment { Name = "WorldEnvironment", Environment = env };
         AddChild(_worldEnv);
@@ -223,12 +294,12 @@ public partial class Main : Node3D
         {
             Name = "SunLight",
             LightColor = Color.FromHtml("#fff0d4"),
-            LightEnergy = 1.02f,
+            LightEnergy = 1.08f,
             ShadowEnabled = true,
-            ShadowBias = 0.08f,
-            ShadowBlur = 1.6f,
+            ShadowBias = 0.06f,
+            ShadowBlur = 1.8f,
             DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits,
-            DirectionalShadowMaxDistance = 95f,
+            DirectionalShadowMaxDistance = 110f,
             RotationDegrees = new Vector3(-54f, 30f, 0f),
         };
         AddChild(_sunLight);
@@ -312,6 +383,7 @@ public partial class Main : Node3D
         // Live sunlit orbiting diorama over Miaou-bourg on the Title Screen!
         if (s.ScreenMode == "title")
         {
+            _camera.Fov = 38f;
             _titleOrbitAngle += dt * 0.14f;
             Vector3 center = new(0f, 1.2f, 22.0f);
             float radius = 24.0f;
@@ -328,20 +400,56 @@ public partial class Main : Node3D
         if (snap || dt <= 0f)
             _smoothedFocus = targetFocus;
         else
-            _smoothedFocus = _smoothedFocus.Lerp(targetFocus, 1f - Mathf.Exp(-8.5f * dt));
+            _smoothedFocus = _smoothedFocus.Lerp(targetFocus, 1f - Mathf.Exp(-9.2f * dt));
 
-        // Exact Cat Quest offset: (0, 19.0 * zoom, 17.5 * zoom)
-        float sailMult = s.Ship.IsSailing ? 1.42f : 1.0f;
+        // Dynamic sailing framing (grand galleon + long foam wake + Nessie horizon)
+        float sailSpeedNorm = s.Ship.IsSailing ? Mathf.Clamp((float)s.Ship.SpeedKnots / 18f, 0f, 1f) : 0f;
+        float sailMult = s.Ship.IsSailing ? (1.56f + sailSpeedNorm * 0.24f) : 1.0f;
         float zoom = _cameraZoom * sailMult;
-        Vector3 desiredPos = _smoothedFocus + new Vector3(0f, 19.0f * zoom, 17.5f * zoom);
+        float heightScale = 19.0f;
+        float distScale = 17.5f;
+
+        // Cinematic heroic dungeon descent / exit camera dive & sweep!
+        if (s.DungeonTransition != null)
+        {
+            float tr = Mathf.Clamp((float)(s.DungeonTransition.Elapsed / System.Math.Max(0.05, s.DungeonTransition.Duration)), 0f, 1f);
+            if (s.DungeonTransition.Phase == "entering")
+            {
+                float dive = tr * tr;
+                zoom = Mathf.Lerp(zoom, 0.56f, dive);
+                heightScale = Mathf.Lerp(19.0f, 12.2f, dive);
+                distScale = Mathf.Lerp(17.5f, 14.5f, dive);
+                _cameraShake = Mathf.Max(_cameraShake, 0.12f * tr * _options.CameraShakeScale);
+            }
+            else
+            {
+                float sweep = 1f - Mathf.Pow(1f - tr, 3f);
+                zoom = Mathf.Lerp(0.62f, zoom, sweep);
+                heightScale = Mathf.Lerp(13.0f, 19.0f, sweep);
+                distScale = Mathf.Lerp(14.8f, 17.5f, sweep);
+            }
+        }
+
+        Vector3 desiredPos = _smoothedFocus + new Vector3(0f, heightScale * zoom, distScale * zoom);
+
+        // Very spectacular AAA directional camera shake & crisp FOV impact zoom-punch!
+        if (_impactFovKick > 0.01f && !snap)
+            _impactFovKick = Mathf.Lerp(_impactFovKick, 0f, 1f - Mathf.Exp(-14f * dt));
+        else if (snap)
+            _impactFovKick = 0f;
+
+        float baseFov = s.Ship.IsSailing ? (39.5f + sailSpeedNorm * 2.5f) : 38.0f;
+        _camera.Fov = Mathf.Clamp(baseFov - _impactFovKick, 32.5f, 44.0f);
 
         if (_cameraShake > 0f && !snap)
         {
-            _cameraShake = Mathf.Max(0f, _cameraShake - dt * 1.9f);
+            _cameraShake = Mathf.Max(0f, _cameraShake - dt * 2.4f);
+            desiredPos += _shakeImpulseDir * (_cameraShake * 0.55f);
             desiredPos += new Vector3(
                 (float)GD.RandRange(-1.0, 1.0) * _cameraShake,
-                (float)GD.RandRange(-0.55, 0.55) * _cameraShake,
+                (float)GD.RandRange(-0.60, 0.60) * _cameraShake,
                 (float)GD.RandRange(-1.0, 1.0) * _cameraShake);
+            _shakeImpulseDir = _shakeImpulseDir.Lerp(Vector3.Zero, 1f - Mathf.Exp(-16f * dt));
         }
 
         if (snap || dt <= 0f)
@@ -350,7 +458,7 @@ public partial class Main : Node3D
         }
         else
         {
-            float smooth = 1f - Mathf.Exp(-8.0f * dt);
+            float smooth = 1f - Mathf.Exp(-9.5f * dt);
             _camera.Position = _camera.Position.Lerp(desiredPos, smooth);
         }
 

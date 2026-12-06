@@ -64,9 +64,9 @@ void fragment() {
     vec3 final_col = mix(tinted, sand_tex, beach_mask * (1.0 - w.b * 0.55));
     final_col = mix(final_col, seabed_color, sub_mask * 0.72);
 
-    ALBEDO = clamp(final_col * 0.92, vec3(0.0), vec3(0.95));
+    ALBEDO = clamp(final_col * 0.94, vec3(0.0), vec3(0.96));
     NORMAL_MAP = nrm;
-    NORMAL_MAP_DEPTH = 0.55;
-    ROUGHNESS = mix(0.90, 0.78, w.b * 0.5 + beach_mask * 0.25);
-    METALLIC = 0.0;
+    NORMAL_MAP_DEPTH = 0.88;
+    ROUGHNESS = mix(0.86, 0.62, w.b * 0.45 + beach_mask * 0.35 + w.a * 0.22);
+    METALLIC = 0.02;
 }

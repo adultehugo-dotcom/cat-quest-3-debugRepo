@@ -15,6 +15,8 @@ namespace Felingard.Godot;
 public partial class EffectsRenderer : Node3D
 {
     private float _time;
+    private float _dungeonFxCooldown;
+    private Shader? _runicShader;
 
     private readonly List<TransientFx> _transients = new();
     private readonly List<FallingMeteorFx> _fallingMeteors = new();
@@ -31,6 +33,7 @@ public partial class EffectsRenderer : Node3D
         public required Node3D Root { get; init; }
         public required Node3D InnerFillPivot { get; init; }
         public StandardMaterial3D? FillMat { get; init; }
+        public ShaderMaterial? RunicShaderMat { get; init; }
         public MeshInstance3D? RingWave { get; init; }
         public required string Shape { get; init; }
         public float InnerRadius { get; init; }
@@ -49,6 +52,7 @@ public partial class EffectsRenderer : Node3D
         public float SpinY { get; init; }
         public float RiseY { get; init; }
         public bool FadeAlpha { get; init; } = true;
+        public float BaseAlpha { get; init; } = 0.85f;
         public bool Flicker { get; init; }
     }
 
@@ -64,6 +68,7 @@ public partial class EffectsRenderer : Node3D
 
     public void Initialize()
     {
+        _runicShader = GlbHelper.LoadShader("res://shaders/runic_telegraph.gdshader");
         BuildQuestArrow();
     }
 
@@ -127,24 +132,40 @@ public partial class EffectsRenderer : Node3D
                 case "player_attack":
                 case "melee_swing":
                     SpawnMeleeSlash(pos, (float)ev.Angle, (float)System.Math.Max(2.2, ev.Radius), ev.Color ?? "#ffe98a", ev.ComboStep);
+                    if (ev.ComboStep >= 3)
+                        SpawnImpactShockwave(pos, Color.FromHtml(ev.Color ?? "#ffe066"), 2.9f, 0.34f);
                     break;
 
                 case "damage_enemy":
-                    SpawnFlipbook(pos + Vector3.Up * 0.9f, "res://assets/vfx/sparks_flipbook.png", 8, 8, ev.IsCrit ? 2.15f : 1.35f, 0.34f, ev.IsCrit ? Color.FromHtml("#ffd700") : Colors.White);
+                    SpawnFlipbook(pos + Vector3.Up * 0.95f, "res://assets/vfx/sparks_flipbook.png", 8, 8, ev.IsCrit ? 2.75f : 1.55f, ev.IsCrit ? 0.40f : 0.32f, ev.IsCrit ? Color.FromHtml("#ffd700") : Color.FromHtml("#fff3c4"));
+                    SpawnSparkBurst(pos + Vector3.Up * 0.95f, ev.IsCrit ? Color.FromHtml("#ffe066") : Color.FromHtml("#fff6d6"), ev.IsCrit ? 12 : 6, ev.IsCrit ? 1.55f : 0.95f);
+                    if (ev.IsCrit)
+                        SpawnImpactShockwave(pos, Color.FromHtml("#ffd700"), 2.85f, 0.36f);
+                    break;
+
+                case "enemy_staggered":
+                    SpawnImpactShockwave(pos, Color.FromHtml("#facc15"), 3.6f, 0.48f);
+                    SpawnSparkBurst(pos + Vector3.Up * 1.05f, Color.FromHtml("#fde047"), 14, 1.8f);
+                    SpawnFlipbook(pos + Vector3.Up * 1.05f, "res://assets/vfx/electric_burst_flipbook.png", 8, 8, 2.8f, 0.48f, Color.FromHtml("#fde047"));
                     break;
 
                 case "damage_player":
-                    SpawnFlipbook(pos + Vector3.Up * 0.95f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 1.55f, 0.32f, Color.FromHtml("#ff4d4d"));
+                    SpawnFlipbook(pos + Vector3.Up * 0.95f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 1.85f, 0.34f, Color.FromHtml("#ff4d4d"));
+                    SpawnImpactShockwave(pos, Color.FromHtml("#ff4d4d"), 2.1f, 0.30f);
                     break;
 
                 case "perfect_dodge":
-                    SpawnFlipbook(pos + Vector3.Up * 0.9f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 2.2f, 0.45f, Color.FromHtml("#fde047"));
+                    SpawnFlipbook(pos + Vector3.Up * 0.95f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 2.5f, 0.45f, Color.FromHtml("#fde047"));
+                    SpawnImpactShockwave(pos, Color.FromHtml("#67e8f9"), 2.8f, 0.42f);
+                    SpawnSparkBurst(pos + Vector3.Up * 0.95f, Color.FromHtml("#fde047"), 10, 1.4f);
                     break;
 
                 case "enemy_death":
                 case "enemy_killed":
-                    SpawnFlipbook(pos + Vector3.Up * 0.8f, "res://assets/vfx/smoke_flipbook.png", 8, 8, 2.4f, 0.60f, Color.FromHtml("#d8b4fe"));
-                    SpawnFlipbook(pos + Vector3.Up * 0.9f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 1.9f, 0.42f, Color.FromHtml("#ffd166"));
+                    SpawnFlipbook(pos + Vector3.Up * 0.85f, "res://assets/vfx/smoke_flipbook.png", 8, 8, 2.8f, 0.62f, Color.FromHtml("#d8b4fe"));
+                    SpawnFlipbook(pos + Vector3.Up * 0.95f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 2.4f, 0.46f, Color.FromHtml("#ffd166"));
+                    SpawnImpactShockwave(pos, Color.FromHtml("#c084fc"), 3.1f, 0.45f);
+                    SpawnSparkBurst(pos + Vector3.Up * 0.95f, Color.FromHtml("#ffd166"), 10, 1.45f);
                     break;
 
                 case "spell_cast":
@@ -156,12 +177,19 @@ public partial class EffectsRenderer : Node3D
                     break;
 
                 case "telegraph_impact":
-                    SpawnFlipbook(pos + Vector3.Up * 0.7f, "res://assets/vfx/fireball_flipbook.png", 7, 4, (float)System.Math.Max(2.0, ev.Radius * 0.95), 0.48f, Color.FromHtml(ev.Color ?? "#ff6b2b"));
+                    SpawnFlipbook(pos + Vector3.Up * 0.7f, "res://assets/vfx/fireball_flipbook.png", 7, 4, (float)System.Math.Max(2.2, ev.Radius * 1.05), 0.50f, Color.FromHtml(ev.Color ?? "#ff6b2b"));
+                    SpawnImpactShockwave(pos, Color.FromHtml(ev.Color ?? "#ff6b2b"), (float)System.Math.Max(2.4, ev.Radius * 1.05), 0.42f);
                     SpawnGroundDecal(pos, "res://assets/vfx/crater_fissure_decal.png", (float)System.Math.Max(1.8, ev.Radius * 1.25), 3.4f, Colors.White);
+                    break;
+
+                case "dungeon_transition_start":
+                case "dungeon_transition_exit":
+                    SpawnDungeonTransitionBurst(pos, ev.Color ?? "#8b5cf6", ev.Type == "dungeon_transition_start");
                     break;
 
                 case "level_up":
                     SpawnLevelUpPillar(pos, "#ffe066");
+                    SpawnImpactShockwave(pos, Color.FromHtml("#ffe066"), 4.2f, 0.65f);
                     break;
 
                 case "chest_opened":
@@ -171,10 +199,245 @@ public partial class EffectsRenderer : Node3D
                 case "player_heal":
                 case "heal":
                 case "inn_rest":
-                    SpawnFlipbook(pos + Vector3.Up * 1.0f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 2.1f, 0.55f, Color.FromHtml("#4ade80"));
+                    SpawnFlipbook(pos + Vector3.Up * 1.0f, "res://assets/vfx/sparks_flipbook.png", 8, 8, 2.2f, 0.55f, Color.FromHtml("#4ade80"));
+                    SpawnImpactShockwave(pos, Color.FromHtml("#4ade80"), 2.4f, 0.45f);
                     break;
             }
         }
+    }
+
+    private void SpawnImpactShockwave(Vector3 pos, Color col, float endRadius, float duration)
+    {
+        var ring = new MeshInstance3D
+        {
+            Mesh = new TorusMesh { InnerRadius = 0.76f, OuterRadius = 1.0f, Rings = 28, RingSegments = 8 },
+            Position = new Vector3(pos.X, 0.22f, pos.Z),
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(col.R, col.G, col.B, 0.90f),
+                EmissionEnabled = true,
+                Emission = col,
+                EmissionEnergyMultiplier = 2.6f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            },
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        };
+        AddChild(ring);
+        _transients.Add(new TransientFx
+        {
+            Node = ring,
+            Duration = duration,
+            StartScale = 0.28f,
+            EndScale = Mathf.Max(1.2f, endRadius),
+            RiseY = 0.22f,
+        });
+    }
+
+    private void SpawnSparkBurst(Vector3 pos, Color col, int shardCount, float spreadRadius)
+    {
+        var holder = new Node3D { Position = pos };
+        AddChild(holder);
+        var mat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(1f, 0.98f, 0.90f, 0.95f),
+            EmissionEnabled = true,
+            Emission = col,
+            EmissionEnergyMultiplier = 3.0f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+
+        for (int i = 0; i < shardCount; i++)
+        {
+            float ang = (i / (float)shardCount) * Mathf.Tau + (float)GD.RandRange(-0.22, 0.22);
+            float elev = (float)GD.RandRange(-0.25, 0.75);
+            float dist = spreadRadius * (float)GD.RandRange(0.45, 1.05);
+            Vector3 dir = new Vector3(Mathf.Cos(ang), elev, Mathf.Sin(ang)).Normalized();
+            var shard = new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(0.06f, 0.06f, 0.42f) },
+                Position = dir * dist * 0.55f,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            Vector3 refAx = Mathf.Abs(dir.Dot(Vector3.Up)) > 0.92f ? Vector3.Right : Vector3.Up;
+            Vector3 xa = refAx.Cross(dir).Normalized();
+            Vector3 ya = dir.Cross(xa).Normalized();
+            shard.Basis = new Basis(xa, ya, dir);
+            holder.AddChild(shard);
+        }
+
+        _transients.Add(new TransientFx
+        {
+            Node = holder,
+            Duration = 0.32f,
+            StartScale = 0.35f,
+            EndScale = 1.85f,
+            SpinY = 2.4f,
+            RiseY = 0.55f,
+        });
+    }
+
+    /// <summary>
+    /// Heroic Dungeon Descent & Exit Cinematic VFX:
+    /// Blazing carved floor runic seal + swirling volumetric mist plumes + crackling 3D runic lightning!
+    /// </summary>
+    private void SpawnDungeonTransitionBurst(Vector3 pos, string accentHex, bool entering)
+    {
+        Color col = Color.FromHtml(accentHex);
+        Color accent = Color.FromHtml("#7be3ff");
+
+        // 1) Blazing carved runic floor seal under the portal!
+        if (_runicShader != null)
+        {
+            var mat = new ShaderMaterial { Shader = _runicShader };
+            mat.SetShaderParameter("u_color", col);
+            mat.SetShaderParameter("u_accent_color", accent);
+            mat.SetShaderParameter("u_shape", 0);
+            mat.SetShaderParameter("u_progress", entering ? 0.92f : 0.78f);
+            mat.SetShaderParameter("u_spin_speed", entering ? 1.85f : -1.55f);
+            mat.SetShaderParameter("u_is_player_spell", 1.0f);
+
+            var seal = new MeshInstance3D
+            {
+                Mesh = new QuadMesh { Size = new Vector2(8.6f, 8.6f) },
+                Position = new Vector3(pos.X, 0.14f, pos.Z),
+                RotationDegrees = new Vector3(-90f, 0f, 0f),
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            AddChild(seal);
+            _transients.Add(new TransientFx
+            {
+                Node = seal,
+                Duration = entering ? 1.40f : 1.05f,
+                StartScale = entering ? 0.65f : 1.18f,
+                EndScale = entering ? 1.24f : 0.75f,
+                FadeAlpha = false,
+            });
+        }
+
+        // 2) Swirling volumetric arcane mist plumes rising from the dungeon threshold
+        SpawnDungeonMistCluster(pos, col, 7);
+
+        // 3) Multiple crackling 3D runic lightning bolts arcing into the mist!
+        for (int b = 0; b < 3; b++)
+            SpawnDungeonRunicLightning(pos, col, accent);
+
+        SpawnImpactShockwave(pos, accent, 4.4f, 0.62f);
+    }
+
+    private void SpawnDungeonMistCluster(Vector3 center, Color tint, int puffCount)
+    {
+        var holder = new Node3D { Position = new Vector3(center.X, 0.45f, center.Z) };
+        AddChild(holder);
+        var mistMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(
+                Mathf.Lerp(tint.R, 0.75f, 0.55f),
+                Mathf.Lerp(tint.G, 0.85f, 0.55f),
+                Mathf.Lerp(tint.B, 1.0f, 0.60f),
+                0.42f),
+            EmissionEnabled = true,
+            Emission = tint,
+            EmissionEnergyMultiplier = 0.75f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+        };
+
+        for (int i = 0; i < puffCount; i++)
+        {
+            float a = (i / (float)puffCount) * Mathf.Tau + (float)GD.RandRange(-0.3, 0.3);
+            float r = (float)GD.RandRange(0.7, 2.8);
+            float sz = (float)GD.RandRange(0.85, 1.65);
+            holder.AddChild(new MeshInstance3D
+            {
+                Mesh = new SphereMesh { Radius = sz, RadialSegments = 10, Rings = 7 },
+                Position = new Vector3(Mathf.Cos(a) * r, (float)GD.RandRange(0.0, 1.15), Mathf.Sin(a) * r),
+                Scale = new Vector3(1.45f, 0.58f, 1.45f),
+                MaterialOverride = mistMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            });
+        }
+
+        _transients.Add(new TransientFx
+        {
+            Node = holder,
+            Duration = 0.95f,
+            StartScale = 0.65f,
+            EndScale = 1.68f,
+            SpinY = 1.35f,
+            RiseY = 1.15f,
+            BaseAlpha = 0.44f,
+        });
+    }
+
+    private void SpawnDungeonRunicLightning(Vector3 center, Color primaryCol, Color coreCol)
+    {
+        float ang = (float)GD.RandRange(0.0, Mathf.Tau);
+        float rStart = (float)GD.RandRange(1.4, 3.6);
+        Vector3 topPos = new(center.X + Mathf.Cos(ang) * rStart, 6.2f + (float)GD.RandRange(0.0, 2.4), center.Z + Mathf.Sin(ang) * rStart);
+        Vector3 botPos = new(center.X + Mathf.Cos(ang + 0.6f) * (rStart * 0.45f), 0.15f, center.Z + Mathf.Sin(ang + 0.6f) * (rStart * 0.45f));
+
+        var holder = new Node3D();
+        AddChild(holder);
+
+        var coreMat = new StandardMaterial3D
+        {
+            AlbedoColor = Color.FromHtml("#f0f9ff"),
+            EmissionEnabled = true,
+            Emission = coreCol,
+            EmissionEnergyMultiplier = 3.4f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+        var glowMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(primaryCol.R, primaryCol.G, primaryCol.B, 0.72f),
+            EmissionEnabled = true,
+            Emission = primaryCol,
+            EmissionEnergyMultiplier = 2.6f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+
+        Vector3 prev = topPos;
+        const int segs = 7;
+        for (int i = 1; i <= segs; i++)
+        {
+            float f = i / (float)segs;
+            Vector3 basePt = topPos.Lerp(botPos, f);
+            if (i < segs)
+                basePt += new Vector3((float)GD.RandRange(-0.75, 0.75), (float)GD.RandRange(-0.25, 0.25), (float)GD.RandRange(-0.75, 0.75));
+            AddBoltSegment(holder, prev, basePt, 0.055f, coreMat);
+            AddBoltSegment(holder, prev, basePt, 0.145f, glowMat);
+            prev = basePt;
+        }
+
+        holder.AddChild(new OmniLight3D
+        {
+            Position = botPos + Vector3.Up * 1.4f,
+            LightColor = coreCol,
+            LightEnergy = 2.8f,
+            OmniRange = 9.5f,
+        });
+
+        _transients.Add(new TransientFx
+        {
+            Node = holder,
+            Duration = 0.30f,
+            StartScale = 1.0f,
+            EndScale = 1.02f,
+            Flicker = true,
+        });
+
+        SpawnFlipbook(botPos + Vector3.Up * 0.45f, "res://assets/vfx/electric_burst_flipbook.png", 8, 8, 1.9f, 0.34f, coreCol);
     }
 
     /// <summary>Converts Math2D angle (cos, sin) into Godot Y-rotation so local +Z points along (cos(angle), 0, sin(angle)).</summary>
@@ -684,12 +947,34 @@ public partial class EffectsRenderer : Node3D
         _time += dt;
         UpdateFallingMeteors(dt);
         UpdateTransients(dt);
+        SyncDungeonTransitionVfx(state, dt);
         SyncTelegraphs(state);
         SyncHazards(state);
         SyncProjectiles(state);
         SyncLoot(state);
         SyncActiveSpellRings(state);
         SyncQuestArrow(state);
+    }
+
+    private void SyncDungeonTransitionVfx(GameState state, float dt)
+    {
+        var tr = state.DungeonTransition;
+        if (tr == null)
+        {
+            _dungeonFxCooldown = 0f;
+            return;
+        }
+
+        _dungeonFxCooldown -= dt;
+        if (_dungeonFxCooldown <= 0f)
+        {
+            _dungeonFxCooldown = 0.20f;
+            Vector3 pPos = new((float)tr.PortalX, 0.2f, (float)tr.PortalZ);
+            Color primary = Color.FromHtml(tr.AccentColor);
+            Color core = Color.FromHtml("#7be3ff");
+            SpawnDungeonRunicLightning(pPos, primary, core);
+            SpawnDungeonMistCluster(new Vector3((float)state.Player.X, 0.2f, (float)state.Player.Z), primary, 4);
+        }
     }
 
     private void UpdateFallingMeteors(float dt)
@@ -776,17 +1061,33 @@ public partial class EffectsRenderer : Node3D
                     fx.Flipbook.Modulate = m;
                 }
             }
-            else if (fx.FadeAlpha && fx.Node is MeshInstance3D mi && mi.MaterialOverride is StandardMaterial3D sm)
+            else if (fx.FadeAlpha)
             {
-                Color c = sm.AlbedoColor;
-                c.A = (1f - t) * 0.85f;
-                sm.AlbedoColor = c;
+                float alpha = (1f - t) * fx.BaseAlpha;
+                if (fx.Node is MeshInstance3D mi && mi.MaterialOverride is StandardMaterial3D sm)
+                {
+                    Color c = sm.AlbedoColor;
+                    c.A = alpha;
+                    sm.AlbedoColor = c;
+                }
+                else
+                {
+                    foreach (Node ch in fx.Node.GetChildren())
+                    {
+                        if (ch is MeshInstance3D cmi && cmi.MaterialOverride is StandardMaterial3D csm)
+                        {
+                            Color c = csm.AlbedoColor;
+                            c.A = alpha;
+                            csm.AlbedoColor = c;
+                        }
+                    }
+                }
             }
         }
     }
 
     // =========================================================================
-    // EXACT 4-SHAPE ENEMY TELEGRAPHS (CIRCLE, RING, CONE, LINE)
+    // CARVED ANCIENT RUNIC ENEMY TELEGRAPHS (CIRCLE, RING, CONE, LINE)
     // =========================================================================
 
     private void SyncTelegraphs(GameState state)
@@ -804,16 +1105,19 @@ public partial class EffectsRenderer : Node3D
                 _telegraphs[tg.Id] = vis;
             }
 
-            float prog = Mathf.Clamp((float)(tg.Elapsed / System.Math.Max(0.05, tg.Duration)), 0.06f, 1.0f);
+            float prog = Mathf.Clamp((float)(tg.Elapsed / System.Math.Max(0.05, tg.Duration)), 0.04f, 1.0f);
+            if (vis.RunicShaderMat != null)
+            {
+                vis.RunicShaderMat.SetShaderParameter("u_progress", prog);
+                continue;
+            }
+
             switch (vis.Shape)
             {
                 case "line":
-                    // Grows smoothly forward from origin (Z = 0) to tip (Z = +Radius)!
                     vis.InnerFillPivot.Scale = new Vector3(1f, 1f, prog);
                     break;
                 case "ring":
-                    // Keep annulus strictly inside [InnerRadius, OuterRadius] (never bleeding into safe center!)
-                    // while ramping fill opacity and expanding a crisp warning wave ring outward!
                     if (vis.FillMat != null)
                     {
                         Color fc = vis.FillMat.AlbedoColor;
@@ -829,7 +1133,6 @@ public partial class EffectsRenderer : Node3D
                     }
                     break;
                 default:
-                    // Circle & Cone expand radially from 0 -> Radius!
                     vis.InnerFillPivot.Scale = new Vector3(prog, 1f, prog);
                     break;
             }
@@ -846,13 +1149,104 @@ public partial class EffectsRenderer : Node3D
         }
     }
 
-    private static TelegraphVisual BuildTelegraphVisual(TelegraphZone tg)
+    private TelegraphVisual BuildTelegraphVisual(TelegraphZone tg)
     {
-        var root = new Node3D { Position = new Vector3((float)tg.X, 0.11f, (float)tg.Z) };
+        var root = new Node3D { Position = new Vector3((float)tg.X, 0.13f, (float)tg.Z) };
         Color col = Color.FromHtml(tg.Color);
         float r = Mathf.Max(0.6f, (float)tg.Radius);
         float innerR = Mathf.Clamp((float)tg.InnerRadius, 0f, r - 0.25f);
+        var fillPivot = new Node3D { Name = "FillPivot" };
 
+        // Primary carved ancient runic shader path for ultra-readable ground sigils across all 4 shapes!
+        if (_runicShader != null)
+        {
+            Color accent = new Color(
+                Mathf.Lerp(col.R, 1.0f, 0.72f),
+                Mathf.Lerp(col.G, 0.94f, 0.72f),
+                Mathf.Lerp(col.B, 0.58f, 0.55f),
+                1.0f);
+
+            var sm = new ShaderMaterial { Shader = _runicShader };
+            sm.SetShaderParameter("u_color", col);
+            sm.SetShaderParameter("u_accent_color", accent);
+            sm.SetShaderParameter("u_progress", 0.05f);
+            sm.SetShaderParameter("u_is_player_spell", 0.0f);
+
+            MeshInstance3D quad;
+            if (tg.Shape == "line")
+            {
+                float w = Mathf.Max(0.85f, (float)tg.Width);
+                root.Rotation = new Vector3(0f, AngleToGodotYawPlusZ((float)tg.Angle), 0f);
+                sm.SetShaderParameter("u_shape", 3);
+                sm.SetShaderParameter("u_aspect", Mathf.Clamp(r / w, 0.5f, 14f));
+                sm.SetShaderParameter("u_spin_speed", 0.65f);
+                quad = new MeshInstance3D
+                {
+                    Mesh = new QuadMesh { Size = new Vector2(w, r) },
+                    Position = new Vector3(0f, 0.01f, r * 0.5f),
+                    RotationDegrees = new Vector3(-90f, 0f, 0f),
+                    MaterialOverride = sm,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+            }
+            else if (tg.Shape == "cone")
+            {
+                float arc = Mathf.Clamp((float)tg.ArcAngle, 0.25f, Mathf.Tau - 0.05f);
+                root.Rotation = new Vector3(0f, AngleToGodotYawPlusZ((float)tg.Angle), 0f);
+                sm.SetShaderParameter("u_shape", 2);
+                sm.SetShaderParameter("u_arc_angle", arc);
+                sm.SetShaderParameter("u_spin_speed", 0.40f);
+                quad = new MeshInstance3D
+                {
+                    Mesh = new QuadMesh { Size = new Vector2(r * 2f, r * 2f) },
+                    Position = new Vector3(0f, 0.01f, 0f),
+                    RotationDegrees = new Vector3(-90f, 0f, 0f),
+                    MaterialOverride = sm,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+            }
+            else if (tg.Shape == "ring" && innerR > 0.2f)
+            {
+                sm.SetShaderParameter("u_shape", 1);
+                sm.SetShaderParameter("u_inner_ratio", Mathf.Clamp(innerR / r, 0.15f, 0.88f));
+                sm.SetShaderParameter("u_spin_speed", 0.52f);
+                quad = new MeshInstance3D
+                {
+                    Mesh = new QuadMesh { Size = new Vector2(r * 2f, r * 2f) },
+                    Position = new Vector3(0f, 0.01f, 0f),
+                    RotationDegrees = new Vector3(-90f, 0f, 0f),
+                    MaterialOverride = sm,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+            }
+            else
+            {
+                sm.SetShaderParameter("u_shape", 0);
+                sm.SetShaderParameter("u_spin_speed", 0.48f);
+                quad = new MeshInstance3D
+                {
+                    Mesh = new QuadMesh { Size = new Vector2(r * 2f, r * 2f) },
+                    Position = new Vector3(0f, 0.01f, 0f),
+                    RotationDegrees = new Vector3(-90f, 0f, 0f),
+                    MaterialOverride = sm,
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+            }
+
+            root.AddChild(quad);
+            root.AddChild(fillPivot);
+            return new TelegraphVisual
+            {
+                Root = root,
+                InnerFillPivot = fillPivot,
+                RunicShaderMat = sm,
+                Shape = tg.Shape,
+                InnerRadius = innerR,
+                OuterRadius = r,
+            };
+        }
+
+        // Fallback geometric telegraph if shader resource were ever unavailable
         var borderMat = new StandardMaterial3D
         {
             AlbedoColor = new Color(col.R, col.G, col.B, 0.92f),
@@ -881,145 +1275,34 @@ public partial class EffectsRenderer : Node3D
             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
         };
 
-        var fillPivot = new Node3D { Name = "FillPivot" };
         MeshInstance3D? ringWave = null;
-
         if (tg.Shape == "line")
         {
             float w = Mathf.Max(0.8f, (float)tg.Width);
-            // Local +Z points EXACTLY along (cos(tg.Angle), sin(tg.Angle))!
             root.Rotation = new Vector3(0f, AngleToGodotYawPlusZ((float)tg.Angle), 0f);
-
-            // Translucent full danger corridor
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = new BoxMesh { Size = new Vector3(w, 0.02f, r) },
-                Position = new Vector3(0f, 0f, r * 0.5f),
-                MaterialOverride = baseTintMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-            // Bright perimeter rails (left, right, tip)
-            float railT = 0.12f;
-            root.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(railT, 0.04f, r) }, Position = new Vector3(-w * 0.5f, 0.02f, r * 0.5f), MaterialOverride = borderMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
-            root.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(railT, 0.04f, r) }, Position = new Vector3(w * 0.5f, 0.02f, r * 0.5f), MaterialOverride = borderMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
-            root.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(w, 0.04f, railT) }, Position = new Vector3(0f, 0.02f, r), MaterialOverride = borderMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
-
-            // Forward-growing fill anchored at Z = 0
-            fillPivot.AddChild(new MeshInstance3D
-            {
-                Mesh = new BoxMesh { Size = new Vector3(w * 0.92f, 0.03f, r) },
-                Position = new Vector3(0f, 0.015f, r * 0.5f),
-                MaterialOverride = fillMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
+            root.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(w, 0.02f, r) }, Position = new Vector3(0f, 0f, r * 0.5f), MaterialOverride = baseTintMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
+            fillPivot.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(w * 0.92f, 0.03f, r) }, Position = new Vector3(0f, 0.015f, r * 0.5f), MaterialOverride = fillMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
         }
         else if (tg.Shape == "cone")
         {
             float arc = Mathf.Clamp((float)tg.ArcAngle, 0.25f, Mathf.Tau - 0.05f);
             root.Rotation = new Vector3(0f, AngleToGodotYawPlusZ((float)tg.Angle), 0f);
-
-            // Full static translucent wedge showing exact danger zone
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = BuildSectorMesh(r, arc, 24),
-                MaterialOverride = baseTintMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-            // Glowing outer arc & radial boundary edges
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = BuildSectorBorderMesh(r, arc, 0.14f, 24),
-                Position = new Vector3(0f, 0.02f, 0f),
-                MaterialOverride = borderMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-            float half = arc * 0.5f;
-            for (int side = -1; side <= 1; side += 2)
-            {
-                float a = side * half;
-                var edge = new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = new Vector3(0.11f, 0.04f, r) },
-                    Position = new Vector3(Mathf.Sin(a) * r * 0.5f, 0.02f, Mathf.Cos(a) * r * 0.5f),
-                    Rotation = new Vector3(0f, a, 0f),
-                    MaterialOverride = borderMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                };
-                root.AddChild(edge);
-            }
-
-            // Expanding inner fill sector
-            fillPivot.AddChild(new MeshInstance3D
-            {
-                Mesh = BuildSectorMesh(r, arc, 24),
-                Position = new Vector3(0f, 0.015f, 0f),
-                MaterialOverride = fillMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
+            root.AddChild(new MeshInstance3D { Mesh = BuildSectorMesh(r, arc, 24), MaterialOverride = baseTintMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
+            root.AddChild(new MeshInstance3D { Mesh = BuildSectorBorderMesh(r, arc, 0.14f, 24), Position = new Vector3(0f, 0.02f, 0f), MaterialOverride = borderMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
+            fillPivot.AddChild(new MeshInstance3D { Mesh = BuildSectorMesh(r, arc, 24), Position = new Vector3(0f, 0.015f, 0f), MaterialOverride = fillMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
         }
         else if (tg.Shape == "ring" && innerR > 0.2f)
         {
-            // Hollow Donut Ring: Safe inside innerR, Danger strictly between innerR and r!
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = BuildAnnulusMesh(innerR, r, 36),
-                MaterialOverride = baseTintMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = new TorusMesh { InnerRadius = Mathf.Max(0.1f, r - 0.14f), OuterRadius = r, Rings = 32, RingSegments = 8 },
-                Position = new Vector3(0f, 0.02f, 0f),
-                MaterialOverride = borderMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = new TorusMesh { InnerRadius = Mathf.Max(0.08f, innerR - 0.11f), OuterRadius = innerR, Rings = 28, RingSegments = 8 },
-                Position = new Vector3(0f, 0.02f, 0f),
-                MaterialOverride = borderMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-
-            fillPivot.AddChild(new MeshInstance3D
-            {
-                Mesh = BuildAnnulusMesh(innerR, r, 36),
-                Position = new Vector3(0f, 0.015f, 0f),
-                MaterialOverride = fillMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-            ringWave = new MeshInstance3D
-            {
-                Mesh = new TorusMesh { InnerRadius = Mathf.Max(0.1f, r - 0.18f), OuterRadius = r, Rings = 32, RingSegments = 8 },
-                Position = new Vector3(0f, 0.03f, 0f),
-                MaterialOverride = borderMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            };
+            root.AddChild(new MeshInstance3D { Mesh = BuildAnnulusMesh(innerR, r, 36), MaterialOverride = baseTintMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
+            fillPivot.AddChild(new MeshInstance3D { Mesh = BuildAnnulusMesh(innerR, r, 36), Position = new Vector3(0f, 0.015f, 0f), MaterialOverride = fillMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
+            ringWave = new MeshInstance3D { Mesh = new TorusMesh { InnerRadius = Mathf.Max(0.1f, r - 0.18f), OuterRadius = r, Rings = 32, RingSegments = 8 }, Position = new Vector3(0f, 0.03f, 0f), MaterialOverride = borderMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
             root.AddChild(ringWave);
         }
         else
         {
-            // Standard Circle AoE
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = new CylinderMesh { TopRadius = r, BottomRadius = r, Height = 0.015f, RadialSegments = 28 },
-                MaterialOverride = baseTintMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-            root.AddChild(new MeshInstance3D
-            {
-                Mesh = new TorusMesh { InnerRadius = Mathf.Max(0.1f, r - 0.14f), OuterRadius = r, Rings = 28, RingSegments = 8 },
-                Position = new Vector3(0f, 0.02f, 0f),
-                MaterialOverride = borderMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
-            fillPivot.AddChild(new MeshInstance3D
-            {
-                Mesh = new CylinderMesh { TopRadius = r, BottomRadius = r, Height = 0.025f, RadialSegments = 28 },
-                Position = new Vector3(0f, 0.015f, 0f),
-                MaterialOverride = fillMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            });
+            root.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = r, BottomRadius = r, Height = 0.015f, RadialSegments = 28 }, MaterialOverride = baseTintMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
+            root.AddChild(new MeshInstance3D { Mesh = new TorusMesh { InnerRadius = Mathf.Max(0.1f, r - 0.14f), OuterRadius = r, Rings = 28, RingSegments = 8 }, Position = new Vector3(0f, 0.02f, 0f), MaterialOverride = borderMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
+            fillPivot.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = r, BottomRadius = r, Height = 0.025f, RadialSegments = 28 }, Position = new Vector3(0f, 0.015f, 0f), MaterialOverride = fillMat, CastShadow = GeometryInstance3D.ShadowCastingSetting.Off });
         }
 
         root.AddChild(fillPivot);
@@ -1284,78 +1567,64 @@ public partial class EffectsRenderer : Node3D
         var active = new HashSet<string>(StringComparer.Ordinal);
         foreach (var sp in state.ActiveSpellEffects)
         {
-            // Lightnyan & pounce_dash have dedicated line/dash VFX — never draw a circle torus for them!
+            // Lightnyan & pounce_dash have dedicated line/dash VFX — never draw a circle seal for them!
             if (sp.SpellId is "lightnyan" or "pounce_dash") continue;
 
             active.Add(sp.Id);
             if (!_activeSpellNodes.TryGetValue(sp.Id, out var node))
             {
                 float r = Mathf.Max(1.2f, (float)sp.Radius);
-                if (sp.SpellId == "meteor_paw")
+                Color primary = sp.SpellId switch
                 {
-                    // Persistent cosmic violet/gold summoning sigil for the meteor rain zone!
-                    var sigil = new Node3D { Position = new Vector3((float)sp.X, 0.14f, (float)sp.Z) };
-                    sigil.AddChild(new MeshInstance3D
+                    "flamepurr" => Color.FromHtml("#ff6b1a"),
+                    "freezepaw" => Color.FromHtml("#38bdf8"),
+                    "healing_paw" => Color.FromHtml("#4ade80"),
+                    "aegis_purr" => Color.FromHtml("#facc15"),
+                    "meteor_paw" => Color.FromHtml("#c95bff"),
+                    _ => Color.FromHtml("#facc15"),
+                };
+                Color accent = sp.SpellId switch
+                {
+                    "flamepurr" => Color.FromHtml("#ffe066"),
+                    "freezepaw" => Color.FromHtml("#e0f2fe"),
+                    "healing_paw" => Color.FromHtml("#dcfce7"),
+                    "aegis_purr" => Color.FromHtml("#fef08a"),
+                    "meteor_paw" => Color.FromHtml("#ffbe4d"),
+                    _ => Color.FromHtml("#fffbeb"),
+                };
+
+                if (_runicShader != null)
+                {
+                    var sm = new ShaderMaterial { Shader = _runicShader };
+                    sm.SetShaderParameter("u_color", primary);
+                    sm.SetShaderParameter("u_accent_color", accent);
+                    sm.SetShaderParameter("u_shape", 0);
+                    sm.SetShaderParameter("u_progress", sp.SpellId == "meteor_paw" ? 0.85f : 0.65f);
+                    sm.SetShaderParameter("u_spin_speed", sp.SpellId == "meteor_paw" ? 1.35f : 0.95f);
+                    sm.SetShaderParameter("u_is_player_spell", 1.0f);
+
+                    var seal = new MeshInstance3D
                     {
-                        Mesh = new TorusMesh { InnerRadius = r - 0.18f, OuterRadius = r, Rings = 36, RingSegments = 8 },
-                        MaterialOverride = new StandardMaterial3D
-                        {
-                            AlbedoColor = Color.FromHtml("#c95bff"),
-                            EmissionEnabled = true,
-                            Emission = Color.FromHtml("#c95bff"),
-                            EmissionEnergyMultiplier = 2.0f,
-                            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                        },
+                        Mesh = new QuadMesh { Size = new Vector2(r * 2.05f, r * 2.05f) },
+                        Position = new Vector3((float)sp.X, 0.15f, (float)sp.Z),
+                        RotationDegrees = new Vector3(-90f, 0f, 0f),
+                        MaterialOverride = sm,
                         CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                    });
-                    sigil.AddChild(new MeshInstance3D
-                    {
-                        Mesh = new TorusMesh { InnerRadius = r * 0.56f, OuterRadius = r * 0.64f, Rings = 28, RingSegments = 8 },
-                        MaterialOverride = new StandardMaterial3D
-                        {
-                            AlbedoColor = Color.FromHtml("#ffbe4d"),
-                            EmissionEnabled = true,
-                            Emission = Color.FromHtml("#ffbe4d"),
-                            EmissionEnergyMultiplier = 1.9f,
-                            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                        },
-                        CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                    });
-                    sigil.AddChild(new MeshInstance3D
-                    {
-                        Mesh = new CylinderMesh { TopRadius = r, BottomRadius = r, Height = 0.015f, RadialSegments = 32 },
-                        MaterialOverride = new StandardMaterial3D
-                        {
-                            AlbedoColor = new Color(0.52f, 0.18f, 0.88f, 0.22f),
-                            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                        },
-                        CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                    });
-                    AddChild(sigil);
-                    node = sigil;
+                    };
+                    AddChild(seal);
+                    node = seal;
                 }
                 else
                 {
-                    Color c = sp.SpellId switch
-                    {
-                        "flamepurr" => Color.FromHtml("#ff6b1a"),
-                        "freezepaw" => Color.FromHtml("#38bdf8"),
-                        "healing_paw" => Color.FromHtml("#4ade80"),
-                        "aegis_purr" => Color.FromHtml("#ffe066"),
-                        _ => Color.FromHtml("#facc15"),
-                    };
                     node = new MeshInstance3D
                     {
                         Mesh = new TorusMesh { InnerRadius = r * 0.85f, OuterRadius = r, Rings = 28, RingSegments = 8 },
                         Position = new Vector3((float)sp.X, 0.16f, (float)sp.Z),
                         MaterialOverride = new StandardMaterial3D
                         {
-                            AlbedoColor = c,
+                            AlbedoColor = primary,
                             EmissionEnabled = true,
-                            Emission = c,
+                            Emission = primary,
                             EmissionEnergyMultiplier = 1.85f,
                             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
                         },
@@ -1366,16 +1635,18 @@ public partial class EffectsRenderer : Node3D
                 _activeSpellNodes[sp.Id] = node;
             }
 
+            float frac = Mathf.Clamp((float)(sp.Elapsed / System.Math.Max(0.05, sp.Duration)), 0f, 1f);
+            if (node is MeshInstance3D mi && mi.MaterialOverride is ShaderMaterial spellMat)
+                spellMat.SetShaderParameter("u_progress", sp.SpellId == "meteor_paw" ? 0.88f : Mathf.Clamp(0.25f + frac * 0.75f, 0f, 1f));
+
             if (sp.SpellId == "meteor_paw")
             {
-                node.Rotation = new Vector3(0f, _time * 1.4f, 0f);
                 float pulse = 0.96f + Mathf.Sin(_time * 6.5f) * 0.04f;
                 node.Scale = Vector3.One * pulse;
             }
             else
             {
-                float frac = Mathf.Clamp((float)(sp.Elapsed / System.Math.Max(0.05, sp.Duration)), 0f, 1f);
-                node.Scale = Vector3.One * (0.45f + frac * 0.72f);
+                node.Scale = Vector3.One * (0.58f + Mathf.Sin(frac * Mathf.Pi * 0.5f) * 0.48f);
             }
         }
 

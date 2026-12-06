@@ -4,11 +4,11 @@ using Felingard.Core.Models;
 namespace Felingard.Core.Simulation;
 
 public sealed record ShipHullConfig(
-    double HalfLength = 2.55,
-    double HalfWidth = 1.40,
-    double BowTaper = 0.44,
-    double SternTaper = 0.74,
-    double SafetyMargin = 0.45);
+    double HalfLength = 3.95,
+    double HalfWidth = 1.95,
+    double BowTaper = 0.42,
+    double SternTaper = 0.72,
+    double SafetyMargin = 0.55);
 
 public sealed record ShipPhysicsConfig
 {
@@ -18,51 +18,52 @@ public sealed record ShipPhysicsConfig
     public double MaxFrameDtSec { get; init; } = 0.05;
     public double MaxSubstepDisplacement { get; init; } = 0.30;
 
-    public double MaxForwardSpeed { get; init; } = 13.5;
-    public double MaxReverseSpeed { get; init; } = 4.2;
-    public double ForwardAcceleration { get; init; } = 9.5;
-    public double ReverseAcceleration { get; init; } = 5.0;
-    public double BrakeDeceleration { get; init; } = 16.0;
-    public double ReverseEngageDelaySec { get; init; } = 0.18;
-    public double StopSpeedEpsilon { get; init; } = 0.06;
+    // Realistic grand galleon inertia, sail thrust & sea handling
+    public double MaxForwardSpeed { get; init; } = 15.6;
+    public double MaxReverseSpeed { get; init; } = 4.6;
+    public double ForwardAcceleration { get; init; } = 7.2;
+    public double ReverseAcceleration { get; init; } = 4.4;
+    public double BrakeDeceleration { get; init; } = 12.5;
+    public double ReverseEngageDelaySec { get; init; } = 0.22;
+    public double StopSpeedEpsilon { get; init; } = 0.05;
 
-    public double LinearWaterDrag { get; init; } = 0.24;
-    public double QuadraticWaterDrag { get; init; } = 0.034;
-    public double CoastLinearDrag { get; init; } = 0.52;
-    public double TurnSpeedDragFactor { get; init; } = 0.22;
+    public double LinearWaterDrag { get; init; } = 0.16;
+    public double QuadraticWaterDrag { get; init; } = 0.025;
+    public double CoastLinearDrag { get; init; } = 0.30;
+    public double TurnSpeedDragFactor { get; init; } = 0.28;
 
-    public double MaxTurnRateRad { get; init; } = 2.25;
-    public double LowSpeedTurnFactor { get; init; } = 0.62;
-    public double OptimalTurnSpeedRatio { get; init; } = 0.55;
-    public double HighSpeedTurnFactor { get; init; } = 0.86;
-    public double ReverseTurnFactor { get; init; } = 0.68;
-    public double RudderResponseRate { get; init; } = 9.5;
-    public double RudderCenteringRate { get; init; } = 11.0;
-    public double AngularAccelRate { get; init; } = 8.5;
-    public double AngularDampingRate { get; init; } = 9.0;
+    public double MaxTurnRateRad { get; init; } = 1.78;
+    public double LowSpeedTurnFactor { get; init; } = 0.54;
+    public double OptimalTurnSpeedRatio { get; init; } = 0.58;
+    public double HighSpeedTurnFactor { get; init; } = 0.88;
+    public double ReverseTurnFactor { get; init; } = 0.62;
+    public double RudderResponseRate { get; init; } = 5.4;
+    public double RudderCenteringRate { get; init; } = 6.8;
+    public double AngularAccelRate { get; init; } = 4.8;
+    public double AngularDampingRate { get; init; } = 5.2;
 
-    public double MaxRollRad { get; init; } = 0.18;
-    public double RollResponseRate { get; init; } = 6.5;
-    public double MaxPitchRad { get; init; } = 0.09;
-    public double PitchResponseRate { get; init; } = 5.5;
-    public double BobAmplitude { get; init; } = 0.075;
-    public double BobFrequencyRad { get; init; } = 2.15;
-    public double SpeedBobSuppression { get; init; } = 0.35;
+    public double MaxRollRad { get; init; } = 0.24;
+    public double RollResponseRate { get; init; } = 4.2;
+    public double MaxPitchRad { get; init; } = 0.14;
+    public double PitchResponseRate { get; init; } = 4.0;
+    public double BobAmplitude { get; init; } = 0.11;
+    public double BobFrequencyRad { get; init; } = 1.85;
+    public double SpeedBobSuppression { get; init; } = 0.18;
 
     public ShipHullConfig Hull { get; init; } = new();
-    public double CollisionSpeedDamping { get; init; } = 0.78;
-    public double CoastSlideFriction { get; init; } = 0.12;
-    public double CollisionAngularBounce { get; init; } = 0.35;
+    public double CollisionSpeedDamping { get; init; } = 0.72;
+    public double CoastSlideFriction { get; init; } = 0.14;
+    public double CollisionAngularBounce { get; init; } = 0.32;
     public int MaxCollisionResolveIterations { get; init; } = 4;
     public double OceanBoundaryLimit { get; init; } = 152.0;
-    public double OceanBoundarySoftZone { get; init; } = 6.0;
+    public double OceanBoundarySoftZone { get; init; } = 6.5;
 }
 
 public static class ShipPhysics
 {
-    public const double ShipDeckHeightY = 0.56;
-    public const double ShipBoardingRadius = 8.4;
-    public const double DisembarkMaxWaterDist = 5.5;
+    public const double ShipDeckHeightY = 1.56;
+    public const double ShipBoardingRadius = 11.4;
+    public const double DisembarkMaxWaterDist = 7.4;
 
     public static Vec2 GetShipForward(double angle) => new(-System.Math.Sin(angle), -System.Math.Cos(angle));
     public static Vec2 GetShipRight(double angle) => new(System.Math.Cos(angle), -System.Math.Sin(angle));
@@ -81,9 +82,32 @@ public static class ShipPhysics
         return new Vec2(x + localRightX * cos + localAftZ * sin, z - localRightX * sin + localAftZ * cos);
     }
 
+    /// <summary>
+    /// Shared Gerstner-inspired ocean swell height & surface slope — synchronized 1:1 with ocean_water.gdshader
+    /// so the grand galleon physically climbs wave faces, plunges into troughs, and rolls with beam seas!
+    /// </summary>
+    public static (double Height, double SlopeX, double SlopeZ) SampleOceanWave(double x, double z, double time, double waveAmp = 1.0)
+    {
+        static double RawH(double px, double pz, double t, double amp)
+        {
+            double w1 = System.Math.Sin(px * 0.14 + t * 1.25) * System.Math.Cos(pz * 0.11 + t * 0.95);
+            double w2 = System.Math.Sin((px * 0.25 - pz * 0.21) + t * 1.75) * 0.58;
+            double w3 = System.Math.Cos((px * 0.09 + pz * 0.19) - t * 0.80) * 0.48;
+            double w4 = System.Math.Sin((px * 0.42 + pz * 0.34) + t * 2.45) * 0.18;
+            return (w1 + w2 + w3 + w4) * 0.145 * amp;
+        }
+
+        double h = RawH(x, z, time, waveAmp);
+        const double eps = 0.65;
+        double hx = RawH(x + eps, z, time, waveAmp);
+        double hz = RawH(x, z + eps, time, waveAmp);
+        return (h, (hx - h) / eps, (hz - h) / eps);
+    }
+
     public static WorldPoint3D GetHeroDeckAnchor(ShipState ship)
     {
-        var xz = ShipLocalToWorld(ship.X, ship.Z, ship.Angle, 0.0, 0.55);
+        // Cat captain stands visibly on the raised quarterdeck behind the main mast!
+        var xz = ShipLocalToWorld(ship.X, ship.Z, ship.Angle, 0.0, 1.15);
         return new WorldPoint3D(xz.X, ShorelineNavigation.WaterLevelY + ship.BobY + ShipDeckHeightY, xz.Z);
     }
 
@@ -123,39 +147,83 @@ public static class ShipPhysics
         return Math2D.Lerp(1.08, config.HighSpeedTurnFactor, u * u * (3.0 - 2.0 * u));
     }
 
-    private static double ComputeBobOffset(double bobPhase, double speedNorm, ShipPhysicsConfig config)
+    private static void UpdateWindAndSails(ShipState ship, double elapsedTime, double dt, double throttle)
     {
-        double waveAmp = config.BobAmplitude * (1.0 - config.SpeedBobSuppression * speedNorm);
-        return System.Math.Sin(bobPhase) * waveAmp + System.Math.Sin(bobPhase * 1.67 + 0.8) * (waveAmp * 0.35);
+        // Slowly shifting realistic maritime trade wind across the archipelago
+        double targetWindAngle = 0.65 + System.Math.Sin(elapsedTime * 0.032) * 0.85 + System.Math.Cos(elapsedTime * 0.017) * 0.55;
+        double targetWindStr = 0.68 + 0.34 * (0.5 + 0.5 * System.Math.Sin(elapsedTime * 0.047 + 0.9));
+        double windLerp = 1.0 - System.Math.Exp(-0.45 * dt);
+        ship.WindAngle = Math2D.NormalizeAngle(ship.WindAngle + Math2D.NormalizeAngle(targetWindAngle - ship.WindAngle) * windLerp);
+        ship.WindStrength += (targetWindStr - ship.WindStrength) * windLerp;
+
+        var fwd = GetShipForward(ship.Angle);
+        var right = GetShipRight(ship.Angle);
+        double windX = System.Math.Cos(ship.WindAngle);
+        double windZ = System.Math.Sin(ship.WindAngle);
+
+        double windForwardDot = fwd.X * windX + fwd.Z * windZ;   // +1 = full tailwind, -1 = dead headwind
+        double windCrossDot = right.X * windX + right.Z * windZ; // +1 = wind pushing toward starboard
+
+        // Broad reach & running catch maximum wind; close-hauled retains 0.62x speed so navigation always stays fun
+        double efficiency;
+        if (windForwardDot >= 0.0)
+            efficiency = Math2D.Lerp(1.08, 1.34, windForwardDot);
+        else
+            efficiency = Math2D.Lerp(1.08, 0.62, -windForwardDot);
+        ship.SailEfficiency = efficiency * (0.85 + ship.WindStrength * 0.25);
+
+        // Trim square yardarms naturally into the wind direction
+        double desiredYard = Math2D.Clamp(-windCrossDot * 0.52, -0.58, 0.58);
+        ship.SailYardAngle += (desiredYard - ship.SailYardAngle) * (1.0 - System.Math.Exp(-2.8 * dt));
+
+        double desiredBillow = ship.IsSailing
+            ? Math2D.Clamp(0.28 + System.Math.Max(0.0, throttle) * 0.45 + System.Math.Max(0.0, windForwardDot + 0.35) * 0.32 * ship.WindStrength, 0.18, 1.0)
+            : 0.14 + ship.WindStrength * 0.12;
+        ship.SailBillow += (desiredBillow - ship.SailBillow) * (1.0 - System.Math.Exp(-3.2 * dt));
     }
 
-    public static void UpdateIdleBobbing(ShipState ship, double rawDt, ShipPhysicsConfig? cfg = null)
+    public static void UpdateIdleBobbing(ShipState ship, double rawDt, double elapsedTime = 0.0, ShipPhysicsConfig? cfg = null)
     {
         var config = cfg ?? ShipPhysicsConfig.Default;
         double dt = Math2D.Clamp(rawDt, 0.0, config.MaxFrameDtSec);
         if (dt <= 0) return;
 
+        UpdateWindAndSails(ship, elapsedTime, dt, 0.0);
+        var wave = SampleOceanWave(ship.X, ship.Z, elapsedTime, 0.85);
+        var fwd = GetShipForward(ship.Angle);
+        var right = GetShipRight(ship.Angle);
+
         ship.BobPhase = (ship.BobPhase + config.BobFrequencyRad * dt) % Math2D.TwoPi;
-        ship.BobY = ComputeBobOffset(ship.BobPhase, 0, config);
+        ship.BobY = wave.Height * 0.82 + System.Math.Sin(ship.BobPhase) * 0.035;
+
+        double wavePitch = -(wave.SlopeX * fwd.X + wave.SlopeZ * fwd.Z) * 0.55;
+        double waveRoll = (wave.SlopeX * right.X + wave.SlopeZ * right.Z) * 0.72;
 
         double settle = 1.0 - System.Math.Exp(-config.RollResponseRate * dt);
-        ship.Roll += (System.Math.Sin(ship.BobPhase * 0.73 + 1.1) * 0.025 - ship.Roll) * settle;
-        ship.Pitch += (System.Math.Cos(ship.BobPhase * 0.91) * 0.015 - ship.Pitch) * settle;
+        ship.Roll += (waveRoll + System.Math.Sin(ship.BobPhase * 0.73 + 1.1) * 0.025 - ship.Roll) * settle;
+        ship.Pitch += (wavePitch + System.Math.Cos(ship.BobPhase * 0.91) * 0.015 - ship.Pitch) * settle;
         ship.Rudder += (0 - ship.Rudder) * (1.0 - System.Math.Exp(-config.RudderCenteringRate * dt));
         if (System.Math.Abs(ship.Rudder) < 1e-3) ship.Rudder = 0;
 
+        ship.LanternSwingX += (-ship.Roll * 1.45 - ship.LanternSwingX) * (1.0 - System.Math.Exp(-4.5 * dt));
+        ship.LanternSwingZ += (-ship.Pitch * 1.35 - ship.LanternSwingZ) * (1.0 - System.Math.Exp(-4.5 * dt));
+
         ship.Speed = 0;
+        ship.SpeedKnots = 0;
+        ship.LateralDrift = 0;
         ship.AngularVelocity = 0;
         ship.Vx = 0;
         ship.Vz = 0;
         ship.WakeIntensity = 0;
+        ship.HullStress = 0;
         ship.ReverseEngageTimer = 0;
         ship.IsCollidingShore = false;
     }
 
     public static (bool collided, double impactIntensity, int substeps) Step(
         ShipState ship, double throttleInput, double steerInput, double rawDt,
-        ShorelineNavigation? shoreline = null, ShipPhysicsConfig? cfg = null)
+        ShorelineNavigation? shoreline = null, ShipPhysicsConfig? cfg = null,
+        double elapsedTime = 0.0, List<GameEvent>? events = null)
     {
         var config = cfg ?? ShipPhysicsConfig.Default;
         double dt = Math2D.Clamp(rawDt, 0.0, config.MaxFrameDtSec);
@@ -163,7 +231,23 @@ public static class ShipPhysics
         double steer = Math2D.Clamp(steerInput, -1.0, 1.0);
         if (dt <= 0) return (false, 0, 0);
 
-        double upperSpeed = System.Math.Abs(ship.Speed) + System.Math.Max(config.ForwardAcceleration, config.BrakeDeceleration) * dt;
+        double prevEff = ship.SailEfficiency;
+        UpdateWindAndSails(ship, elapsedTime, dt, throttle);
+
+        if (ship.SailSnapCooldown > 0) ship.SailSnapCooldown = System.Math.Max(0, ship.SailSnapCooldown - dt);
+        if (ship.HullCreakCooldown > 0) ship.HullCreakCooldown = System.Math.Max(0, ship.HullCreakCooldown - dt);
+
+        // Emit crisp sail snap audio event when catching wind or tacking sharply!
+        if (events != null && ship.SailSnapCooldown <= 0
+            && ((System.Math.Abs(ship.SailEfficiency - prevEff) > 0.025 && System.Math.Abs(steer) > 0.45)
+                || (throttle > 0.5 && ship.Speed < 2.2)))
+        {
+            ship.SailSnapCooldown = 2.6;
+            events.Add(new GameEvent { Type = "ship_sail_snap", X = ship.X, Z = ship.Z, Value = ship.WindStrength });
+        }
+
+        double maxFwdWithWind = config.MaxForwardSpeed * Math2D.Clamp(ship.SailEfficiency, 0.65, 1.32);
+        double upperSpeed = System.Math.Abs(ship.Speed) + System.Math.Max(config.ForwardAcceleration * 1.35, config.BrakeDeceleration) * dt;
         int timeSteps = (int)System.Math.Ceiling(dt / config.FixedSubstepSec);
         int dispSteps = (int)System.Math.Ceiling((upperSpeed * dt) / config.MaxSubstepDisplacement);
         int substeps = System.Math.Max(1, System.Math.Max(timeSteps, dispSteps));
@@ -202,8 +286,9 @@ public static class ShipPhysics
                 }
                 else
                 {
+                    double windAccel = config.ForwardAcceleration * Math2D.Clamp(ship.SailEfficiency, 0.65, 1.35);
                     double drag = config.LinearWaterDrag * absV + config.QuadraticWaterDrag * absV * absV + config.TurnSpeedDragFactor * absV * turnNorm * turnNorm;
-                    ship.Speed = Math2D.Clamp(ship.Speed + (config.ForwardAcceleration * throttle - drag) * h, 0, config.MaxForwardSpeed);
+                    ship.Speed = Math2D.Clamp(ship.Speed + (windAccel * throttle - drag) * h, 0, maxFwdWithWind);
                 }
             }
             else if (throttle < -0.05)
@@ -239,9 +324,15 @@ public static class ShipPhysics
                 }
             }
 
+            // Realistic keel leeway / lateral slide in sharp turns and beam winds!
             var fwd = GetShipForward(ship.Angle);
-            double nextX = ship.X + fwd.X * ship.Speed * h;
-            double nextZ = ship.Z + fwd.Z * ship.Speed * h;
+            var right = GetShipRight(ship.Angle);
+            double windCross = right.X * System.Math.Cos(ship.WindAngle) + right.Z * System.Math.Sin(ship.WindAngle);
+            double targetDrift = (ship.AngularVelocity * ship.Speed * 0.14) + windCross * ship.WindStrength * 0.48 * Math2D.Clamp(absV / 6.0, 0.0, 1.0);
+            ship.LateralDrift += (Math2D.Clamp(targetDrift, -3.2, 3.2) - ship.LateralDrift) * (1.0 - System.Math.Exp(-3.5 * h));
+
+            double nextX = ship.X + (fwd.X * ship.Speed + right.X * ship.LateralDrift) * h;
+            double nextZ = ship.Z + (fwd.Z * ship.Speed + right.Z * ship.LateralDrift) * h;
 
             if (shoreline != null)
             {
@@ -254,6 +345,7 @@ public static class ShipPhysics
                 ship.NearestCoastIslandId = res.NearestIslandId;
                 if (res.Collided)
                 {
+                    ship.LateralDrift *= 0.35;
                     anyCollided = true;
                     if (res.ImpactIntensity > maxImpact) maxImpact = res.ImpactIntensity;
                 }
@@ -264,26 +356,47 @@ public static class ShipPhysics
                 ship.Z = nextZ;
             }
 
+            // Synchronize galleon heave, pitch, and roll directly with visible ocean waves + sail heel!
             double speedNorm = Math2D.Clamp(System.Math.Abs(ship.Speed) / config.MaxForwardSpeed, 0, 1);
+            var wave = SampleOceanWave(ship.X, ship.Z, elapsedTime, 1.0 + ship.WindStrength * 0.25);
             ship.BobPhase = (ship.BobPhase + config.BobFrequencyRad * h) % Math2D.TwoPi;
-            ship.BobY = ComputeBobOffset(ship.BobPhase, speedNorm, config);
+            ship.BobY = wave.Height * (1.0 - config.SpeedBobSuppression * speedNorm * 0.5) + System.Math.Sin(ship.BobPhase) * 0.03;
+
+            double wavePitch = -(wave.SlopeX * fwd.X + wave.SlopeZ * fwd.Z) * 0.68;
+            double waveRoll = (wave.SlopeX * right.X + wave.SlopeZ * right.Z) * 0.85;
 
             double turnRatio = Math2D.Clamp(ship.AngularVelocity / config.MaxTurnRateRad, -1, 1);
-            double targetRoll = -turnRatio * config.MaxRollRad * (0.45 + 0.55 * speedNorm) + System.Math.Sin(ship.BobPhase * 0.73 + 1.1) * 0.025;
+            double windHeel = windCross * ship.WindStrength * 0.085 * ship.SailBillow;
+            double targetRoll = Math2D.Clamp(-turnRatio * config.MaxRollRad * (0.42 + 0.68 * speedNorm) + windHeel + waveRoll, -0.32, 0.32);
             ship.Roll += (targetRoll - ship.Roll) * (1.0 - System.Math.Exp(-config.RollResponseRate * h));
 
             double accelNorm = Math2D.Clamp(((ship.Speed - prevSpeed) / System.Math.Max(h, 1e-5)) / config.ForwardAcceleration, -1, 1);
-            double cruiseBow = ship.Speed > 0 ? speedNorm * (config.MaxPitchRad * 0.34) : 0;
-            double targetPitch = Math2D.Clamp(accelNorm * config.MaxPitchRad * 0.72 + cruiseBow, -config.MaxPitchRad, config.MaxPitchRad)
-                + System.Math.Cos(ship.BobPhase * 0.91) * 0.015;
+            double cruiseBow = ship.Speed > 0 ? speedNorm * (config.MaxPitchRad * 0.36) : 0;
+            double targetPitch = Math2D.Clamp(accelNorm * config.MaxPitchRad * 0.68 + cruiseBow + wavePitch, -0.22, 0.22);
             ship.Pitch += (targetPitch - ship.Pitch) * (1.0 - System.Math.Exp(-config.PitchResponseRate * h));
+
+            // Swinging stern lantern pendulum response
+            double targetLanX = -ship.Roll * 1.85 - turnRatio * 0.22 + System.Math.Sin(ship.BobPhase * 1.4) * 0.06;
+            double targetLanZ = -ship.Pitch * 1.65 - accelNorm * 0.16;
+            ship.LanternSwingX += (targetLanX - ship.LanternSwingX) * (1.0 - System.Math.Exp(-5.5 * h));
+            ship.LanternSwingZ += (targetLanZ - ship.LanternSwingZ) * (1.0 - System.Math.Exp(-5.5 * h));
         }
 
         var finalFwd = GetShipForward(ship.Angle);
-        ship.Vx = finalFwd.X * ship.Speed;
-        ship.Vz = finalFwd.Z * ship.Speed;
+        var finalRight = GetShipRight(ship.Angle);
+        ship.Vx = finalFwd.X * ship.Speed + finalRight.X * ship.LateralDrift;
+        ship.Vz = finalFwd.Z * ship.Speed + finalRight.Z * ship.LateralDrift;
+        ship.SpeedKnots = System.Math.Sqrt(ship.Vx * ship.Vx + ship.Vz * ship.Vz) * 1.45;
         ship.WakeIntensity = Math2D.Clamp(System.Math.Abs(ship.Speed) / config.MaxForwardSpeed, 0, 1);
+        ship.HullStress = Math2D.Clamp(System.Math.Abs(ship.Roll) * 3.2 + System.Math.Abs(ship.Pitch) * 2.5 + ship.WakeIntensity * 0.45, 0, 1);
         ship.IsCollidingShore = anyCollided;
+
+        if (events != null && ship.HullCreakCooldown <= 0 && ship.HullStress > 0.52)
+        {
+            ship.HullCreakCooldown = 3.2;
+            events.Add(new GameEvent { Type = "ship_hull_creak", X = ship.X, Z = ship.Z, Value = ship.HullStress });
+        }
+
         return (anyCollided, maxImpact, substeps);
     }
 }

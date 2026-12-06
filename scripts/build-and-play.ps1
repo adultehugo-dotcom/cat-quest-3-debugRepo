@@ -24,6 +24,7 @@ $LogFile = Join-Path $BuildDir 'last-build.log'
 
 $ToolchainRoot = Join-Path $env:LOCALAPPDATA 'FelingardToolchain'
 $AssetsCacheDir = Join-Path $ToolchainRoot 'assets-cache'
+$RealisticWebCacheDir = Join-Path $ToolchainRoot 'realistic-web-cache'
 $DotnetDir = Join-Path $ToolchainRoot 'dotnet'
 $GodotVersion = '4.4.1-stable'
 $GodotTemplateDirName = '4.4.1.stable.mono'
@@ -351,6 +352,144 @@ function Try-RecoverAssetsAutomatically([string]$targetAssetsDir) {
     return $false
 }
 
+function Try-DownloadPolyHavenTexture([string]$slotName, [string[]]$candidateIds, [string]$outDir) {
+    $diffTarget = Join-Path $outDir "${slotName}_albedo.jpg"
+    $normTarget = Join-Path $outDir "${slotName}_normal.jpg"
+    $roughTarget = Join-Path $outDir "${slotName}_roughness.jpg"
+    if ((Test-Path $diffTarget) -and (Test-Path $normTarget)) { return $true }
+
+    $headers = @{ 'User-Agent' = 'FelingardRealisticPBR/1.0' }
+    foreach ($assetId in $candidateIds) {
+        try {
+            $files = Invoke-RestMethod -Uri "https://api.polyhaven.com/files/$assetId" -Headers $headers -TimeoutSec 15 -UseBasicParsing
+            $diffUrl = $null
+            if ($files.Diffuse -and $files.Diffuse.'1k') {
+                if ($files.Diffuse.'1k'.jpg -and $files.Diffuse.'1k'.jpg.url) { $diffUrl = $files.Diffuse.'1k'.jpg.url }
+                elseif ($files.Diffuse.'1k'.png -and $files.Diffuse.'1k'.png.url) { $diffUrl = $files.Diffuse.'1k'.png.url }
+            }
+            $normUrl = $null
+            if ($files.nor_gl -and $files.nor_gl.'1k') {
+                if ($files.nor_gl.'1k'.jpg -and $files.nor_gl.'1k'.jpg.url) { $normUrl = $files.nor_gl.'1k'.jpg.url }
+                elseif ($files.nor_gl.'1k'.png -and $files.nor_gl.'1k'.png.url) { $normUrl = $files.nor_gl.'1k'.png.url }
+            }
+            $roughUrl = $null
+            if ($files.Rough -and $files.Rough.'1k') {
+                if ($files.Rough.'1k'.jpg -and $files.Rough.'1k'.jpg.url) { $roughUrl = $files.Rough.'1k'.jpg.url }
+                elseif ($files.Rough.'1k'.png -and $files.Rough.'1k'.png.url) { $roughUrl = $files.Rough.'1k'.png.url }
+            }
+
+            if ($diffUrl -and $normUrl) {
+                Download-FileFast -url $diffUrl -outFile $diffTarget
+                Download-FileFast -url $normUrl -outFile $normTarget
+                if ($roughUrl) {
+                    try { Download-FileFast -url $roughUrl -outFile $roughTarget } catch { }
+                }
+                return $true
+            }
+        } catch {
+            # Try next Poly Haven candidate ID
+        }
+    }
+    return $false
+}
+
+function Try-DownloadPolyHavenGltfModel([string]$assetId, [string]$outDir, [string]$targetGltfName) {
+    $gltfOut = Join-Path $outDir $targetGltfName
+    if (Test-Path $gltfOut) { return $true }
+
+    $headers = @{ 'User-Agent' = 'FelingardRealisticPBR/1.0' }
+    try {
+        $files = Invoke-RestMethod -Uri "https://api.polyhaven.com/files/$assetId" -Headers $headers -TimeoutSec 20 -UseBasicParsing
+        if (-not $files.gltf) { return $false }
+
+        $resNode = $null
+        foreach ($res in @('1k', '2k')) {
+            if ($files.gltf.$res -and $files.gltf.$res.gltf -and $files.gltf.$res.gltf.url) {
+                $resNode = $files.gltf.$res.gltf
+                break
+            }
+        }
+        if (-not $resNode) { return $false }
+
+        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+        Download-FileFast -url $resNode.url -outFile $gltfOut
+
+        if ($resNode.include) {
+            foreach ($prop in $resNode.include.PSObject.Properties) {
+                $relPath = $prop.Name.Replace('/', '\')
+                $incUrl = $prop.Value.url
+                if (-not $incUrl) { continue }
+                $destFile = Join-Path $outDir $relPath
+                if (-not (Test-Path $destFile)) {
+                    Download-FileFast -url $incUrl -outFile $destFile
+                }
+            }
+        }
+        return (Test-Path $gltfOut)
+    } catch {
+        Remove-Item $gltfOut -Force -ErrorAction SilentlyContinue
+        return $false
+    }
+}
+
+function Sync-RealisticWebAssets([string]$targetAssetsDir) {
+    $pbrCacheDir = Join-Path $RealisticWebCacheDir 'pbr'
+    $shipCacheDir = Join-Path $RealisticWebCacheDir 'ship'
+    $creatureCacheDir = Join-Path $RealisticWebCacheDir 'creatures'
+    $stampFile = Join-Path $RealisticWebCacheDir '.pbr-v1.ready'
+
+    New-Item -ItemType Directory -Force -Path $pbrCacheDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $shipCacheDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $creatureCacheDir | Out-Null
+
+    if (-not (Test-Path $stampFile)) {
+        Write-Step "Telechargement unique des assets PBR realistes CC0 (Poly Haven) + grand galion 3D..."
+        $texSpecs = @(
+            @{ Slot = 'grass';         Ids = @('leafy_grass', 'aerial_grass_rock', 'coast_sand_rocks_02') },
+            @{ Slot = 'forest';        Ids = @('forest_leaves_02', 'forrest_ground_01', 'forest_leaves_03') },
+            @{ Slot = 'snow';          Ids = @('snow_02', 'snow_01', 'snow_03') },
+            @{ Slot = 'path';          Ids = @('cobblestone_floor_04', 'cobblestone_floor_02', 'cobblestone_floor_08') },
+            @{ Slot = 'sand';          Ids = @('sand_01', 'coast_sand_01', 'aerial_beach_01') },
+            @{ Slot = 'dungeon_wall';  Ids = @('castle_brick_02_red', 'medieval_blocks_03', 'stone_wall') },
+            @{ Slot = 'dungeon_floor'; Ids = @('cobblestone_floor_08', 'stone_tile_01', 'mossy_cobblestone') }
+        )
+
+        $texOk = 0
+        foreach ($spec in $texSpecs) {
+            if (Try-DownloadPolyHavenTexture -slotName $spec.Slot -candidateIds $spec.Ids -outDir $pbrCacheDir) {
+                $texOk++
+            }
+        }
+
+        $shipOk = Try-DownloadPolyHavenGltfModel -assetId 'ship_pinnace' -outDir $shipCacheDir -targetGltfName 'galleon_pinnace.gltf'
+
+        # Attempt CC0 realistic Loch Ness / Plesiosaur GLB fetch (built-in sculpted PBR Loch Ness takes over seamlessly if unreachable)
+        $nessieOut = Join-Path $creatureCacheDir 'loch_ness.glb'
+        if (-not (Test-Path $nessieOut)) {
+            try {
+                $grabPage = Invoke-WebRequest -Uri 'https://grab3d.com/model/plesiosaurier' -Headers @{ 'User-Agent' = 'FelingardRealisticPBR/1.0' } -TimeoutSec 10 -UseBasicParsing
+                if ($grabPage.Content -match 'https?://[^"''\s]+\.glb') {
+                    Download-FileFast -url $Matches[0] -outFile $nessieOut
+                }
+            } catch {
+                # Built-in sculpted PBR Loch Ness Plesiosaur takes over seamlessly
+            }
+        }
+
+        if ($texOk -gt 0 -or $shipOk) {
+            Set-Content -Path $stampFile -Value "ok:$texOk|ship:$shipOk" -NoNewline
+            Write-Step "Assets realistes web prets ($texOk packs PBR + galion 3D=$shipOk)."
+        } else {
+            Write-Step "Mode hors-ligne detecte : utilisation des textures PBR locales optimisees."
+        }
+    }
+
+    $dstWebDir = Join-Path $targetAssetsDir 'realistic_web'
+    if (Test-Path $RealisticWebCacheDir) {
+        Sync-AssetTree -src $RealisticWebCacheDir -dst $dstWebDir
+    }
+}
+
 function Invoke-NativeStep {
     param(
         [string]$Label,
@@ -607,7 +746,10 @@ if (-not (Test-AssetsReady $AssetsCacheDir)) {
     Sync-AssetTree -src $assetsDir -dst $AssetsCacheDir
 }
 
-# Recompute fingerprint now that assets are guaranteed present
+# 4b. Sync CC0 realistic PBR textures, 3D galleon & sea creature assets from Poly Haven / web
+Sync-RealisticWebAssets -targetAssetsDir $assetsDir
+
+# Recompute fingerprint now that all assets (including web PBR) are guaranteed present
 $currentHash = Get-SourceFingerprint
 
 # 5. Restore & compile C# solution in Godot's ExportRelease configuration

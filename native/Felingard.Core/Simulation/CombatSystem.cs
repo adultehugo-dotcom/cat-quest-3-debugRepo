@@ -200,6 +200,8 @@ public static class CombatSystem
         int lv = System.Math.Max(1, p.SpellLevels.GetValueOrDefault(spellId, 1));
         p.Mp -= def.MpCost;
         p.SpellCooldowns[spellId] = def.Cooldown;
+        p.SpellCastAnimTimer = 0.44;
+        p.LastSpellCastId = spellId;
 
         double power = db.GetSpellPower(spellId, lv, p.Stats.Mag) * StatusEffects.GetOutgoingDamageMultiplier(p.ActiveStatuses);
         bool isCrit = rng.NextDouble() < p.Stats.CritChance;
@@ -400,6 +402,13 @@ public static class CombatSystem
         if (proc != null && enemy.Hp > 0)
             StatusEffects.Apply(enemy.ActiveStatuses, enemy.Hp, enemy.X, enemy.Z, proc, events, rng, enemyId: enemy.Id, enemyTypeId: enemy.TypeId);
 
+        // Very spectacular AAA hit-stop freeze frames on impacts, crits, finishers & enemy deaths
+        bool isFinisherHit = state.Player.ComboStep == 0 && state.Player.AttackAnimTimer > 0.05;
+        double hitstopDur = enemy.Hp <= 0
+            ? (enemy.IsBoss ? 0.11 : 0.072)
+            : (isCrit ? 0.074 : (isFinisherHit ? 0.068 : 0.026));
+        state.HitstopTimer = System.Math.Max(state.HitstopTimer, hitstopDur);
+
         if (enemy.Hp > 0 && enemy.State != "staggered" && staggerPower > 0)
         {
             enemy.Stagger += staggerPower;
@@ -409,6 +418,7 @@ public static class CombatSystem
                 enemy.Stagger = 0;
                 enemy.State = "staggered";
                 enemy.StaggeredTimer = enemy.IsBoss ? 2.4 : 1.8;
+                state.HitstopTimer = System.Math.Max(state.HitstopTimer, 0.088);
                 state.Telegraphs.RemoveAll(t => t.OwnerId == enemy.Id);
                 events.Add(new GameEvent
                 {
@@ -527,8 +537,9 @@ public static class CombatSystem
         }
 
         p.Hp = System.Math.Max(0, p.Hp - mitigated);
-        p.HitFlashTimer = 0.22;
-        p.InvulnTimer = 0.42;
+        p.HitFlashTimer = 0.24;
+        p.InvulnTimer = 0.44;
+        state.HitstopTimer = System.Math.Max(state.HitstopTimer, 0.056);
 
         double kbAngle = Math2D.AngleBetween(sourceX, sourceZ, p.X, p.Z);
         p.KnockbackVx += System.Math.Cos(kbAngle) * 5.2;
