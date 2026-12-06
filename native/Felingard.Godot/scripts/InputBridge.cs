@@ -87,8 +87,8 @@ public sealed class InputBridge
             _prevSpells[spellId] = down;
         }
 
-        // Raycast mouse onto Y=0 ground plane for accurate pointer aim
-        if (camera != null && !pointerOverUi)
+        // Raycast mouse onto Y=0 ground plane for accurate pointer aim (stays active when grazing HUD corners)
+        if (camera != null && !uiBlockingPointer)
         {
             Vector2 mousePos = viewport.GetMousePosition();
             Vector3 rayOrigin = camera.ProjectRayOrigin(mousePos);

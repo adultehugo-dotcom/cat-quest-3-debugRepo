@@ -131,6 +131,8 @@ public partial class Main : Node3D
         {
             if (ev.Type is "damage_player" or "telegraph_impact" or "boss_phase_two")
                 _cameraShake = Mathf.Max(_cameraShake, 0.34f * _options.CameraShakeScale);
+            else if (ev.Type == "meteor_impact")
+                _cameraShake = Mathf.Max(_cameraShake, 0.20f * _options.CameraShakeScale);
             else if (ev.Type == "damage_enemy" && ev.IsCrit)
                 _cameraShake = Mathf.Max(_cameraShake, 0.14f * _options.CameraShakeScale);
             else if (ev.Type == "spell_cast")
@@ -160,6 +162,7 @@ public partial class Main : Node3D
         _effectsRenderer.SpawnEventVfx(events);
         _effectsRenderer.Sync(_engine.State, _engine.Db, dt);
         _audio.UpdateMusic(_engine.GetRecommendedMusicTheme());
+        _audio.UpdateAmbienceAndFootsteps(_engine.State, _engine.Db, _engine.Shoreline, _weather, dt);
         _audio.HandleEvents(events);
         _ui.Sync(dt, events);
     }
@@ -197,21 +200,21 @@ public partial class Main : Node3D
             BackgroundColor = Color.FromHtml("#161124"),
             Sky = new Sky { SkyMaterial = _skyMat },
             AmbientLightSource = global::Godot.Environment.AmbientSource.Color,
-            AmbientLightColor = Color.FromHtml("#fff5e4"),
-            AmbientLightEnergy = 0.55f,
-            AmbientLightSkyContribution = 0.45f,
+            AmbientLightColor = Color.FromHtml("#f0e4d0"),
+            AmbientLightEnergy = 0.30f,
+            AmbientLightSkyContribution = 0.0f,
             FogEnabled = true,
             FogLightColor = Color.FromHtml("#3f8cb3"),
-            FogDensity = 0.0022f,
+            FogDensity = 0.0020f,
             TonemapMode = global::Godot.Environment.ToneMapper.Filmic,
-            TonemapExposure = 1.06f,
+            TonemapExposure = 0.88f,
             AdjustmentEnabled = true,
-            AdjustmentSaturation = 1.12f,
-            AdjustmentContrast = 1.04f,
+            AdjustmentSaturation = 1.08f,
+            AdjustmentContrast = 1.03f,
             GlowEnabled = true,
-            GlowIntensity = 0.38f,
-            GlowBloom = 0.14f,
-            GlowHdrThreshold = 1.15f,
+            GlowIntensity = 0.16f,
+            GlowBloom = 0.04f,
+            GlowHdrThreshold = 1.45f,
         };
         _worldEnv = new WorldEnvironment { Name = "WorldEnvironment", Environment = env };
         AddChild(_worldEnv);
@@ -220,7 +223,7 @@ public partial class Main : Node3D
         {
             Name = "SunLight",
             LightColor = Color.FromHtml("#fff0d4"),
-            LightEnergy = 1.55f,
+            LightEnergy = 1.02f,
             ShadowEnabled = true,
             ShadowBias = 0.08f,
             ShadowBlur = 1.6f,
@@ -253,14 +256,16 @@ public partial class Main : Node3D
         if (isOverworld)
         {
             env.BackgroundMode = global::Godot.Environment.BGMode.Sky;
-            env.AmbientLightSource = global::Godot.Environment.AmbientSource.Sky;
+            env.AmbientLightSource = global::Godot.Environment.AmbientSource.Color;
+            env.AmbientLightSkyContribution = 0.0f;
             _skyMat.SkyTopColor = _weather.SkyTopColor;
             _skyMat.SkyHorizonColor = _weather.SkyHorizonColor;
             _skyMat.GroundHorizonColor = _weather.WaterMid;
             _skyMat.GroundBottomColor = _weather.WaterDeep;
 
             env.AmbientLightColor = _weather.AmbientColor;
-            env.AmbientLightEnergy = Mathf.Max(0.32f, _weather.AmbientEnergy * 1.32f);
+            env.AmbientLightEnergy = Mathf.Clamp(_weather.AmbientEnergy, 0.20f, 0.44f);
+            env.TonemapExposure = 0.88f;
             env.FogEnabled = true;
             env.FogLightColor = _weather.FogColor;
             env.FogDensity = _weather.FogDensity;
@@ -285,14 +290,16 @@ public partial class Main : Node3D
             env.BackgroundMode = global::Godot.Environment.BGMode.Color;
             env.BackgroundColor = atmo.Bg;
             env.AmbientLightSource = global::Godot.Environment.AmbientSource.Color;
+            env.AmbientLightSkyContribution = 0.0f;
             env.AmbientLightColor = atmo.Amb;
-            env.AmbientLightEnergy = atmo.AmbEnergy;
+            env.AmbientLightEnergy = atmo.AmbEnergy * 0.72f;
+            env.TonemapExposure = 0.94f;
             env.FogEnabled = true;
             env.FogLightColor = atmo.Fog;
             env.FogDensity = 0.011f;
 
             _sunLight.LightColor = atmo.Sun;
-            _sunLight.LightEnergy = atmo.SunEnergy;
+            _sunLight.LightEnergy = atmo.SunEnergy * 0.85f;
             _sunLight.ShadowEnabled = true;
             _sunLight.RotationDegrees = new Vector3(-62f, 22f, 0f);
         }

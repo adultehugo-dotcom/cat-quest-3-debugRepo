@@ -34,7 +34,8 @@ public static class EnemyAISystem
                     Angle = t.Angle,
                     Radius = t.Radius,
                     Color = t.Color,
-                    SfxId = "telegraph_impact",
+                    EnemyTypeId = t.OwnerTypeId,
+                    SfxId = ResolveMonsterAttackSfx(t.OwnerTypeId, t.Element, t.Shape),
                 });
                 state.Telegraphs.RemoveAt(i);
             }
@@ -94,7 +95,7 @@ public static class EnemyAISystem
                     EnemyId = e.Id,
                     EnemyTypeId = e.TypeId,
                     Text = def.PhaseTwoDialogue ?? $"{e.Name} entre en Phase 2 !",
-                    SfxId = "boss_roar",
+                    SfxId = "boss_dragon_roar",
                 });
             }
 
@@ -241,7 +242,7 @@ public static class EnemyAISystem
 
                 if (chosen != null)
                 {
-                    StartAttackTelegraph(state, e, def, chosen, p, rng);
+                    StartAttackTelegraph(state, e, def, chosen, p, events, rng);
                     continue;
                 }
             }
@@ -312,7 +313,7 @@ public static class EnemyAISystem
     }
 
     private static void StartAttackTelegraph(
-        GameState state, EnemyInstance e, EnemyDef def, EnemyAttackPatternDef pat, PlayerState p, Random rng)
+        GameState state, EnemyInstance e, EnemyDef def, EnemyAttackPatternDef pat, PlayerState p, List<GameEvent> events, Random rng)
     {
         double angle = Math2D.AngleBetween(e.X, e.Z, p.X, p.Z);
         double windup = e.Phase >= 2 ? pat.WindupDuration * 0.85 : pat.WindupDuration;
@@ -324,6 +325,16 @@ public static class EnemyAISystem
         e.ActivePatternId = pat.Id;
         e.ActiveLungeAngle = angle;
         e.FacingX = System.Math.Cos(angle) >= 0 ? 1 : -1;
+
+        events.Add(new GameEvent
+        {
+            Type = "enemy_telegraph",
+            X = e.X,
+            Z = e.Z,
+            EnemyId = e.Id,
+            EnemyTypeId = e.TypeId,
+            SfxId = ResolveMonsterTelegraphSfx(e.TypeId),
+        });
 
         int count = e.Phase >= 2 && pat.MultiCountPhase2.HasValue
             ? pat.MultiCountPhase2.Value
@@ -362,5 +373,32 @@ public static class EnemyAISystem
                 StatusProc = pat.StatusProc,
             });
         }
+    }
+
+    private static string ResolveMonsterTelegraphSfx(string? typeId) => typeId switch
+    {
+        "boss_dragon_claw" => "boss_dragon_telegraph",
+        "boss_rat_king" => "boss_rat_telegraph",
+        "slime_yarn" or "swamp_toad" or "boss_swamp_hydra" => "monster_slime_telegraph",
+        "mouse_goblin" or "mimic" => "monster_goblin_telegraph",
+        "thorn_wolf" or "dune_viper" or "boss_sand_sphinx" or "boss_corsair_captain" => "monster_wolf_telegraph",
+        "fishbone_skeleton" or "lava_knight" => "monster_skeleton_telegraph",
+        _ => "monster_golem_telegraph",
+    };
+
+    private static string ResolveMonsterAttackSfx(string? typeId, string? element, string? shape)
+    {
+        if (typeId == "boss_dragon_claw")
+            return element == "fire" || shape == "cone" ? "boss_dragon_flame" : "boss_dragon_slam";
+        return typeId switch
+        {
+            "boss_rat_king" => "boss_rat_attack",
+            "slime_yarn" or "swamp_toad" or "boss_swamp_hydra" => "monster_slime_attack",
+            "mouse_goblin" or "mimic" => "monster_goblin_attack",
+            "thorn_wolf" or "dune_viper" or "boss_sand_sphinx" or "boss_corsair_captain" => "monster_wolf_attack",
+            "fishbone_skeleton" or "lava_knight" => "monster_skeleton_attack",
+            "frost_golem" or "boss_frost_colossus" or "corsair_crab" or "obsidian_spider" => "monster_golem_attack",
+            _ => "impact_stone_ice",
+        };
     }
 }

@@ -49,11 +49,19 @@ public partial class WorldRenderer : Node3D
 
     private sealed class ChestVisual
     {
+        public required Node3D Container { get; init; }
         public required Node3D ClosedNode { get; init; }
         public required Node3D OpenNode { get; init; }
         public MeshInstance3D? LockRing { get; init; }
         public OmniLight3D? GlowLight { get; init; }
+        public MeshInstance3D? LightShaft { get; init; }
+        public StandardMaterial3D? LightShaftMat { get; init; }
+        public float BaseY { get; init; }
+        public float BaseGlowEnergy { get; init; }
+        public float Phase { get; init; }
         public bool WasOpened { get; set; }
+        public bool HasSwappedToOpen { get; set; }
+        public float OpenAnimTimer { get; set; }
     }
 
     private sealed class CrystalVisual
@@ -214,26 +222,162 @@ public partial class WorldRenderer : Node3D
             }
         }
 
-        SyncChestsAndCrystals(state);
+        SyncChestsAndCrystals(state, dt);
     }
 
-    private void SyncChestsAndCrystals(GameState state)
+    private void SyncChestsAndCrystals(GameState state, float dt)
     {
         foreach (var ch in state.Chests)
         {
             if (!_chests.TryGetValue(ch.Id, out var vis)) continue;
-            if (!GodotObject.IsInstanceValid(vis.ClosedNode)) continue;
+            if (!GodotObject.IsInstanceValid(vis.ClosedNode) || !GodotObject.IsInstanceValid(vis.Container)) continue;
 
             if (ch.Opened != vis.WasOpened)
             {
                 vis.WasOpened = ch.Opened;
-                vis.ClosedNode.Visible = !ch.Opened;
-                vis.OpenNode.Visible = ch.Opened;
-                if (vis.GlowLight != null && GodotObject.IsInstanceValid(vis.GlowLight))
-                    vis.GlowLight.Visible = !ch.Opened;
+                if (ch.Opened)
+                {
+                    if (_time < 0.25f)
+                    {
+                        // Restoring already-opened chest from save/zone load: skip fanfare animation
+                        vis.ClosedNode.Visible = false;
+                        vis.OpenNode.Visible = true;
+                        vis.HasSwappedToOpen = true;
+                        vis.OpenAnimTimer = 0f;
+                        if (vis.GlowLight != null && GodotObject.IsInstanceValid(vis.GlowLight))
+                            vis.GlowLight.Visible = false;
+                        if (vis.LightShaft != null && GodotObject.IsInstanceValid(vis.LightShaft))
+                            vis.LightShaft.Visible = false;
+                    }
+                    else
+                    {
+                        // Trigger 0.68s rattle -> pop-open bounce -> golden light shaft animation
+                        vis.OpenAnimTimer = 0.0001f;
+                        vis.HasSwappedToOpen = false;
+                    }
+                }
+                else
+                {
+                    vis.ClosedNode.Visible = true;
+                    vis.ClosedNode.Scale = Vector3.One;
+                    vis.ClosedNode.Rotation = Vector3.Zero;
+                    vis.OpenNode.Visible = false;
+                    vis.OpenNode.Scale = Vector3.One;
+                    vis.HasSwappedToOpen = false;
+                    vis.OpenAnimTimer = 0f;
+                    Vector3 cp = vis.Container.Position;
+                    cp.Y = vis.BaseY;
+                    vis.Container.Position = cp;
+                    if (vis.GlowLight != null && GodotObject.IsInstanceValid(vis.GlowLight))
+                    {
+                        vis.GlowLight.Visible = true;
+                        vis.GlowLight.LightEnergy = vis.BaseGlowEnergy;
+                    }
+                    if (vis.LightShaft != null && GodotObject.IsInstanceValid(vis.LightShaft))
+                        vis.LightShaft.Visible = false;
+                }
             }
+
+            if (vis.OpenAnimTimer > 0f)
+            {
+                vis.OpenAnimTimer += dt;
+                float t = vis.OpenAnimTimer;
+                const float rattleEnd = 0.16f;
+                const float totalDur = 0.68f;
+
+                if (t < rattleEnd)
+                {
+                    // Phase 1: anticipation rattle + squash before lid bursts open
+                    float p = t / rattleEnd;
+                    vis.ClosedNode.Rotation = new Vector3(0f, 0f, Mathf.Sin(t * 95f) * 0.14f);
+                    vis.ClosedNode.Scale = new Vector3(1f + 0.12f * p, 1f - 0.15f * p, 1f + 0.12f * p);
+                    if (vis.GlowLight != null && GodotObject.IsInstanceValid(vis.GlowLight))
+                    {
+                        vis.GlowLight.Visible = true;
+                        vis.GlowLight.LightEnergy = vis.BaseGlowEnergy + p * 2.4f;
+                    }
+                }
+                else if (t < totalDur)
+                {
+                    // Phase 2: swap to open chest, elastic pop-open bounce + golden light pillar
+                    if (!vis.HasSwappedToOpen)
+                    {
+                        vis.HasSwappedToOpen = true;
+                        vis.ClosedNode.Visible = false;
+                        vis.ClosedNode.Rotation = Vector3.Zero;
+                        vis.ClosedNode.Scale = Vector3.One;
+                        vis.OpenNode.Visible = true;
+                        if (vis.LightShaft != null && GodotObject.IsInstanceValid(vis.LightShaft))
+                            vis.LightShaft.Visible = true;
+                    }
+
+                    float u = (t - rattleEnd) / (totalDur - rattleEnd);
+                    float hop = Mathf.Sin(u * Mathf.Pi) * 0.28f;
+                    Vector3 cp = vis.Container.Position;
+                    cp.Y = vis.BaseY + hop;
+                    vis.Container.Position = cp;
+
+                    float bounce = 1f + Mathf.Sin(u * Mathf.Pi * 2.4f) * Mathf.Exp(-u * 4.2f) * 0.30f;
+                    float stretchY = 1f + Mathf.Sin(u * Mathf.Pi * 2.0f) * Mathf.Exp(-u * 3.8f) * 0.34f;
+                    vis.OpenNode.Scale = new Vector3(bounce, stretchY, bounce);
+
+                    if (vis.GlowLight != null && GodotObject.IsInstanceValid(vis.GlowLight))
+                    {
+                        vis.GlowLight.Visible = true;
+                        vis.GlowLight.LightEnergy = Mathf.Max(0f, 4.2f * (1f - u) * (1f - u));
+                    }
+
+                    if (vis.LightShaft != null && GodotObject.IsInstanceValid(vis.LightShaft))
+                    {
+                        float beamRadius = 0.65f + u * 0.95f;
+                        float beamHeight = 0.45f + Mathf.Sin(Mathf.Min(1f, u * 1.4f) * Mathf.Pi * 0.5f) * 1.15f;
+                        vis.LightShaft.Scale = new Vector3(beamRadius, beamHeight, beamRadius);
+                        if (vis.LightShaftMat != null)
+                        {
+                            float alpha = Mathf.Clamp((1f - u) * 0.72f, 0f, 0.72f);
+                            vis.LightShaftMat.AlbedoColor = new Color(1.0f, 0.88f, 0.42f, alpha);
+                            vis.LightShaftMat.EmissionEnergyMultiplier = 2.6f * (1f - u);
+                        }
+                    }
+                }
+                else
+                {
+                    // Settle cleanly in opened state
+                    vis.OpenAnimTimer = 0f;
+                    vis.OpenNode.Scale = Vector3.One;
+                    Vector3 cp = vis.Container.Position;
+                    cp.Y = vis.BaseY;
+                    vis.Container.Position = cp;
+                    if (vis.GlowLight != null && GodotObject.IsInstanceValid(vis.GlowLight))
+                        vis.GlowLight.Visible = false;
+                    if (vis.LightShaft != null && GodotObject.IsInstanceValid(vis.LightShaft))
+                        vis.LightShaft.Visible = false;
+                }
+            }
+            else if (!ch.Opened)
+            {
+                // Subtle breathing shimmer on unopened chests
+                float shimmer = 0.84f + 0.24f * Mathf.Sin(_time * 3.0f + vis.Phase);
+                if (vis.GlowLight != null && GodotObject.IsInstanceValid(vis.GlowLight))
+                {
+                    vis.GlowLight.Visible = true;
+                    vis.GlowLight.LightEnergy = vis.BaseGlowEnergy * shimmer;
+                }
+                float breatheY = 1f + 0.022f * Mathf.Sin(_time * 2.6f + vis.Phase);
+                vis.ClosedNode.Scale = new Vector3(1f, breatheY, 1f);
+            }
+
             if (vis.LockRing != null && GodotObject.IsInstanceValid(vis.LockRing))
-                vis.LockRing.Visible = ch.Locked && !ch.Opened;
+            {
+                bool showLock = ch.Locked && !ch.Opened;
+                vis.LockRing.Visible = showLock;
+                if (showLock)
+                {
+                    float ls = 1f + 0.06f * Mathf.Sin(_time * 4.2f + vis.Phase);
+                    vis.LockRing.Scale = new Vector3(ls, 1f, ls);
+                    vis.LockRing.Rotation = new Vector3(0f, _time * 1.1f, 0f);
+                }
+            }
         }
 
         foreach (var cr in state.HealingCrystals)
@@ -702,58 +846,192 @@ public partial class WorldRenderer : Node3D
     {
         var root = new Node3D { Name = "QuestBoard", Position = new Vector3(x, y, z) };
 
-        var woodMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#6b4428"), Roughness = 0.85f };
-        var darkWood = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#462a16"), Roughness = 0.88f };
-        var boardMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#9e7248"), Roughness = 0.90f };
+        var roofMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#6e3d24"), Roughness = 0.86f };
+        var darkWood = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#472b18"), Roughness = 0.88f };
+        var frameWood = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#5d3920"), Roughness = 0.84f };
+        var corkMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#9e7246"), Roughness = 0.94f };
+        var stoneMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#6b7078"), Roughness = 0.92f };
+        var ironMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#2b2f38"), Roughness = 0.45f, Metallic = 0.78f };
 
-        // Left & right posts
+        // Left & right carved posts with stone footings and diagonal braces
         for (int s = -1; s <= 1; s += 2)
         {
             root.AddChild(new MeshInstance3D
             {
-                Mesh = new BoxMesh { Size = new Vector3(0.24f, 2.8f, 0.24f) },
-                Position = new Vector3(s * 1.25f, 1.4f, 0f),
+                Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.24f, 0.36f) },
+                Position = new Vector3(s * 1.28f, 0.12f, 0f),
+                MaterialOverride = stoneMat,
+            });
+            root.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(0.22f, 2.75f, 0.22f) },
+                Position = new Vector3(s * 1.28f, 1.48f, 0f),
+                MaterialOverride = darkWood,
+            });
+            root.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(0.14f, 0.56f, 0.14f) },
+                Position = new Vector3(s * 1.06f, 0.82f, 0f),
+                RotationDegrees = new Vector3(0f, 0f, s * 36f),
                 MaterialOverride = darkWood,
             });
         }
-        // Cork/wood backing panel
+
+        // Recessed cork/plank backing board
         root.AddChild(new MeshInstance3D
         {
-            Mesh = new BoxMesh { Size = new Vector3(2.55f, 1.55f, 0.16f) },
-            Position = new Vector3(0f, 1.75f, 0f),
-            MaterialOverride = boardMat,
-        });
-        // Sloped shingled roof
-        root.AddChild(new MeshInstance3D
-        {
-            Mesh = new BoxMesh { Size = new Vector3(2.95f, 0.18f, 0.92f) },
-            Position = new Vector3(0f, 2.78f, 0.05f),
-            RotationDegrees = new Vector3(14f, 0f, 0f),
-            MaterialOverride = woodMat,
+            Mesh = new BoxMesh { Size = new Vector3(2.34f, 1.42f, 0.12f) },
+            Position = new Vector3(0f, 1.82f, 0f),
+            MaterialOverride = corkMat,
         });
 
-        // 5 Pinned real 3D parchment posters
-        (float px, float py, float rz, string model)[] posters =
+        // Molded wooden frame around the board (top, bottom, left, right rails)
+        root.AddChild(new MeshInstance3D
         {
-            (-0.78f, 2.02f, 5f, "res://assets/models/props/quest_poster_1.glb"),
-            (-0.08f, 2.08f, -4f, "res://assets/models/props/quest_poster_2.glb"),
-            (0.68f, 1.98f, 7f, "res://assets/models/props/quest_poster_1.glb"),
-            (-0.46f, 1.42f, -6f, "res://assets/models/props/quest_poster_2.glb"),
-            (0.42f, 1.40f, 4f, "res://assets/models/props/quest_poster_1.glb"),
-        };
-        foreach (var (px, py, rz, model) in posters)
+            Mesh = new BoxMesh { Size = new Vector3(2.58f, 0.14f, 0.19f) },
+            Position = new Vector3(0f, 2.55f, 0f),
+            MaterialOverride = frameWood,
+        });
+        root.AddChild(new MeshInstance3D
         {
-            var p = GlbHelper.InstantiateNormalized(model, 0.52f);
-            if (p != null)
+            Mesh = new BoxMesh { Size = new Vector3(2.58f, 0.14f, 0.19f) },
+            Position = new Vector3(0f, 1.08f, 0f),
+            MaterialOverride = frameWood,
+        });
+        for (int s = -1; s <= 1; s += 2)
+        {
+            root.AddChild(new MeshInstance3D
             {
-                p.Wrapper.Position = new Vector3(px, py - 0.26f, 0.11f);
-                p.Wrapper.RotationDegrees = new Vector3(0f, 0f, rz);
-                root.AddChild(p.Wrapper);
+                Mesh = new BoxMesh { Size = new Vector3(0.12f, 1.56f, 0.19f) },
+                Position = new Vector3(s * 1.18f, 1.82f, 0f),
+                MaterialOverride = frameWood,
+            });
+        }
+
+        // Double-pitched shingled roof + ridge cap beam
+        root.AddChild(new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(3.04f, 0.12f, 0.72f) },
+            Position = new Vector3(0f, 2.86f, 0.28f),
+            RotationDegrees = new Vector3(24f, 0f, 0f),
+            MaterialOverride = roofMat,
+        });
+        root.AddChild(new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(3.04f, 0.12f, 0.72f) },
+            Position = new Vector3(0f, 2.86f, -0.28f),
+            RotationDegrees = new Vector3(-24f, 0f, 0f),
+            MaterialOverride = roofMat,
+        });
+        root.AddChild(new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(3.12f, 0.14f, 0.16f) },
+            Position = new Vector3(0f, 3.04f, 0f),
+            MaterialOverride = darkWood,
+        });
+
+        // Hanging warm village lantern on right eave
+        root.AddChild(new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(0.05f, 0.24f, 0.05f) },
+            Position = new Vector3(1.38f, 2.66f, 0.34f),
+            MaterialOverride = ironMat,
+        });
+        var lanternBulb = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(0.18f, 0.24f, 0.18f) },
+            Position = new Vector3(1.38f, 2.44f, 0.34f),
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = Color.FromHtml("#ffdf8c"),
+                EmissionEnabled = true,
+                Emission = Color.FromHtml("#ffaa38"),
+                EmissionEnergyMultiplier = 1.9f,
+                Roughness = 0.25f,
+            },
+        };
+        root.AddChild(lanternBulb);
+
+        // 5 flat, crisp parchment quest notices pinned with red wax seals & ink lines (no giant 3D books!)
+        var inkMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#3b281c"), Roughness = 0.95f };
+        var headerCrimsonMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#9b2c2c"), Roughness = 0.85f };
+        var sealRedMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#c53030"), Roughness = 0.45f };
+        var sealGoldMat = new StandardMaterial3D { AlbedoColor = Color.FromHtml("#e2ad32"), Roughness = 0.35f, Metallic = 0.4f };
+
+        (float px, float py, float rz, float w, float h, string paperHex, bool featured)[] notices =
+        {
+            (-0.76f, 2.08f,  5.5f, 0.44f, 0.54f, "#f4e5c3", false),
+            (-0.04f, 2.04f, -2.5f, 0.52f, 0.62f, "#fbf1d6", true),
+            ( 0.72f, 2.06f,  6.5f, 0.42f, 0.52f, "#eedcb4", false),
+            (-0.46f, 1.46f, -5.0f, 0.46f, 0.48f, "#f2e2bc", false),
+            ( 0.44f, 1.44f,  4.0f, 0.46f, 0.48f, "#f7e9c8", false),
+        };
+
+        foreach (var (px, py, rz, w, h, paperHex, featured) in notices)
+        {
+            var noteRoot = new Node3D
+            {
+                Position = new Vector3(px, py, 0.072f),
+                RotationDegrees = new Vector3(0f, 0f, rz),
+            };
+            var paperMat = new StandardMaterial3D
+            {
+                AlbedoColor = Color.FromHtml(paperHex),
+                Roughness = 0.92f,
+            };
+
+            // Thin flat parchment sheet
+            noteRoot.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(w, h, 0.014f) },
+                MaterialOverride = paperMat,
+            });
+
+            // Header bar (crimson on featured bounty notice, ink on regular notices)
+            noteRoot.AddChild(new MeshInstance3D
+            {
+                Mesh = new BoxMesh { Size = new Vector3(w * 0.72f, 0.045f, 0.006f) },
+                Position = new Vector3(0f, h * 0.28f, 0.009f),
+                MaterialOverride = featured ? headerCrimsonMat : inkMat,
+            });
+
+            // 3 neat ink text lines
+            for (int line = 0; line < 3; line++)
+            {
+                float lineW = w * (line == 2 ? 0.52f : 0.74f);
+                float lineY = h * (0.10f - line * 0.14f);
+                noteRoot.AddChild(new MeshInstance3D
+                {
+                    Mesh = new BoxMesh { Size = new Vector3(lineW, 0.022f, 0.005f) },
+                    Position = new Vector3(-(w * 0.74f - lineW) * 0.5f, lineY, 0.009f),
+                    MaterialOverride = inkMat,
+                });
             }
+
+            // Red wax seal / brass tack pinning top center (and bottom-right wax seal on featured bounty)
+            noteRoot.AddChild(new MeshInstance3D
+            {
+                Mesh = new SphereMesh { Radius = 0.032f },
+                Position = new Vector3(0f, h * 0.42f, 0.014f),
+                Scale = new Vector3(1f, 1f, 0.45f),
+                MaterialOverride = featured ? sealGoldMat : sealRedMat,
+            });
+            if (featured)
+            {
+                noteRoot.AddChild(new MeshInstance3D
+                {
+                    Mesh = new SphereMesh { Radius = 0.042f },
+                    Position = new Vector3(w * 0.24f, -h * 0.30f, 0.012f),
+                    Scale = new Vector3(1f, 1f, 0.35f),
+                    MaterialOverride = sealRedMat,
+                });
+            }
+
+            root.AddChild(noteRoot);
         }
 
         // Floating golden '!' Quest Beacon
-        var beacon = new Node3D { Position = new Vector3(0f, 3.65f, 0f) };
+        var beacon = new Node3D { Position = new Vector3(0f, 3.75f, 0f) };
         var goldMat = new StandardMaterial3D
         {
             AlbedoColor = Color.FromHtml("#ffe066"),
@@ -776,7 +1054,7 @@ public partial class WorldRenderer : Node3D
             MaterialOverride = goldMat,
         });
         root.AddChild(beacon);
-        _bobbingBeacons.Add((beacon, 3.65f, 0.2f));
+        _bobbingBeacons.Add((beacon, 3.75f, 0.2f));
 
         _overworldRoot.AddChild(root);
     }
@@ -1402,14 +1680,37 @@ public partial class WorldRenderer : Node3D
 
         var container = new Node3D { Name = $"Chest_{id}", Position = new Vector3(x, y, z) };
 
-        var closedGlb = GlbHelper.InstantiateNormalized(closedPath, h);
+        var closedGlb = GlbHelper.InstantiateNormalized(closedPath, h, maxHorizontalSpan: h * 1.55f, hardenVisibility: true);
         Node3D closedNode = closedGlb?.Wrapper ?? new Node3D();
         container.AddChild(closedNode);
 
-        var openGlb = GlbHelper.InstantiateNormalized("res://assets/models/dungeon/chest_open.glb", h * 0.96f);
+        var openGlb = GlbHelper.InstantiateNormalized("res://assets/models/dungeon/chest_open.glb", h * 0.96f, maxHorizontalSpan: h * 1.55f, hardenVisibility: true);
         Node3D openNode = openGlb?.Wrapper ?? new Node3D();
         openNode.Visible = false;
         container.AddChild(openNode);
+
+        // Hidden golden light shaft that bursts upward when the chest opens
+        var shaftMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(1.0f, 0.88f, 0.42f, 0.0f),
+            EmissionEnabled = true,
+            Emission = tier == "gold" ? Color.FromHtml("#ffe066") : Color.FromHtml("#ffb84d"),
+            EmissionEnergyMultiplier = 2.4f,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            BlendMode = BaseMaterial3D.BlendModeEnum.Add,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+        };
+        var lightShaft = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = 0.72f, BottomRadius = 0.28f, Height = 3.2f, RadialSegments = 16 },
+            Position = new Vector3(0f, 1.7f, 0f),
+            MaterialOverride = shaftMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Visible = false,
+        };
+        container.AddChild(lightShaft);
 
         MeshInstance3D? lockRing = null;
         if (initiallyLocked)
@@ -1429,11 +1730,12 @@ public partial class WorldRenderer : Node3D
             container.AddChild(lockRing);
         }
 
+        float baseGlow = tier == "gold" ? 1.55f : 0.95f;
         var glow = new OmniLight3D
         {
             Position = new Vector3(0f, 1.35f, 0f),
             LightColor = tier == "gold" ? Color.FromHtml("#ffd54f") : Color.FromHtml("#ffbe76"),
-            LightEnergy = tier == "gold" ? 1.5f : 0.9f,
+            LightEnergy = baseGlow,
             OmniRange = 5.5f,
         };
         container.AddChild(glow);
@@ -1441,10 +1743,16 @@ public partial class WorldRenderer : Node3D
         parent.AddChild(container);
         _chests[id] = new ChestVisual
         {
+            Container = container,
             ClosedNode = closedNode,
             OpenNode = openNode,
             LockRing = lockRing,
             GlowLight = glow,
+            LightShaft = lightShaft,
+            LightShaftMat = shaftMat,
+            BaseY = y,
+            BaseGlowEnergy = baseGlow,
+            Phase = (x * 0.37f + z * 0.53f),
         };
     }
 

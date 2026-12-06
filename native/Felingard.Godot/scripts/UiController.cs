@@ -1001,8 +1001,42 @@ public partial class UiController : CanvasLayer
     // MODALS & END SCREENS
     // =========================================================================
 
+    private string _lastPlayedModalName = "none";
+
     private void SyncModalsAndEndScreens(GameState s, float dt)
     {
+        string currentModalName = s.ScreenMode == "paused" ? "pause" : s.ActiveModal;
+        if (currentModalName != _lastPlayedModalName)
+        {
+            if (_lastPlayedModalName != "none" && currentModalName == "none")
+            {
+                string closeSfx = _lastPlayedModalName switch
+                {
+                    "inventory" => "ui_inventory_close",
+                    "map" => "ui_map_close",
+                    "quests" => "ui_quests_close",
+                    "bestiary" => "ui_bestiary_close",
+                    "forge" => "ui_forge_close",
+                    _ => "ui_menu_close",
+                };
+                _audio.PlaySfx(closeSfx);
+            }
+            else if (currentModalName != "none")
+            {
+                string openSfx = currentModalName switch
+                {
+                    "inventory" => "ui_inventory_open",
+                    "map" => "ui_map_open",
+                    "quests" => "ui_quests_open",
+                    "bestiary" => "ui_bestiary_open",
+                    "forge" => "ui_forge_open",
+                    _ => "ui_menu_open",
+                };
+                _audio.PlaySfx(openSfx);
+            }
+            _lastPlayedModalName = currentModalName;
+        }
+
         string desiredKey = s.ScreenMode switch
         {
             "defeat" => "defeat",

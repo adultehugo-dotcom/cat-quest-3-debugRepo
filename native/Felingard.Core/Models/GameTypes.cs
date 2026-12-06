@@ -365,6 +365,13 @@ public sealed class ActiveSpellEffect
     public double Duration { get; set; } = 0.65;
     public double? TargetX { get; set; }
     public double? TargetZ { get; set; }
+    public int WavesRemaining { get; set; }
+    public int TotalWaves { get; set; }
+    public double WaveInterval { get; set; } = 0.35;
+    public double NextWaveTimer { get; set; }
+    public int WaveDamage { get; set; }
+    public bool IsCrit { get; set; }
+    public int SpellLevel { get; set; } = 1;
 }
 
 public sealed class ChestInstance

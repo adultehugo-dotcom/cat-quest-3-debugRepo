@@ -36,6 +36,8 @@ public static class CombatSystem
         double critMult = isCrit ? 1.55 : 1.0;
         int baseDmg = System.Math.Max(1, (int)System.Math.Round(p.Stats.Atk * comboMult * perfectMult * curseMult * critMult));
 
+        string swingSfx = ResolveWeaponSwingSfx(profile);
+
         if (profile.WeaponFamily == "bow_crossbow" || profile.AttackShape == "projectile")
         {
             double speed = profile.ProjectileSpeed ?? 19.0;
@@ -64,9 +66,10 @@ public static class CombatSystem
                 X = p.X,
                 Z = p.Z,
                 Angle = p.AimAngle,
+                Radius = profile.Range,
                 ComboStep = stepIdx + 1,
                 Color = profile.SlashColor,
-                SfxId = "swing_bow",
+                SfxId = swingSfx,
             });
             return;
         }
@@ -89,14 +92,14 @@ public static class CombatSystem
             Radius = reach,
             ComboStep = stepIdx + 1,
             Color = profile.SlashColor,
-            SfxId = "swing_steel",
+            SfxId = swingSfx,
         });
 
         int hits = 0;
         foreach (var enemy in state.Enemies)
         {
             if (enemy.State == "dead" || enemy.Hp <= 0) continue;
-            bool inHit = profile.AttackShape == "thrust"
+            bool inHit = profile.AttackShape is "thrust" or "thrust_line"
                 ? Math2D.IsPointInLine(enemy.X, enemy.Z, p.X, p.Z, p.AimAngle, reach, 1.45, enemy.Radius)
                 : Math2D.IsPointInCone(enemy.X, enemy.Z, p.X, p.Z, p.AimAngle, reach, arcRad, enemy.Radius);
 
@@ -112,6 +115,25 @@ public static class CombatSystem
             p.Mp = System.Math.Min(p.MaxMp, p.Mp + System.Math.Min(18, hits * 7));
             state.HitstopTimer = System.Math.Max(state.HitstopTimer, isCrit ? profile.HitstopSec * 1.35 : profile.HitstopSec);
         }
+    }
+
+    private static string ResolveWeaponSwingSfx(WeaponCombatProfileDef profile)
+    {
+        if (profile.WeaponFamily == "bow_crossbow") return "weapon_bow_release";
+        if (profile.WeaponFamily == "staff") return "weapon_staff_cast";
+        if (profile.WeaponFamily == "dagger_claws") return "weapon_swing_dagger";
+        if (profile.WeaponFamily == "spear") return "weapon_swing_spear";
+        return profile.MaterialSound switch
+        {
+            "wood" => "weapon_swing_wood",
+            "iron_heavy" => "weapon_swing_iron_heavy",
+            "bone" => "weapon_swing_bone",
+            "arcane" => "weapon_swing_arcane",
+            "draconic" => "weapon_swing_draconic",
+            "flame" => "weapon_swing_flame",
+            "frost" => "weapon_swing_frost",
+            _ => "weapon_swing_steel",
+        };
     }
 
     public static void PerformDodge(GameState state, List<GameEvent> events)
@@ -167,7 +189,7 @@ public static class CombatSystem
         });
     }
 
-    public static bool CastSpell(GameState state, GameDatabase db, string spellId, List<GameEvent> events, Random rng)
+    public static bool CastSpell(GameState state, GameDatabase db, string spellId, List<GameEvent> events, Random rng, Vec2? aimWorldPos = null)
     {
         var p = state.Player;
         if (state.Ship.IsSailing || !db.Spells.TryGetValue(spellId, out var def)) return false;
@@ -253,7 +275,7 @@ public static class CombatSystem
 
             case "pounce_dash":
             {
-                double dist = def.CastRange ?? 5.8;
+                double dist = def.CastRange ?? def.Radius;
                 double endX = p.X + System.Math.Cos(p.AimAngle) * dist;
                 double endZ = p.Z + System.Math.Sin(p.AimAngle) * dist;
                 effect.TargetX = endX;
@@ -275,20 +297,44 @@ public static class CombatSystem
 
             case "meteor_paw":
             {
-                double castDist = def.CastRange ?? 5.2;
-                double tx = p.X + System.Math.Cos(p.AimAngle) * castDist;
-                double tz = p.Z + System.Math.Sin(p.AimAngle) * castDist;
+                double maxRange = def.CastRange ?? 12.0;
+                double tx, tz;
+                if (aimWorldPos.HasValue)
+                {
+                    double dx = aimWorldPos.Value.X - p.X;
+                    double dz = aimWorldPos.Value.Z - p.Z;
+                    double dist = Math2D.Length(dx, dz);
+                    if (dist > maxRange && dist > 1e-4)
+                    {
+                        tx = p.X + (dx / dist) * maxRange;
+                        tz = p.Z + (dz / dist) * maxRange;
+                    }
+                    else
+                    {
+                        tx = aimWorldPos.Value.X;
+                        tz = aimWorldPos.Value.Z;
+                    }
+                }
+                else
+                {
+                    double fallbackDist = System.Math.Min(maxRange, 6.2);
+                    tx = p.X + System.Math.Cos(p.AimAngle) * fallbackDist;
+                    tz = p.Z + System.Math.Sin(p.AimAngle) * fallbackDist;
+                }
+
                 effect.X = tx;
                 effect.Z = tz;
-                effect.Duration = 0.85;
-                foreach (var e in state.Enemies)
-                {
-                    if (e.State == "dead" || e.Hp <= 0) continue;
-                    if (!Math2D.IsPointInCircle(e.X, e.Z, tx, tz, def.Radius, e.Radius)) continue;
-                    double ang = Math2D.AngleBetween(tx, tz, e.X, e.Z);
-                    ApplyDamageToEnemy(state, db, e, dmg, isCrit, 8.0, ang, 45,
-                        new WeaponStatusProc { StatusId = "burn", Chance = 1.0, DurationSec = 4.5, Potency = 7 + lv * 2 }, events, rng);
-                }
+                effect.TargetX = tx;
+                effect.TargetZ = tz;
+                effect.Radius = def.Radius;
+                effect.Duration = 2.55;
+                effect.TotalWaves = 6;
+                effect.WavesRemaining = 6;
+                effect.WaveInterval = 0.36;
+                effect.NextWaveTimer = 0.24;
+                effect.WaveDamage = System.Math.Max(1, (int)System.Math.Round(dmg * 0.42));
+                effect.IsCrit = isCrit;
+                effect.SpellLevel = lv;
                 break;
             }
         }
@@ -303,7 +349,7 @@ public static class CombatSystem
             Radius = effect.Radius,
             SpellId = spellId,
             Color = def.Color,
-            SfxId = $"spell_{spellId}",
+            SfxId = $"combat_spell_{spellId}",
         });
         return true;
     }
@@ -328,6 +374,16 @@ public static class CombatSystem
         enemy.KnockbackVx += System.Math.Cos(hitAngle) * knockback * kbResist;
         enemy.KnockbackVz += System.Math.Sin(hitAngle) * knockback * kbResist;
 
+        string impactSfx = "impact_generic";
+        if (isCrit)
+        {
+            impactSfx = "impact_crit";
+        }
+        else if (db.Enemies.TryGetValue(enemy.TypeId, out var eDef) && !string.IsNullOrEmpty(eDef.MaterialSound))
+        {
+            impactSfx = $"impact_{eDef.MaterialSound}";
+        }
+
         events.Add(new GameEvent
         {
             Type = "damage_enemy",
@@ -338,7 +394,7 @@ public static class CombatSystem
             Text = isCrit ? $"{dmg}!" : dmg.ToString(),
             EnemyId = enemy.Id,
             EnemyTypeId = enemy.TypeId,
-            SfxId = isCrit ? "hit_crit" : "hit_melee",
+            SfxId = impactSfx,
         });
 
         if (proc != null && enemy.Hp > 0)
@@ -430,6 +486,12 @@ public static class CombatSystem
             QuestSystem.OnEnemyKilled(state, db, enemy.TypeId, events);
         }
 
+        string deathSfx = enemy.TypeId switch
+        {
+            "boss_dragon_claw" => "boss_dragon_death",
+            "boss_rat_king" => "boss_rat_death",
+            _ => "monster_death",
+        };
         events.Add(new GameEvent
         {
             Type = "enemy_death",
@@ -437,7 +499,7 @@ public static class CombatSystem
             Z = enemy.Z,
             EnemyId = enemy.Id,
             EnemyTypeId = enemy.TypeId,
-            SfxId = "enemy_death",
+            SfxId = deathSfx,
         });
     }
 
@@ -459,7 +521,7 @@ public static class CombatSystem
             if (p.ShieldHp <= 0) { p.ShieldHp = 0; p.ShieldTimer = 0; }
             if (mitigated <= 0)
             {
-                events.Add(new GameEvent { Type = "shield_absorb", X = p.X, Z = p.Z, Value = absorbed, Text = "BLOQUÉ !", Color = "#ffd166" });
+                events.Add(new GameEvent { Type = "shield_absorb", X = p.X, Z = p.Z, Value = absorbed, Text = "BLOQUÉ !", Color = "#ffd166", SfxId = "impact_blocked" });
                 return;
             }
         }
@@ -581,11 +643,50 @@ public static class CombatSystem
             }
         }
 
-        // Active spell VFX lifetimes
+        // Active spell VFX lifetimes & multi-wave Meteor Rain impacts!
         for (int i = state.ActiveSpellEffects.Count - 1; i >= 0; i--)
         {
-            state.ActiveSpellEffects[i].Elapsed += dt;
-            if (state.ActiveSpellEffects[i].Elapsed >= state.ActiveSpellEffects[i].Duration)
+            var sp = state.ActiveSpellEffects[i];
+            sp.Elapsed += dt;
+
+            if (sp.SpellId == "meteor_paw" && sp.WavesRemaining > 0)
+            {
+                sp.NextWaveTimer -= dt;
+                if (sp.NextWaveTimer <= 0)
+                {
+                    int waveIdx = sp.TotalWaves - sp.WavesRemaining;
+                    sp.WavesRemaining--;
+                    sp.NextWaveTimer = sp.WaveInterval;
+
+                    double offsetR = waveIdx == 0 ? 0.35 : (0.28 + rng.NextDouble() * 0.54) * sp.Radius;
+                    double offsetA = waveIdx * 1.18 + rng.NextDouble() * 0.55;
+                    double ix = sp.X + System.Math.Cos(offsetA) * offsetR;
+                    double iz = sp.Z + System.Math.Sin(offsetA) * offsetR;
+                    double hitR = System.Math.Max(2.6, sp.Radius * 0.62);
+
+                    events.Add(new GameEvent
+                    {
+                        Type = "meteor_impact",
+                        X = ix,
+                        Z = iz,
+                        Radius = hitR,
+                        SpellId = "meteor_paw",
+                        Color = "#c95bff",
+                        SfxId = "combat_spell_meteor_fall",
+                    });
+
+                    foreach (var e in state.Enemies)
+                    {
+                        if (e.State == "dead" || e.Hp <= 0) continue;
+                        if (!Math2D.IsPointInCircle(e.X, e.Z, ix, iz, hitR, e.Radius)) continue;
+                        double ang = Math2D.AngleBetween(ix, iz, e.X, e.Z);
+                        ApplyDamageToEnemy(state, db, e, sp.WaveDamage, sp.IsCrit, 5.2, ang, 18,
+                            new WeaponStatusProc { StatusId = "burn", Chance = 0.85, DurationSec = 4.0, Potency = 6 + sp.SpellLevel * 2 }, events, rng);
+                    }
+                }
+            }
+
+            if (sp.Elapsed >= sp.Duration)
                 state.ActiveSpellEffects.RemoveAt(i);
         }
 
@@ -618,10 +719,11 @@ public static class CombatSystem
                     if (drop.Kind == "gold")
                     {
                         p.Gold += drop.Amount;
-                        events.Add(new GameEvent { Type = "pickup_gold", X = p.X, Z = p.Z, Value = drop.Amount, Text = $"+{drop.Amount} or", Color = "#ffd166", SfxId = "coin_pickup" });
+                        events.Add(new GameEvent { Type = "pickup_gold", X = p.X, Z = p.Z, Value = drop.Amount, Text = $"+{drop.Amount} or", Color = "#ffd166", SfxId = "loot_coin_pickup" });
                     }
                     else
                     {
+                        events.Add(new GameEvent { Type = "pickup_xp", X = p.X, Z = p.Z, Value = drop.Amount, SfxId = "loot_xp_pickup" });
                         ProgressionSystem.GrantXp(p, db, drop.Amount, events);
                     }
                     state.LootDrops.RemoveAt(i);

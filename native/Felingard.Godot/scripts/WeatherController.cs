@@ -17,13 +17,13 @@ public partial class WeatherController : Node3D
     // Computed frame state consumed by Main, WorldRenderer, EntityRenderer, WildlifeRenderer
     public Vector3 SunDirection { get; private set; } = new Vector3(20f, 44f, -14f).Normalized();
     public Color SunColor { get; private set; } = Color.FromHtml("#fff0d4");
-    public float SunEnergy { get; private set; } = 1.62f;
-    public Color AmbientColor { get; private set; } = Color.FromHtml("#fff5e4");
-    public float AmbientEnergy { get; private set; } = 0.38f;
+    public float SunEnergy { get; private set; } = 1.04f;
+    public Color AmbientColor { get; private set; } = Color.FromHtml("#f0e4d0");
+    public float AmbientEnergy { get; private set; } = 0.30f;
     public Color SkyTopColor { get; private set; } = Color.FromHtml("#2a78c2");
     public Color SkyHorizonColor { get; private set; } = Color.FromHtml("#9ed8f5");
     public Color FogColor { get; private set; } = Color.FromHtml("#3f8cb3");
-    public float FogDensity { get; private set; } = 0.0028f;
+    public float FogDensity { get; private set; } = 0.0022f;
     public Color WaterShallow { get; private set; } = Color.FromHtml("#29bab5");
     public Color WaterMid { get; private set; } = Color.FromHtml("#126e9e");
     public Color WaterDeep { get; private set; } = Color.FromHtml("#072e54");
@@ -34,6 +34,7 @@ public partial class WeatherController : Node3D
     public float StormIntensity { get; private set; }
     public float FogIntensity { get; private set; }
     public float LightningFlash { get; private set; }
+    public bool ThunderJustTriggered { get; private set; }
     public Vector2 WindDir { get; private set; } = new Vector2(0.82f, 0.57f);
     public float WindIntensity { get; private set; } = 0.35f;
     public string ActiveWeatherKind { get; private set; } = "clear";
@@ -79,16 +80,16 @@ public partial class WeatherController : Node3D
 
     private static readonly SkyKeyframe[] Keyframes =
     {
-        new(0.00f, new(-18, 34, -26), "#6b8fd6", 0.66f, "#2a457d", 0.36f, "#08142b", "#182d52", "#0c1a33", "#1a566b", "#0d2f4d", "#06162b", "#6f8fa8", 1.0f),
-        new(0.20f, new(-12, 26, -24), "#7a98d8", 0.72f, "#334d85", 0.38f, "#0d1b36", "#253e66", "#142442", "#1e5e73", "#103759", "#071b33", "#7d9db5", 0.92f),
-        new(0.26f, new(34, 17, -24),  "#ffb985", 1.24f, "#d9a896", 0.44f, "#2e5c94", "#f0b48c", "#68829e", "#269ea0", "#145d85", "#082947", "#cfdce3", 0.25f),
-        new(0.36f, new(28, 34, -18),  "#fff0d8", 1.54f, "#eef5ff", 0.46f, "#2674bf", "#9ad6f5", "#4c96bd", "#2ab8b4", "#136c9c", "#072d52", "#d6e7ed", 0.0f),
-        new(0.50f, new(20, 44, -14),  "#fff0d4", 1.62f, "#fff5e4", 0.48f, "#2472c4", "#a3defa", "#3f8cb3", "#29bab5", "#126e9e", "#072e54", "#d5e6ec", 0.0f),
-        new(0.66f, new(-20, 32, -18), "#ffe5ba", 1.52f, "#fae5cf", 0.45f, "#2969b0", "#b8daf0", "#4f89a8", "#27a8a6", "#126391", "#072a4d", "#d0e1e8", 0.0f),
-        new(0.745f,new(-35, 16, -24), "#ffa652", 1.48f, "#eb9e70", 0.44f, "#384c82", "#f09965", "#8c5e54", "#24878f", "#144f75", "#092340", "#d4c3b6", 0.32f),
-        new(0.805f,new(-28, 22, -26), "#c97b7a", 0.86f, "#544c7a", 0.38f, "#182347", "#59486b", "#2c3457", "#1d6578", "#0f3b5e", "#071d38", "#8da2b8", 0.78f),
-        new(0.88f, new(-20, 30, -26), "#7693d4", 0.68f, "#2c4578", 0.36f, "#0a1630", "#1c3159", "#101f3d", "#1a566b", "#0d2f4d", "#06162b", "#7292ab", 0.98f),
-        new(1.00f, new(-18, 34, -26), "#6b8fd6", 0.66f, "#2a457d", 0.36f, "#08142b", "#182d52", "#0c1a33", "#1a566b", "#0d2f4d", "#06162b", "#6f8fa8", 1.0f),
+        new(0.00f, new(-18, 34, -26), "#6b8fd6", 0.44f, "#2a457d", 0.24f, "#08142b", "#182d52", "#0c1a33", "#1a566b", "#0d2f4d", "#06162b", "#6f8fa8", 1.0f),
+        new(0.20f, new(-12, 26, -24), "#7a98d8", 0.48f, "#334d85", 0.26f, "#0d1b36", "#253e66", "#142442", "#1e5e73", "#103759", "#071b33", "#7d9db5", 0.92f),
+        new(0.26f, new(34, 17, -24),  "#ffb985", 0.84f, "#d9a896", 0.30f, "#2e5c94", "#f0b48c", "#68829e", "#269ea0", "#145d85", "#082947", "#cfdce3", 0.25f),
+        new(0.36f, new(28, 34, -18),  "#ffecd0", 0.98f, "#e6eef8", 0.30f, "#2674bf", "#9ad6f5", "#4c96bd", "#2ab8b4", "#136c9c", "#072d52", "#d6e7ed", 0.0f),
+        new(0.50f, new(20, 44, -14),  "#ffebd0", 1.04f, "#f0e6d6", 0.32f, "#2472c4", "#a3defa", "#3f8cb3", "#29bab5", "#126e9e", "#072e54", "#d5e6ec", 0.0f),
+        new(0.66f, new(-20, 32, -18), "#ffe0b0", 0.96f, "#ecdac6", 0.30f, "#2969b0", "#b8daf0", "#4f89a8", "#27a8a6", "#126391", "#072a4d", "#d0e1e8", 0.0f),
+        new(0.745f,new(-35, 16, -24), "#ffa652", 0.92f, "#e0986c", 0.30f, "#384c82", "#f09965", "#8c5e54", "#24878f", "#144f75", "#092340", "#d4c3b6", 0.32f),
+        new(0.805f,new(-28, 22, -26), "#c97b7a", 0.58f, "#544c7a", 0.26f, "#182347", "#59486b", "#2c3457", "#1d6578", "#0f3b5e", "#071d38", "#8da2b8", 0.78f),
+        new(0.88f, new(-20, 30, -26), "#7693d4", 0.46f, "#2c4578", 0.24f, "#0a1630", "#1c3159", "#101f3d", "#1a566b", "#0d2f4d", "#06162b", "#7292ab", 0.98f),
+        new(1.00f, new(-18, 34, -26), "#6b8fd6", 0.44f, "#2a457d", 0.24f, "#08142b", "#182d52", "#0c1a33", "#1a566b", "#0d2f4d", "#06162b", "#6f8fa8", 1.0f),
     };
 
     // Weather scheduler
@@ -232,6 +233,7 @@ public partial class WeatherController : Node3D
             SunEnergy *= Mathf.Lerp(1f, 0.42f, StormIntensity);
             AmbientColor = AmbientColor.Lerp(Color.FromHtml("#3c506b"), StormIntensity * 0.7f);
 
+            ThunderJustTriggered = false;
             if (isOverworld && StormIntensity > 0.45f)
             {
                 _lightningCooldown -= dt;
@@ -240,8 +242,13 @@ public partial class WeatherController : Node3D
                     _lightningActive = true;
                     _lightningElapsed = 0f;
                     _lightningCooldown = (float)GD.RandRange(6.5, 15.0);
+                    ThunderJustTriggered = true;
                 }
             }
+        }
+        else
+        {
+            ThunderJustTriggered = false;
         }
 
         // Double-flash lightning pulse
@@ -263,9 +270,9 @@ public partial class WeatherController : Node3D
 
         if (LightningFlash > 0.01f)
         {
-            SunEnergy += LightningFlash * 2.2f;
+            SunEnergy += LightningFlash * 1.45f;
             SunColor = SunColor.Lerp(Color.FromHtml("#d8ecff"), LightningFlash * 0.85f);
-            AmbientEnergy += LightningFlash * 0.65f;
+            AmbientEnergy += LightningFlash * 0.35f;
         }
 
         FogDensity = 0.0022f + FogIntensity * 0.0115f + StormIntensity * 0.0062f;

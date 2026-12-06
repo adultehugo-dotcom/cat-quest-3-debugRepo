@@ -582,7 +582,7 @@ public sealed class GameEngine
         {
             if (input.SpellPressed.TryGetValue(spellId, out bool pressed) && pressed)
             {
-                if (CombatSystem.CastSpell(State, Db, spellId, _events, _rng))
+                if (CombatSystem.CastSpell(State, Db, spellId, _events, _rng, input.UsingPointerAim ? input.AimWorldPos : null))
                     ResolvePlayerCollisions();
             }
         }
@@ -892,6 +892,7 @@ public sealed class GameEngine
             {
                 string npcId = item.NpcId ?? "mayor_moustache";
                 QuestSystem.OnTalkNpc(State, Db, npcId, _events);
+                _events.Add(new GameEvent { Type = "npc_talk", X = item.X, Z = item.Z, SfxId = "ui_npc_talk" });
                 List<DialogueLine>? lines = null;
                 if (Db.Dialogues.Mayor.Count > 0)
                 {
@@ -921,6 +922,7 @@ public sealed class GameEngine
                     State.Player.Hp = State.Player.MaxHp;
                     State.Player.Mp = State.Player.MaxMp;
                     StatusEffects.PurgeAll(State.Player, _events);
+                    _events.Add(new GameEvent { Type = "player_heal", X = cr.X, Z = cr.Z, SfxId = "combat_spell_healing_paw" });
                     ShowToast("Cristal de soin : PV et PM restaurés !");
                 }
                 break;
@@ -929,6 +931,7 @@ public sealed class GameEngine
             case "dungeon_portal":
                 if (item.RequiresRunicKey && !State.Player.HasRunicKey)
                 {
+                    _events.Add(new GameEvent { Type = "portal_locked", X = item.X, Z = item.Z, SfxId = "ui_interact" });
                     State.Dialogue = new DialogueState
                     {
                         Active = true,
@@ -938,10 +941,14 @@ public sealed class GameEngine
                     return;
                 }
                 if (!string.IsNullOrEmpty(item.TargetZoneId))
+                {
+                    _events.Add(new GameEvent { Type = "portal_enter", X = item.X, Z = item.Z, SfxId = "ui_portal_vortex" });
                     LoadZone(item.TargetZoneId, item.TargetSpawn);
+                }
                 break;
 
             case "dungeon_exit":
+                _events.Add(new GameEvent { Type = "portal_exit", X = item.X, Z = item.Z, SfxId = "ui_portal_vortex" });
                 LoadZone(item.TargetZoneId ?? "overworld", item.TargetSpawn);
                 break;
         }
@@ -954,6 +961,7 @@ public sealed class GameEngine
         if (ch == null || ch.Opened) return;
         if (ch.Locked)
         {
+            _events.Add(new GameEvent { Type = "chest_locked", X = ch.X, Z = ch.Z, SfxId = "loot_chest_creak" });
             ShowToast("Ce coffre est verrouillé jusqu'à la défaite du boss !");
             return;
         }
@@ -964,23 +972,41 @@ public sealed class GameEngine
         var inter = State.Interactables.FirstOrDefault(i => i.ChestId == ch.Id);
         if (inter != null) inter.Disabled = true;
 
+        _events.Add(new GameEvent
+        {
+            Type = "chest_opened",
+            X = ch.X,
+            Z = ch.Z,
+            Color = ch.Tier == "gold" ? "#ffd700" : "#ffbe76",
+            SfxId = "loot_chest_open",
+        });
+
         if (ch.Gold > 0) State.Player.Gold += ch.Gold;
         if (ch.GrantsRunicKey)
         {
             State.Player.HasRunicKey = true;
+            _events.Add(new GameEvent { Type = "item_drop", X = ch.X, Z = ch.Z, SfxId = "loot_item_drop" });
             ShowToast("Clé Runique obtenue ! L'Antre du Dragon-Griffe est déverrouillé !");
         }
 
         if (!string.IsNullOrEmpty(ch.GuaranteedItemId))
         {
             var res = ProgressionSystem.GrantEquipment(State.Player, Db, ch.GuaranteedItemId, _events, autoEquipIfBetter: true);
-            if (res != null && !ch.GrantsRunicKey) ShowToast($"Coffre : {res.Name} + {ch.Gold} or !");
+            if (res != null && !ch.GrantsRunicKey)
+            {
+                _events.Add(new GameEvent { Type = "item_drop", X = ch.X, Z = ch.Z, SfxId = "loot_item_drop" });
+                ShowToast($"Coffre : {res.Name} + {ch.Gold} or !");
+            }
         }
         else
         {
             string rolled = ProgressionSystem.RollRandomEquipmentId(Db, null, _rng);
             var res = ProgressionSystem.GrantEquipment(State.Player, Db, rolled, _events, autoEquipIfBetter: true);
-            if (res != null && !ch.GrantsRunicKey) ShowToast($"Coffre : {res.Name} + {ch.Gold} or !");
+            if (res != null && !ch.GrantsRunicKey)
+            {
+                _events.Add(new GameEvent { Type = "item_drop", X = ch.X, Z = ch.Z, SfxId = "loot_item_drop" });
+                ShowToast($"Coffre : {res.Name} + {ch.Gold} or !");
+            }
         }
 
         QuestSystem.OnChestOpened(State, Db, ch.Id, _events);
@@ -992,9 +1018,11 @@ public sealed class GameEngine
         if (State.ScreenMode == "title") return "title";
         if (State.ScreenMode == "victory") return "victory";
         if (State.ScreenMode == "defeat") return "defeat";
-        if (State.Enemies.Any(e => e.IsBoss && e.State != "dead" && e.Aggroed)) return "boss";
+        var activeBoss = State.Enemies.FirstOrDefault(e => e.IsBoss && e.State != "dead" && e.Aggroed);
+        if (activeBoss != null) return activeBoss.Phase >= 2 ? "boss_phase2" : "boss";
         if (State.ZoneId != "overworld") return "dungeon";
         if (State.Ship.IsSailing) return "ocean";
+        if (State.Enemies.Any(e => !e.IsBoss && e.State != "dead" && e.Aggroed)) return "combat";
         var sz = Db.Overworld.VillageSafeZone;
         if (State.IslandId == "felingard"
             && State.Player.X >= sz.MinX && State.Player.X <= sz.MaxX

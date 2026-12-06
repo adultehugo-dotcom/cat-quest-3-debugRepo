@@ -287,6 +287,7 @@ public sealed class EnemyDef
     [JsonPropertyName("primaryColor")] public string PrimaryColor { get; set; } = "#e74c3c";
     [JsonPropertyName("accentColor")] public string AccentColor { get; set; } = "#f39c12";
     [JsonPropertyName("spriteScale")] public double SpriteScale { get; set; } = 1.0;
+    [JsonPropertyName("materialSound")] public string MaterialSound { get; set; } = "flesh_fur";
     [JsonPropertyName("patterns")] public List<EnemyAttackPatternDef> Patterns { get; set; } = new();
 }
 
@@ -321,6 +322,12 @@ public sealed class WeaponCombatProfileDef
     [JsonPropertyName("projectileSpeed")] public double? ProjectileSpeed { get; set; }
     [JsonPropertyName("statusProc")] public WeaponStatusProc? StatusProc { get; set; }
     [JsonPropertyName("slashColor")] public string SlashColor { get; set; } = "#ffe98a";
+    [JsonPropertyName("slashAccent")] public string SlashAccent { get; set; } = "#f59e42";
+    [JsonPropertyName("sparkColor")] public string SparkColor { get; set; } = "#ffe099";
+    [JsonPropertyName("materialSound")] public string MaterialSound { get; set; } = "steel";
+    [JsonPropertyName("swingSfx")] public string SwingSfx { get; set; } = "swing_steel";
+    [JsonPropertyName("animStyle")] public string AnimStyle { get; set; } = "wood_slash";
+    [JsonPropertyName("animDuration")] public double AnimDuration { get; set; } = 0.24;
 }
 
 public sealed class EquipmentDef
