@@ -106,7 +106,7 @@ public partial class RendererBenchmarkHarness : Node3D
 
         // Sample real hardware timings from RenderingServer (never conflating CPU TimeProcess with GPU time)
         double renderCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(_viewportRid)
-                           + RenderingServer.ViewportGetMeasuredRenderTimeSetupCpu(_viewportRid);
+                           + RenderingServer.GetFrameSetupTimeCpu();
         double gpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(_viewportRid);
 
         double totalClothSolverMs = 0.0;

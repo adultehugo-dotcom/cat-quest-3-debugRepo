@@ -9,18 +9,23 @@ EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
 		ExportDebug|Any CPU = ExportDebug|Any CPU
 		ExportRelease|Any CPU = ExportRelease|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
 		{B7E1F4C2-31A4-4E55-9A11-333333333333}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-333333333333}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E1F4C2-31A4-4E55-9A11-333333333333}.Release|Any CPU.ActiveCfg = ExportRelease|Any CPU
+		{B7E1F4C2-31A4-4E55-9A11-333333333333}.Release|Any CPU.Build.0 = ExportRelease|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-333333333333}.ExportDebug|Any CPU.ActiveCfg = ExportDebug|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-333333333333}.ExportDebug|Any CPU.Build.0 = ExportDebug|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-333333333333}.ExportRelease|Any CPU.ActiveCfg = ExportRelease|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-333333333333}.ExportRelease|Any CPU.Build.0 = ExportRelease|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-111111111111}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-111111111111}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E1F4C2-31A4-4E55-9A11-111111111111}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B7E1F4C2-31A4-4E55-9A11-111111111111}.Release|Any CPU.Build.0 = Release|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-111111111111}.ExportDebug|Any CPU.ActiveCfg = ExportDebug|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-111111111111}.ExportDebug|Any CPU.Build.0 = ExportDebug|Any CPU
 		{B7E1F4C2-31A4-4E55-9A11-111111111111}.ExportRelease|Any CPU.ActiveCfg = ExportRelease|Any CPU

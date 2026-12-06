@@ -16,9 +16,10 @@ $env:DOTNET_NOLOGO = '1'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_MULTILEVEL_LOOKUP = '0'
 
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$RepoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $NativeDir = Join-Path $RepoRoot 'native'
 $GodotProjectDir = Join-Path $NativeDir 'Felingard.Godot'
+$CoreProjectPath = Join-Path (Join-Path $NativeDir 'Felingard.Core') 'Felingard.Core.csproj'
 $GodotSlnPath = Join-Path $GodotProjectDir 'Felingard.Godot.sln'
 $BuildDir = Join-Path $NativeDir 'build'
 $ExePath = Join-Path $BuildDir 'LesChroniquesDeFelingard.exe'
@@ -43,21 +44,21 @@ function Write-Step([string]$msg) {
 
 function Download-FileFast([string]$url, [string]$outFile) {
     $parent = Split-Path -Parent $outFile
-    if ($parent -and -not (Test-Path $parent)) {
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
     $partFile = "$outFile.part"
-    Remove-Item $partFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $partFile -Force -ErrorAction SilentlyContinue
     $wc = New-Object System.Net.WebClient
     $wc.Headers.Add('User-Agent', 'FelingardNativeLauncher')
     try {
         $wc.DownloadFile($url, $partFile)
-        if (-not (Test-Path $partFile) -or (Get-Item $partFile).Length -le 0) {
+        if (-not (Test-Path -LiteralPath $partFile) -or (Get-Item -LiteralPath $partFile).Length -le 0) {
             throw "Fichier telecharge vide depuis $url"
         }
-        Move-Item -Path $partFile -Destination $outFile -Force
+        Move-Item -LiteralPath $partFile -Destination $outFile -Force
     } catch {
-        Remove-Item $partFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $partFile -Force -ErrorAction SilentlyContinue
         throw
     } finally {
         $wc.Dispose()
@@ -65,26 +66,39 @@ function Download-FileFast([string]$url, [string]$outFile) {
 }
 
 function Expand-ZipFast([string]$zipPath, [string]$destDir) {
-    if (Test-Path $destDir) {
-        Remove-Item -Recurse -Force $destDir
+    if (-not (Test-Path -LiteralPath $zipPath)) {
+        throw "Archive introuvable : $zipPath"
+    }
+    $testZip = $null
+    try {
+        $testZip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        if ($testZip.Entries.Count -eq 0) {
+            throw "Archive ZIP vide : $zipPath"
+        }
+    } finally {
+        if ($testZip) { $testZip.Dispose() }
+    }
+
+    if (Test-Path -LiteralPath $destDir) {
+        Remove-Item -LiteralPath $destDir -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
     try {
         [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destDir)
     } catch {
-        Remove-Item -Recurse -Force $destDir -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $destDir -Recurse -Force -ErrorAction SilentlyContinue
         throw
     }
 }
 
 function Test-AssetsReady([string]$dir) {
-    if (-not $dir -or -not (Test-Path $dir)) { return $false }
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return $false }
     $req = @('models', 'textures', 'characters', 'audio', 'icons', 'vfx')
     foreach ($sub in $req) {
-        if (-not (Test-Path (Join-Path $dir $sub))) { return $false }
+        if (-not (Test-Path -LiteralPath (Join-Path $dir $sub))) { return $false }
     }
     $heroSheet = Join-Path $dir 'characters\hero_base_idle_sheet.png'
-    return (Test-Path $heroSheet)
+    return (Test-Path -LiteralPath $heroSheet)
 }
 
 function Sync-AssetTree([string]$src, [string]$dst) {
@@ -513,7 +527,7 @@ function Invoke-NativeStep {
         }
     }) -join ' '
 
-    Add-Content -Path $LogFile -Value ("`n=== $Label ===`n> `"$FilePath`" $quotedArgs`n") -Encoding UTF8
+    Add-Content -LiteralPath $LogFile -Value ("`n=== $Label ===`n> `"$FilePath`" $quotedArgs`n") -Encoding UTF8
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $FilePath
@@ -537,8 +551,8 @@ function Invoke-NativeStep {
     $stdoutText = $stdoutTask.Result
     $stderrText = $stderrTask.Result
 
-    if ($stdoutText) { Add-Content -Path $LogFile -Value $stdoutText -Encoding UTF8 }
-    if ($stderrText) { Add-Content -Path $LogFile -Value $stderrText -Encoding UTF8 }
+    if ($stdoutText) { Add-Content -LiteralPath $LogFile -Value $stdoutText -Encoding UTF8 }
+    if ($stderrText) { Add-Content -LiteralPath $LogFile -Value $stderrText -Encoding UTF8 }
 
     if ($proc.ExitCode -ne 0 -and -not $AllowNonZero) {
         Write-Host ""
@@ -576,10 +590,10 @@ function Get-SourceFingerprint {
     )
 
     foreach ($p in $paths) {
-        if (-not (Test-Path $p)) { continue }
-        $item = Get-Item $p
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $item = Get-Item -LiteralPath $p
         if ($item.PSIsContainer) {
-            Get-ChildItem -Path $p -Recurse -File |
+            Get-ChildItem -LiteralPath $p -Recurse -File |
                 Where-Object { $_.FullName -notmatch '\\(bin|obj|\.godot)\\' } |
                 Sort-Object FullName |
                 ForEach-Object {
@@ -594,7 +608,7 @@ function Get-SourceFingerprint {
 
     $assetsDirLocal = Join-Path $GodotProjectDir 'assets'
     if (Test-AssetsReady $assetsDirLocal) {
-        $assetFiles = Get-ChildItem -Path $assetsDirLocal -Recurse -File |
+        $assetFiles = Get-ChildItem -LiteralPath $assetsDirLocal -Recurse -File |
             Where-Object { $_.Extension -notin @('.import', '.md', '.txt') -and $_.Name -ne '.gitkeep' }
         if ($assetFiles) {
             $totalBytes = ($assetFiles | Measure-Object -Property Length -Sum).Sum
@@ -610,17 +624,31 @@ function Get-SourceFingerprint {
 }
 
 function Test-ExportComplete {
-    if (-not (Test-Path $ExePath)) { return $false }
-    if (-not (Test-Path $PckPath)) { return $false }
-    if ((Get-Item $ExePath).Length -lt 1MB) { return $false }
-    if ((Get-Item $PckPath).Length -lt 1MB) { return $false }
-    $godotDll = Get-ChildItem -Path $BuildDir -Recurse -Filter 'Felingard.Godot.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
-    $coreDll = Get-ChildItem -Path $BuildDir -Recurse -Filter 'Felingard.Core.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not (Test-Path -LiteralPath $ExePath)) { return $false }
+    if (-not (Test-Path -LiteralPath $PckPath)) { return $false }
+    if ((Get-Item -LiteralPath $ExePath).Length -lt 1MB) { return $false }
+    if ((Get-Item -LiteralPath $PckPath).Length -lt 1MB) { return $false }
+    $godotDll = Get-ChildItem -LiteralPath $BuildDir -Recurse -Filter 'Felingard.Godot.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $coreDll = Get-ChildItem -LiteralPath $BuildDir -Recurse -Filter 'Felingard.Core.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
     return ($null -ne $godotDll -and $null -ne $coreDll)
 }
 
+trap {
+    $errMsg = $_.Exception.Message
+    $stackMsg = $_.ScriptStackTrace
+    if ($BuildDir -and (Test-Path -LiteralPath $BuildDir)) {
+        Add-Content -LiteralPath $LogFile -Value ("`n[FATAL ERROR] $errMsg`n$stackMsg`n") -Encoding UTF8 -ErrorAction SilentlyContinue
+    }
+    Write-Host ""
+    Write-Host "[ERREUR FATALE] $errMsg" -ForegroundColor Red
+    if ($LogFile) {
+        Write-Host "Consultez le journal : $LogFile" -ForegroundColor Yellow
+    }
+    exit 1
+}
+
 $currentHash = Get-SourceFingerprint
-$rawHash = if (Test-Path $HashFile) { Get-Content $HashFile -Raw -ErrorAction SilentlyContinue } else { '' }
+$rawHash = if (Test-Path -LiteralPath $HashFile) { Get-Content -LiteralPath $HashFile -Raw -ErrorAction SilentlyContinue } else { '' }
 $previousHash = if ($rawHash) { $rawHash.Trim() } else { '' }
 $assetsDir = Join-Path $GodotProjectDir 'assets'
 
@@ -646,7 +674,7 @@ if (-not $ForceRebuild -and (Test-ExportComplete) -and (Test-AssetsReady $assets
 Write-Step "Mise a jour detectee - preparation de l'application native Windows..."
 New-Item -ItemType Directory -Force -Path $ToolchainRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
-Set-Content -Path $LogFile -Value "Felingard Native Build Log - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
+Set-Content -LiteralPath $LogFile -Value "Felingard Native Build Log - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`nRepoRoot: $RepoRoot" -Encoding UTF8
 
 # Stop any running instance so Windows releases file handles cleanly before export
 $running = Get-Process -Name 'LesChroniquesDeFelingard' -ErrorAction SilentlyContinue
@@ -671,7 +699,7 @@ if ($sysDotnet -and ($sysDotnet.Source -notmatch 'Program Files \(x86\)')) {
 if (-not $dotnetExe) {
     $portableDotnet = Join-Path $DotnetDir 'dotnet.exe'
     $portableValid = $false
-    if (Test-Path $portableDotnet) {
+    if (Test-Path -LiteralPath $portableDotnet) {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         $pSdks = & $portableDotnet --list-sdks 2>$null
@@ -683,7 +711,7 @@ if (-not $dotnetExe) {
         $installScript = Join-Path $ToolchainRoot 'dotnet-install.ps1'
         Download-FileFast -url 'https://dot.net/v1/dotnet-install.ps1' -outFile $installScript
         $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        if (-not (Test-Path $psExe)) { $psExe = 'powershell.exe' }
+        if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
         Invoke-NativeStep -Label 'Install .NET 8 portable' -FilePath $psExe -Arguments @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installScript,
             '-Channel', '8.0', '-Architecture', 'x64', '-InstallDir', $DotnetDir
@@ -698,9 +726,9 @@ Write-Step ".NET 8 pret : $dotnetExe"
 
 # 2. Ensure portable Godot 4.4.1-stable (.NET)
 $godotConsole = $null
-if (Test-Path $GodotDir) {
-    $candConsole = Get-ChildItem -Path $GodotDir -Recurse -Filter '*console.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-    $candSharp = Get-ChildItem -Path $GodotDir -Recurse -Directory -Filter 'GodotSharp' -ErrorAction SilentlyContinue | Select-Object -First 1
+if (Test-Path -LiteralPath $GodotDir) {
+    $candConsole = Get-ChildItem -LiteralPath $GodotDir -Recurse -Filter '*console.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $candSharp = Get-ChildItem -LiteralPath $GodotDir -Recurse -Directory -Filter 'GodotSharp' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($candConsole -and $candSharp) {
         $godotConsole = $candConsole
     }
@@ -712,8 +740,8 @@ if (-not $godotConsole) {
     Download-FileFast -url $godotUrl -outFile $godotZip
     Write-Step "Extraction du moteur portable Godot..."
     Expand-ZipFast -zipPath $godotZip -destDir $GodotDir
-    Remove-Item $godotZip -Force -ErrorAction SilentlyContinue
-    $godotConsole = Get-ChildItem -Path $GodotDir -Recurse -Filter '*console.exe' | Select-Object -First 1
+    Remove-Item -LiteralPath $godotZip -Force -ErrorAction SilentlyContinue
+    $godotConsole = Get-ChildItem -LiteralPath $GodotDir -Recurse -Filter '*console.exe' | Select-Object -First 1
 }
 if (-not $godotConsole) {
     throw "Impossible de localiser l'executable Godot dans $GodotDir"
@@ -723,8 +751,8 @@ Write-Step "Moteur portable pret : $($godotConsole.Name)"
 # 3. Ensure Godot 4.4.1-stable Mono export templates
 $windowsReleaseTpl = Join-Path $TemplatesTargetDir 'windows_release_x86_64.exe'
 $windowsDebugTpl = Join-Path $TemplatesTargetDir 'windows_debug_x86_64.exe'
-$templatesReady = (Test-Path $windowsReleaseTpl) -and (Test-Path $windowsDebugTpl) -and
-    ((Get-Item $windowsReleaseTpl).Length -gt 10MB) -and ((Get-Item $windowsDebugTpl).Length -gt 10MB)
+$templatesReady = (Test-Path -LiteralPath $windowsReleaseTpl) -and (Test-Path -LiteralPath $windowsDebugTpl) -and
+    ((Get-Item -LiteralPath $windowsReleaseTpl).Length -gt 10MB) -and ((Get-Item -LiteralPath $windowsDebugTpl).Length -gt 10MB)
 if (-not $templatesReady) {
     Write-Step "Telechargement unique des modeles d'export Windows (Godot $GodotVersion, ~900 Mo)..."
     $tplZip = Join-Path $ToolchainRoot "godot_templates_${GodotVersion}.zip"
@@ -735,13 +763,13 @@ if (-not $templatesReady) {
     Expand-ZipFast -zipPath $tplZip -destDir $tplExtract
     New-Item -ItemType Directory -Force -Path $TemplatesTargetDir | Out-Null
     $inner = Join-Path $tplExtract 'templates'
-    if (Test-Path $inner) {
+    if (Test-Path -LiteralPath $inner) {
         Copy-Item -Path (Join-Path $inner '*') -Destination $TemplatesTargetDir -Recurse -Force
     } else {
         Copy-Item -Path (Join-Path $tplExtract '*') -Destination $TemplatesTargetDir -Recurse -Force
     }
-    Remove-Item $tplZip -Force -ErrorAction SilentlyContinue
-    Remove-Item $tplExtract -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tplZip -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tplExtract -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # 4. Ensure native game assets are present (automatic ZIP/folder/Git/GitHub recovery + persistent cache)
@@ -773,9 +801,19 @@ Invoke-NativeStep -Label 'Restauration NuGet (.NET)' -FilePath $dotnetExe -Argum
     'restore', $GodotSlnPath, '--nologo'
 ) -WorkingDirectory $GodotProjectDir
 
-Invoke-NativeStep -Label 'Compilation C# (ExportRelease)' -FilePath $dotnetExe -Arguments @(
+Invoke-NativeStep -Label 'Compilation C# Felingard.Core (ExportRelease)' -FilePath $dotnetExe -Arguments @(
+    'build', $CoreProjectPath, '-c', 'ExportRelease', '--no-restore', '--nologo'
+) -WorkingDirectory $GodotProjectDir
+
+Invoke-NativeStep -Label 'Compilation C# Solution Felingard.Godot (ExportRelease)' -FilePath $dotnetExe -Arguments @(
     'build', $GodotSlnPath, '-c', 'ExportRelease', '--no-restore', '--nologo'
 ) -WorkingDirectory $GodotProjectDir
+
+$compiledCoreDll = Join-Path $NativeDir 'Felingard.Core\bin\ExportRelease\net8.0\Felingard.Core.dll'
+$compiledGodotDll = Join-Path $GodotProjectDir '.godot\mono\temp\bin\ExportRelease\Felingard.Godot.dll'
+if (-not (Test-Path -LiteralPath $compiledCoreDll) -or -not (Test-Path -LiteralPath $compiledGodotDll)) {
+    throw "Les assemblages C# compiles sont introuvables apres la compilation ExportRelease ($compiledCoreDll / $compiledGodotDll)."
+}
 
 # 6. Import resources headlessly (Godot 4.4 --headless automatically uses headless mode without driver mismatch)
 Write-Step "Importation des ressources du jeu (rapide apres le 1er lancement)..."
@@ -795,7 +833,7 @@ if (-not (Test-ExportComplete)) {
     throw "Export Windows incomplet dans $BuildDir"
 }
 
-Set-Content -Path $HashFile -Value $currentHash -NoNewline
+Set-Content -LiteralPath $HashFile -Value $currentHash -NoNewline
 Write-Step "Application prete : $ExePath"
 
 if (-not $SkipLaunch) {

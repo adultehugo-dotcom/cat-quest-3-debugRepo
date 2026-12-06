@@ -166,14 +166,14 @@ public sealed class CoreSimulationTests
     [Fact]
     public void ShipPhysics_SixWaveGerstnerFourPointBuoyancyAndHelmPosition()
     {
-        var (y0, nx0, nz0) = ShipPhysics.SampleOceanWave(10.0, 20.0, 1.5, isStorm: false);
-        var (yStorm, _, _) = ShipPhysics.SampleOceanWave(10.0, 20.0, 1.5, isStorm: true);
+        var (y0, nx0, nz0) = ShipPhysics.SampleOceanWave(10.0, 20.0, 1.5, waveAmp: 1.0);
+        var (yStorm, _, _) = ShipPhysics.SampleOceanWave(10.0, 20.0, 1.5, waveAmp: 1.65);
         Assert.InRange(y0, -1.5, 1.5);
         Assert.InRange(yStorm, -2.5, 2.5);
         Assert.InRange(nx0, -1.0, 1.0);
         Assert.InRange(nz0, -1.0, 1.0);
 
-        var (heaveY, pitchRad, rollRad) = ShipPhysics.SampleFourPointHullBuoyancy(40.0, -55.0, 0.4, 2.25, isStorm: false);
+        var (heaveY, pitchRad, rollRad) = ShipPhysics.SampleFourPointHullBuoyancy(40.0, -55.0, 0.4, 2.25, waveAmp: 1.0);
         Assert.InRange(heaveY, -1.2, 1.2);
         Assert.InRange(pitchRad, -0.35, 0.35);
         Assert.InRange(rollRad, -0.35, 0.35);
@@ -183,14 +183,15 @@ public sealed class CoreSimulationTests
     public void EnemyAI_IceGolemSequentialSpikesHitAtSevenMetersAndMimicStartsDisguised()
     {
         var db = LoadDatabase();
+        var shoreline = new ShorelineNavigation(db);
         var state = new GameState();
         var events = new List<GameEvent>();
         var rng = new Random(99);
 
-        // 1) Verify Frost Golem sequential spike wave spawns 3 advancing telegraphs and reaches 7.5m
+        // 1) Verify Frost Golem sequential spike wave spawns 4 advancing telegraphs and reaches 7.5m
         var golemDef = db.Enemies["frost_golem"];
         var spikePat = golemDef.Patterns.First(p => p.Id == "golem_ice_spikes");
-        Assert.Equal(3, spikePat.SequentialCount);
+        Assert.Equal(4, spikePat.SequentialCount);
 
         // 2) Verify Fishbone Skeleton bone_throw fires 1 single projectile
         var skelDef = db.Enemies["fishbone_skeleton"];
@@ -206,8 +207,8 @@ public sealed class CoreSimulationTests
             Name = mimicDef.Name,
             X = 50.0,
             Z = 50.0,
-            SpawnX = 50.0,
-            SpawnZ = 50.0,
+            HomeX = 50.0,
+            HomeZ = 50.0,
             Hp = mimicDef.MaxHp,
             MaxHp = mimicDef.MaxHp,
             Aggroed = false,
@@ -217,8 +218,33 @@ public sealed class CoreSimulationTests
         state.Player.X = 0.0;
         state.Player.Z = 0.0;
 
-        EnemyAISystem.Step(state, db, 1.0 / 60.0, events, rng);
+        EnemyAISystem.StepEnemies(state, db, shoreline, 1.0 / 60.0, events, rng);
         Assert.Equal("disguised", mimic.State);
         Assert.False(mimic.Aggroed);
+    }
+
+    [Fact]
+    public void PlayerState_FacingXZAndFacingAngleStaySynchronizedOnFootAndInDungeonTransition()
+    {
+        var db = LoadDatabase();
+        var storage = new MemorySaveStorage();
+        var engine = new GameEngine(db, storage, seed: 42);
+        engine.StartNewGame();
+        while (engine.State.Dialogue.Active) engine.AdvanceDialogue();
+
+        // 1) Move north-east (+X, -Z) and verify FacingX, FacingZ, and FacingAngle update coherently
+        var moveInput = new InputState { MoveX = 0.6, MoveZ = -0.8 };
+        engine.Step(1.0 / 60.0, moveInput);
+
+        Assert.Equal(1.0, engine.State.Player.FacingX);
+        Assert.Equal(-1.0, engine.State.Player.FacingZ);
+        Assert.Equal(System.Math.Atan2(-0.8, 0.6), engine.State.Player.FacingAngle, precision: 3);
+
+        // 2) Move south-west (-X, +Z) and verify FacingX flips to -1 and FacingZ flips to +1
+        var moveInput2 = new InputState { MoveX = -0.7071, MoveZ = 0.7071 };
+        engine.Step(1.0 / 60.0, moveInput2);
+
+        Assert.Equal(-1.0, engine.State.Player.FacingX);
+        Assert.Equal(1.0, engine.State.Player.FacingZ);
     }
 }

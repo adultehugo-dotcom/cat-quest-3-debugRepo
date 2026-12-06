@@ -113,6 +113,7 @@ public sealed class PlayerState
     public double Vx { get; set; }
     public double Vz { get; set; }
     public double FacingX { get; set; } = 1;
+    public double FacingZ { get; set; } = 1;
     public string Dir8 { get; set; } = "S";
     public double AimAngle { get; set; } = System.Math.PI * 0.5;
     public int Hp { get; set; } = 100;

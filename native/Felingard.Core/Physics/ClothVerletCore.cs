@@ -459,12 +459,34 @@ public sealed class ClothVerletCore
         if (slot + 1 > _cylinderCount) _cylinderCount = slot + 1;
     }
 
+    public void AddOrUpdateCollider(int slot, Vector3 pointA, Vector3 pointB, float radius)
+    {
+        SetCapsuleCollider(slot, pointA, pointB, radius);
+    }
+
+    public void AddOrUpdateCollider(int slot, Vector3 center, float radius)
+    {
+        SetSphereCollider(slot, center, radius);
+    }
+
+    public void AddOrUpdateVerticalCylinderCollider(int slot, float centerX, float centerZ, float radius, float minY = -20f, float maxY = 20f)
+    {
+        SetVerticalCylinderCollider(slot, centerX, centerZ, minY, maxY, radius);
+    }
+
+    public void SetExternalForces(Vector3 localWindVelocity, Vector3 linearInertiaAccel, float turbulenceAmplitude = 1.65f)
+    {
+        LocalWindVelocity = localWindVelocity;
+        _pendingLinearInertiaAccel = linearInertiaAccel;
+        WindTurbulenceAmplitude = turbulenceAmplitude;
+    }
+
     /// <summary>
     /// Updates sail furling/clew pin targets when SailOpenRatio changes in [0.15, 1.0].
     /// </summary>
     public void UpdateSailOpenRatio(float openRatio)
     {
-        SailOpenRatio = Math.Clamp(openRatio, 0.15f, 1.0f);
+        SailOpenRatio = System.Math.Clamp(openRatio, 0.15f, 1.0f);
         if (PinMode != ClothPinMode.SailYardAndClews) return;
 
         int botLeft = IndexOf(0, GridHeight - 1);
@@ -540,9 +562,9 @@ public sealed class ClothVerletCore
         // Inertia pulls free cloth particles opposite to anchor movement
         _pendingLinearInertiaAccel = -localVel * (InertiaTransferFactor * 8.5f);
         _pendingAngularVelocity = new Vector3(
-            Math.Clamp(dPitch / safeDt, -12f, 12f),
-            Math.Clamp(dYaw / safeDt, -12f, 12f),
-            Math.Clamp(dRoll / safeDt, -12f, 12f));
+            System.Math.Clamp(dPitch / safeDt, -12f, 12f),
+            System.Math.Clamp(dYaw / safeDt, -12f, 12f),
+            System.Math.Clamp(dRoll / safeDt, -12f, 12f));
     }
 
     private static float WrapAngleDelta(float delta)
@@ -560,7 +582,7 @@ public sealed class ClothVerletCore
     {
         long startTicks = Stopwatch.GetTimestamp();
 
-        float clampedDt = Math.Clamp(frameDt, 0f, MaxFrameDelta);
+        float clampedDt = System.Math.Clamp(frameDt, 0f, MaxFrameDelta);
         _timeAccumulator += clampedDt;
 
         int subSteps = 0;
@@ -697,7 +719,7 @@ public sealed class ClothVerletCore
         }
 
         // 4. Gauss-Seidel constraint relaxation (K iterations) + Provot strain limiting + Collisions
-        int iterCount = Math.Max(1, ConstraintIterations);
+        int iterCount = System.Math.Max(1, ConstraintIterations);
         for (int iter = 0; iter < iterCount; iter++)
         {
             for (int c = 0; c < TotalConstraintCount; c++)
@@ -824,7 +846,7 @@ public sealed class ClothVerletCore
                 Vector3 ab = cap.PointB - cap.PointA;
                 float abLenSq = ab.LengthSquared();
                 float t = abLenSq > 1e-6f
-                    ? Math.Clamp(Vector3.Dot(p - cap.PointA, ab) / abLenSq, 0f, 1f)
+                    ? System.Math.Clamp(Vector3.Dot(p - cap.PointA, ab) / abLenSq, 0f, 1f)
                     : 0f;
                 Vector3 closest = cap.PointA + ab * t;
                 Vector3 diff = p - closest;

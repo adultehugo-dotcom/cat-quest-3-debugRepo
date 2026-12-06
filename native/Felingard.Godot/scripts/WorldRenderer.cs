@@ -743,14 +743,18 @@ public partial class WorldRenderer : Node3D
         if (shader != null)
         {
             var sm = new ShaderMaterial { Shader = shader };
-            sm.SetShaderParameter("tex_grass_albedo", LoadRealisticOrFallbackTex("grass", "albedo", "res://assets/textures/grass_albedo.png"));
-            sm.SetShaderParameter("tex_grass_normal", LoadRealisticOrFallbackTex("grass", "normal", "res://assets/textures/grass_normal.png"));
-            sm.SetShaderParameter("tex_forest_albedo", LoadRealisticOrFallbackTex("forest", "albedo", "res://assets/textures/forest_albedo.png"));
-            sm.SetShaderParameter("tex_forest_normal", LoadRealisticOrFallbackTex("forest", "normal", "res://assets/textures/forest_normal.png"));
-            sm.SetShaderParameter("tex_snow_albedo", LoadRealisticOrFallbackTex("snow", "albedo", "res://assets/textures/snow_albedo.png"));
-            sm.SetShaderParameter("tex_snow_normal", LoadRealisticOrFallbackTex("snow", "normal", "res://assets/textures/snow_normal.png"));
-            sm.SetShaderParameter("tex_path_albedo", LoadRealisticOrFallbackTex("path", "albedo", "res://assets/textures/path_albedo.png"));
-            sm.SetShaderParameter("tex_path_normal", LoadRealisticOrFallbackTex("path", "normal", "res://assets/textures/path_normal.png"));
+            static void SetTexParam(ShaderMaterial mat, string param, Texture2D? tex)
+            {
+                if (tex != null) mat.SetShaderParameter(param, tex);
+            }
+            SetTexParam(sm, "tex_grass_albedo", LoadRealisticOrFallbackTex("grass", "albedo", "res://assets/textures/grass_albedo.png"));
+            SetTexParam(sm, "tex_grass_normal", LoadRealisticOrFallbackTex("grass", "normal", "res://assets/textures/grass_normal.png"));
+            SetTexParam(sm, "tex_forest_albedo", LoadRealisticOrFallbackTex("forest", "albedo", "res://assets/textures/forest_albedo.png"));
+            SetTexParam(sm, "tex_forest_normal", LoadRealisticOrFallbackTex("forest", "normal", "res://assets/textures/forest_normal.png"));
+            SetTexParam(sm, "tex_snow_albedo", LoadRealisticOrFallbackTex("snow", "albedo", "res://assets/textures/snow_albedo.png"));
+            SetTexParam(sm, "tex_snow_normal", LoadRealisticOrFallbackTex("snow", "normal", "res://assets/textures/snow_normal.png"));
+            SetTexParam(sm, "tex_path_albedo", LoadRealisticOrFallbackTex("path", "albedo", "res://assets/textures/path_albedo.png"));
+            SetTexParam(sm, "tex_path_normal", LoadRealisticOrFallbackTex("path", "normal", "res://assets/textures/path_normal.png"));
 
             var (tintCol, tintStr) = IslandTints.TryGetValue(islandId, out var t) ? t : (Colors.White, 0f);
             sm.SetShaderParameter("island_tint", tintCol);

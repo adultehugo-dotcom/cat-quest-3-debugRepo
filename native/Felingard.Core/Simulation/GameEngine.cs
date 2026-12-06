@@ -541,6 +541,8 @@ public sealed class GameEngine
             p.Vx = walkU < 0.95 ? dx * 1.4 : 0.0;
             p.Vz = walkU < 0.95 ? dz * 1.4 : 0.0;
             if (System.Math.Abs(dx) > 0.05) p.FacingX = dx >= 0 ? 1 : -1;
+            if (System.Math.Abs(dz) > 0.05) p.FacingZ = dz >= 0 ? 1 : -1;
+            if (dx * dx + dz * dz > 0.01) p.FacingAngle = System.Math.Atan2(dz, dx);
 
             double descU = Math2D.Clamp((u - 0.35) / 0.65, 0.0, 1.0);
             double baseY = State.ZoneId == "overworld" ? Shoreline.GetIslandTerrainHeight(State.IslandId, p.X, p.Z) : 0.0;
@@ -703,6 +705,12 @@ public sealed class GameEngine
         if (System.Math.Abs(p.Vx) > 0.1) p.FacingX = p.Vx >= 0 ? 1 : -1;
         else if (p.AttackAnimTimer > 0) p.FacingX = System.Math.Cos(p.AimAngle) >= 0 ? 1 : -1;
 
+        if (System.Math.Abs(p.Vz) > 0.1) p.FacingZ = p.Vz >= 0 ? 1 : -1;
+        else if (p.AttackAnimTimer > 0) p.FacingZ = System.Math.Sin(p.AimAngle) >= 0 ? 1 : -1;
+
+        if (p.Vx * p.Vx + p.Vz * p.Vz > 0.02) p.FacingAngle = System.Math.Atan2(p.Vz, p.Vx);
+        else if (p.AttackAnimTimer > 0) p.FacingAngle = p.AimAngle;
+
         p.ElevationY = State.ZoneId == "overworld" ? Shoreline.GetIslandTerrainHeight(State.IslandId, p.X, p.Z) : 0.0;
     }
 
@@ -827,7 +835,8 @@ public sealed class GameEngine
             var fwd = ShipPhysics.GetShipForward(ship.Angle);
             if (System.Math.Abs(fwd.X) > 0.15)
                 p.FacingX = fwd.X >= 0 ? 1 : -1;
-            p.FacingZ = fwd.Z >= 0 ? 1 : -1;
+            if (System.Math.Abs(fwd.Z) > 0.15)
+                p.FacingZ = fwd.Z >= 0 ? 1 : -1;
             p.FacingAngle = ship.Angle;
             p.Dir8 = HeroDirection.ResolveFromAngle(System.Math.Atan2(-System.Math.Cos(ship.Angle), -System.Math.Sin(ship.Angle)), p.Dir8);
             ship.DisembarkStatus = Shoreline.FindSafeDisembarkSpot(ship.X, ship.Z, ship.Angle, State.ZoneId);
@@ -839,7 +848,7 @@ public sealed class GameEngine
         var c = State.Companion;
         c.HoverPhase = (c.HoverPhase + dt * 2.8) % Math2D.TwoPi;
         double targetX = State.Player.X - State.Player.FacingX * 1.15;
-        double targetZ = State.Player.Z + 0.85;
+        double targetZ = State.Player.Z - State.Player.FacingZ * 0.45 + 0.65;
         double follow = 1.0 - System.Math.Exp(-4.5 * dt);
         c.X += (targetX - c.X) * follow;
         c.Z += (targetZ - c.Z) * follow;

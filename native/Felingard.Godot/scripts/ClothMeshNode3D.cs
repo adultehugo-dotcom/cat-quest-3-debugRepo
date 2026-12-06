@@ -114,7 +114,7 @@ public partial class ClothMeshNode3D : MeshInstance3D
         long gcAfter = GC.GetAllocatedBytesForCurrentThread();
 
         LastUploadCpuMs = (uploadEndTicks - uploadStartTicks) * 1000.0 / Stopwatch.Frequency;
-        LastGcAllocatedBytes = Math.Max(0L, gcAfter - gcBefore);
+        LastGcAllocatedBytes = System.Math.Max(0L, gcAfter - gcBefore);
     }
 
     private void UploadMeshFromSolver()

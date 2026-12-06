@@ -120,14 +120,14 @@ public sealed class ClothPhysicsTests
         const float mastRadius = 0.28f;
         mainsail.SetVerticalCylinderCollider(0, 0f, mastZ, -4.0f, 0.5f, mastRadius);
 
-        // 1. Tailwind (+Z = +9.5 m/s) -> center of sail must billow forward (+Z > +0.25m)
+        // 1. Tailwind (+Z = +9.5 m/s) -> center of sail must billow forward (+Z > +0.22m under 12% Provot strain limit)
         mainsail.LocalWindVelocity = new Vector3(0f, 0f, 9.5f);
         for (int f = 0; f < 120; f++)
             mainsail.Step(1f / 60f);
 
         int centerIdx = mainsail.IndexOf(7, 7);
-        Assert.True(mainsail.Positions[centerIdx].Z > 0.25f,
-            $"Expected center of sail to billow forward > 0.25m under tailwind, got Z={mainsail.Positions[centerIdx].Z}");
+        Assert.True(mainsail.Positions[centerIdx].Z > 0.22f,
+            $"Expected center of sail to billow forward > 0.22m under tailwind, got Z={mainsail.Positions[centerIdx].Z}");
 
         // 2. Headwind (-Z = -9.5 m/s) -> sail blows back against mast cylinder, must not penetrate mast radius
         mainsail.LocalWindVelocity = new Vector3(0f, 0f, -9.5f);
@@ -190,7 +190,7 @@ public sealed class ClothPhysicsTests
             Assert.False(float.IsNaN(p.X) || float.IsNaN(p.Y) || float.IsNaN(p.Z));
             if (cape.InvMasses[i] <= 0f) continue;
 
-            float t = Math.Clamp(Vector3.Dot(p - capA, ab) / abLenSq, 0f, 1f);
+            float t = System.Math.Clamp(Vector3.Dot(p - capA, ab) / abLenSq, 0f, 1f);
             Vector3 closest = capA + ab * t;
             float dist = Vector3.Distance(p, closest);
             Assert.True(dist >= capRadius - 0.002f,
