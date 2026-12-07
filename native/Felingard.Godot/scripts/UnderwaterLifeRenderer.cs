@@ -19,10 +19,10 @@ public partial class UnderwaterLifeRenderer : Node3D
     private ShorelineNavigation _shoreline = null!;
     private float _time;
 
-    // 1) Shimmering fish schools (MultiMesh for zero-overhead 60+ FPS)
-    private const int FishCount = 128;
-    private MultiMesh _fishMm = null!;
+    // 1) Shimmering 3D reef fish schools (Clownfish, Blue Tang, Barramundi & Silver Reef Fish GLBs)
+    private const int FishCount = 64;
     private readonly FishAgent[] _fish = new FishAgent[FishCount];
+    private readonly List<Node3D> _fishNodes = new();
 
     private struct FishAgent
     {
@@ -202,30 +202,13 @@ public partial class UnderwaterLifeRenderer : Node3D
 
     private void BuildFishSchools(GameDatabase db, Random rng)
     {
-        // Sleek elongated fish body mesh with golden-cyan shimmer
-        var fishMesh = new SphereMesh { Radius = 0.16f, Height = 0.52f, RadialSegments = 6, Rings = 4 };
-        fishMesh.Material = new StandardMaterial3D
-        {
-            AlbedoColor = Color.FromHtml("#ffe08a"),
-            EmissionEnabled = true,
-            Emission = Color.FromHtml("#5eead4"),
-            EmissionEnergyMultiplier = 0.28f,
-            Roughness = 0.25f,
-            Metallic = 0.35f,
-        };
-
-        _fishMm = new MultiMesh
-        {
-            Mesh = fishMesh,
-            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-            InstanceCount = FishCount,
-        };
-        AddChild(new MultiMeshInstance3D
-        {
-            Name = "FishSchools",
-            Multimesh = _fishMm,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        });
+        string[] fishGlbPaths =
+        [
+            "res://assets/models/wildlife/clownfish.glb",
+            "res://assets/models/wildlife/bluetang.glb",
+            "res://assets/models/wildlife/reef_fish.glb",
+            "res://assets/models/wildlife/fish_school.glb",
+        ];
 
         var islands = db.IslandsFile.AllIslandIds;
         int schoolCount = 16;
@@ -246,6 +229,7 @@ public partial class UnderwaterLifeRenderer : Node3D
         for (int i = 0; i < FishCount; i++)
         {
             int sc = i % schoolCount;
+            float scale = 0.72f + (float)rng.NextDouble() * 0.58f;
             _fish[i] = new FishAgent
             {
                 Center = schoolCenters[sc],
@@ -254,29 +238,42 @@ public partial class UnderwaterLifeRenderer : Node3D
                 Speed = (0.48f + (float)rng.NextDouble() * 0.42f) * ((sc & 1) == 0 ? 1f : -1f),
                 DepthY = -0.62f - (float)rng.NextDouble() * 0.95f,
                 Phase = (float)(rng.NextDouble() * Mathf.Tau),
-                Scale = 0.65f + (float)rng.NextDouble() * 0.65f,
+                Scale = scale,
             };
+
+            var fRoot = new Node3D { Name = $"ReefFish_{i}" };
+            var fGlb = GlbHelper.InstantiateNormalized(
+                fishGlbPaths[i % fishGlbPaths.Length],
+                targetSize: 0.24f * scale,
+                maxHorizontalSpan: 0.54f * scale,
+                castShadow: false,
+                hardenVisibility: true);
+            if (fGlb != null && fGlb.Meshes.Count > 0)
+            {
+                fRoot.AddChild(fGlb.Wrapper);
+                if (fGlb.AnimPlayer != null)
+                {
+                    GlbHelper.PlayBestAnimation(fGlb.AnimPlayer, "swim");
+                    fGlb.AnimPlayer.SpeedScale = 0.95f + (float)rng.NextDouble() * 0.45f;
+                }
+            }
+            AddChild(fRoot);
+            _fishNodes.Add(fRoot);
         }
     }
 
     private void BuildMantasAndTurtles(GameDatabase db, Random rng)
     {
-        var mantaMat = new StandardMaterial3D
-        {
-            AlbedoColor = Color.FromHtml("#1f3b54"),
-            Roughness = 0.35f,
-            Metallic = 0.12f,
-        };
-        var turtleShellMat = new StandardMaterial3D
-        {
-            AlbedoColor = Color.FromHtml("#2e664b"),
-            Roughness = 0.55f,
-        };
-        var turtleSkinMat = new StandardMaterial3D
-        {
-            AlbedoColor = Color.FromHtml("#5d8c65"),
-            Roughness = 0.62f,
-        };
+        string[] mantaGlbs =
+        [
+            "res://assets/models/wildlife/manta_ray.glb",
+            "res://assets/models/wildlife/manta_birostris.glb",
+        ];
+        string[] turtleGlbs =
+        [
+            "res://assets/models/wildlife/sea_turtle.glb",
+            "res://assets/models/wildlife/sea_turtle_green.glb",
+        ];
 
         var islands = db.IslandsFile.AllIslandIds;
         for (int i = 0; i < 18; i++)
@@ -295,91 +292,29 @@ public partial class UnderwaterLifeRenderer : Node3D
             var root = new Node3D { Name = isManta ? $"Manta_{i}" : $"Turtle_{i}" };
             AddChild(root);
 
-            Node3D? leftWing = null;
-            Node3D? rightWing = null;
-
-            if (isManta)
+            float scaleVar = 0.88f + (float)rng.NextDouble() * 0.26f;
+            string glbPath = isManta ? mantaGlbs[i % mantaGlbs.Length] : turtleGlbs[i % turtleGlbs.Length];
+            var swGlb = GlbHelper.InstantiateNormalized(
+                glbPath,
+                targetSize: (isManta ? 0.55f : 0.48f) * scaleVar,
+                maxHorizontalSpan: (isManta ? 2.45f : 1.38f) * scaleVar,
+                castShadow: false,
+                hardenVisibility: true);
+            if (swGlb != null && swGlb.Meshes.Count > 0)
             {
-                // Sleek gliding manta ray with articulated flapping pectoral wings + whip tail
-                root.AddChild(new MeshInstance3D
+                root.AddChild(swGlb.Wrapper);
+                if (swGlb.AnimPlayer != null)
                 {
-                    Mesh = new SphereMesh { Radius = 0.55f, Height = 0.35f, RadialSegments = 8, Rings = 5 },
-                    Scale = new Vector3(1.1f, 0.32f, 1.85f),
-                    MaterialOverride = mantaMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                });
-                leftWing = new Node3D { Position = new Vector3(-0.35f, 0f, 0.05f) };
-                leftWing.AddChild(new MeshInstance3D
-                {
-                    Mesh = new PrismMesh { Size = new Vector3(1.65f, 0.09f, 1.35f) },
-                    Position = new Vector3(-0.68f, 0f, 0f),
-                    RotationDegrees = new Vector3(0f, 90f, 0f),
-                    MaterialOverride = mantaMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                });
-                rightWing = new Node3D { Position = new Vector3(0.35f, 0f, 0.05f) };
-                rightWing.AddChild(new MeshInstance3D
-                {
-                    Mesh = new PrismMesh { Size = new Vector3(1.65f, 0.09f, 1.35f) },
-                    Position = new Vector3(0.68f, 0f, 0f),
-                    RotationDegrees = new Vector3(0f, -90f, 0f),
-                    MaterialOverride = mantaMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                });
-                root.AddChild(leftWing);
-                root.AddChild(rightWing);
-                root.AddChild(new MeshInstance3D
-                {
-                    Mesh = new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.07f, Height = 1.9f, RadialSegments = 6 },
-                    Position = new Vector3(0f, 0f, -1.55f),
-                    RotationDegrees = new Vector3(90f, 0f, 0f),
-                    MaterialOverride = mantaMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                });
-            }
-            else
-            {
-                // Graceful sea turtle with domed carapace, head & paddling flippers
-                root.AddChild(new MeshInstance3D
-                {
-                    Mesh = new SphereMesh { Radius = 0.58f, Height = 0.55f, RadialSegments = 10, Rings = 6 },
-                    Scale = new Vector3(1.0f, 0.55f, 1.25f),
-                    MaterialOverride = turtleShellMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                });
-                root.AddChild(new MeshInstance3D
-                {
-                    Mesh = new SphereMesh { Radius = 0.20f, RadialSegments = 7, Rings = 5 },
-                    Position = new Vector3(0f, -0.02f, 0.78f),
-                    Scale = new Vector3(0.85f, 0.75f, 1.25f),
-                    MaterialOverride = turtleSkinMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                });
-                leftWing = new Node3D { Position = new Vector3(-0.46f, -0.04f, 0.30f) };
-                leftWing.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = new Vector3(0.65f, 0.07f, 0.26f) },
-                    Position = new Vector3(-0.28f, 0f, 0f),
-                    MaterialOverride = turtleSkinMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                });
-                rightWing = new Node3D { Position = new Vector3(0.46f, -0.04f, 0.30f) };
-                rightWing.AddChild(new MeshInstance3D
-                {
-                    Mesh = new BoxMesh { Size = new Vector3(0.65f, 0.07f, 0.26f) },
-                    Position = new Vector3(0.28f, 0f, 0f),
-                    MaterialOverride = turtleSkinMat,
-                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                });
-                root.AddChild(leftWing);
-                root.AddChild(rightWing);
+                    GlbHelper.PlayBestAnimation(swGlb.AnimPlayer, "swim");
+                    swGlb.AnimPlayer.SpeedScale = 0.88f + (float)rng.NextDouble() * 0.28f;
+                }
             }
 
             _swimmers.Add(new MarineSwimmer
             {
                 Root = root,
-                LeftWing = leftWing,
-                RightWing = rightWing,
+                LeftWing = null,
+                RightWing = null,
                 Center = center,
                 OrbitRx = isManta ? 6.5f + (float)rng.NextDouble() * 6.5f : 3.2f + (float)rng.NextDouble() * 3.8f,
                 OrbitRz = isManta ? 5.5f + (float)rng.NextDouble() * 5.5f : 2.8f + (float)rng.NextDouble() * 3.5f,
@@ -397,23 +332,34 @@ public partial class UnderwaterLifeRenderer : Node3D
         _nessieRoot = new Node3D { Name = "LochNessMonster", Visible = false };
         AddChild(_nessieRoot);
 
-        // 1) Prefer downloaded CC0 realistic Plesiosaur / Loch Ness web GLB if present!
-        const string webNessiePath = "res://assets/realistic_web/creatures/loch_ness.glb";
-        var webGlb = GlbHelper.InstantiateNormalized(
-            webNessiePath,
-            targetSize: 13.5f,
-            fitByMaxHorizontalSpan: true,
-            yawOffsetDeg: 0f,
-            yOffset: -1.8f,
-            castShadow: true,
-            hardenVisibility: true);
+        // 1) Load bundled CC0 rigged Plesiosaur / Loch Ness GLB (2,870 verts, 29 joints, 11 skeletal animations)
+        string[] nessieCandidatePaths =
+        [
+            "res://assets/realistic_web/creatures/loch_ness.glb",
+            "res://assets/models/creatures/loch_ness.glb",
+        ];
 
-        if (webGlb != null)
+        GlbHelper.NormalizedGlb? webGlb = null;
+        foreach (string candidatePath in nessieCandidatePaths)
+        {
+            webGlb = GlbHelper.InstantiateNormalized(
+                candidatePath,
+                targetSize: 13.5f,
+                fitByMaxHorizontalSpan: true,
+                yawOffsetDeg: 0f,
+                yOffset: -1.8f,
+                castShadow: true,
+                hardenVisibility: true);
+            if (webGlb != null && webGlb.Meshes.Count > 0)
+                break;
+        }
+
+        if (webGlb != null && webGlb.Meshes.Count > 0)
         {
             _nessieGlbHolder = webGlb.Wrapper;
             _nessieRoot.AddChild(webGlb.Wrapper);
             if (webGlb.AnimPlayer != null)
-                GlbHelper.PlayBestAnimation(webGlb.AnimPlayer, "walk");
+                GlbHelper.PlayBestAnimation(webGlb.AnimPlayer, "swim");
         }
         else
         {
@@ -593,19 +539,17 @@ public partial class UnderwaterLifeRenderer : Node3D
 
         Vector2 shipXZ = new((float)state.Ship.X, (float)state.Ship.Z);
 
-        // 1) Animate shimmering fish schools with autonomous school drift & hull-avoidance scattering
+        // 1) Animate 3D reef fish schools with autonomous school drift & hull-avoidance scattering
         for (int i = 0; i < FishCount; i++)
         {
             ref var f = ref _fish[i];
             f.OrbitAngle += f.Speed * dt;
             float r = f.OrbitRadius + Mathf.Sin(_time * 1.8f + f.Phase) * 0.45f;
-            // Autonomous figure-8 school drift across reefs and channels
             float driftX = Mathf.Sin(_time * 0.24f + (i % 16) * 0.7f) * 2.6f;
             float driftZ = Mathf.Cos(_time * 0.19f + (i % 16) * 0.7f) * 2.6f;
             float fx = f.Center.X + driftX + Mathf.Cos(f.OrbitAngle) * r;
             float fz = f.Center.Z + driftZ + Mathf.Sin(f.OrbitAngle) * r;
 
-            // Scatter away from the ship's hull if it passes over the school
             Vector2 deltaShip = new Vector2(fx, fz) - shipXZ;
             float distShip = deltaShip.Length();
             float evadeYaw = 0f;
@@ -622,9 +566,12 @@ public partial class UnderwaterLifeRenderer : Node3D
 
             float dirSign = f.Speed >= 0f ? 1f : -1f;
             float yaw = Mathf.Atan2(-Mathf.Sin(f.OrbitAngle) * dirSign, Mathf.Cos(f.OrbitAngle) * dirSign) + evadeYaw;
-            float wag = Mathf.Sin(_time * 11.5f + f.Phase) * 0.18f;
-            Basis b = Basis.FromEuler(new Vector3(Mathf.Pi * 0.5f, yaw + wag, 0f)).Scaled(new Vector3(f.Scale * 0.65f, f.Scale * 1.15f, f.Scale * 0.65f));
-            _fishMm.SetInstanceTransform(i, new Transform3D(b, new Vector3(fx, fy, fz)));
+            float wag = Mathf.Sin(_time * 9.5f + f.Phase) * 0.10f;
+            if (i < _fishNodes.Count)
+            {
+                _fishNodes[i].Position = new Vector3(fx, fy, fz);
+                _fishNodes[i].Rotation = new Vector3(Mathf.Cos(_time * 2.6f + f.Phase) * 0.08f, yaw + wag, 0f);
+            }
         }
 
         // 2) Animate gliding manta rays & sea turtles with hull avoidance

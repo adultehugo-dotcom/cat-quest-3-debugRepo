@@ -107,7 +107,7 @@ function Sync-AssetTree([string]$src, [string]$dst) {
     New-Item -ItemType Directory -Force -Path $dstClean | Out-Null
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & robocopy $srcClean $dstClean /E /R:3 /W:1 /XD aistudio /XF *.import *.md *.txt .gitkeep /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+    & robocopy $srcClean $dstClean /E /XO /R:3 /W:1 /XD aistudio /XF *.import *.md *.txt .gitkeep /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
     $rc = $LASTEXITCODE
     $ErrorActionPreference = $prevEap
     if ($rc -ge 8) {
@@ -149,7 +149,9 @@ function Extract-AssetsFromZip([string]$zipPath, [string]$dstDir) {
             if ($outParent -and -not (Test-Path $outParent)) {
                 New-Item -ItemType Directory -Force -Path $outParent | Out-Null
             }
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outFile, $true)
+            if (-not (Test-Path -LiteralPath $outFile)) {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outFile, $true)
+            }
             $extracted++
         }
         return ($extracted -gt 50 -and (Test-AssetsReady $dstDir))

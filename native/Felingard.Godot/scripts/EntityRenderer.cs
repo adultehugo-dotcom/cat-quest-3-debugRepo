@@ -1227,21 +1227,6 @@ public partial class EntityRenderer : Node3D
 
         if (e.TypeId == "boss_dragon_claw")
         {
-            // Build the bespoke, multi-jointed 3D articulated PBR Drak-Miaou Dragon-Griffe rig!
-            // Guarantees 100% visibility, majestic wing-flaps, glowing magma core, articulated jaws, and tail lash!
-            dragonRig = BuildArticulatedDragonBossRig(spec.TargetHeight);
-            root.AddChild(dragonRig.Root);
-            glb = new GlbHelper.NormalizedGlb
-            {
-                Wrapper = dragonRig.Root,
-                Pivot = dragonRig.Root,
-                AnimPlayer = null,
-                Meshes = dragonRig.AllMeshes,
-            };
-        }
-        else if (e.TypeId is "thorn_wolf" or "boss_sand_sphinx")
-        {
-            // Try loading GLB AND attach a 4-legged articulated quadruped rig if the GLB has no skeletal walk/gallop clips
             glb = GlbHelper.InstantiateNormalized(
                 spec.Path,
                 spec.TargetHeight,
@@ -1249,16 +1234,40 @@ public partial class EntityRenderer : Node3D
                 maxHorizontalSpan: spec.MaxSpan,
                 hardenVisibility: true);
 
-            bool hasActiveClips = glb?.AnimPlayer != null && glb.AnimPlayer.GetAnimationList().Length > 1;
-            if (glb != null && glb.Meshes.Count > 0 && hasActiveClips)
+            if (glb != null && glb.Meshes.Count > 0)
             {
                 GlbHelper.ApplyTintAndEmission(glb.Meshes, spec.Tint, spec.TintStrength, spec.Glow, spec.GlowEnergy);
                 root.AddChild(glb.Wrapper);
             }
             else
             {
-                if (glb != null && GodotObject.IsInstanceValid(glb.Wrapper))
-                    glb.Wrapper.QueueFree();
+                dragonRig = BuildArticulatedDragonBossRig(spec.TargetHeight);
+                root.AddChild(dragonRig.Root);
+                glb = new GlbHelper.NormalizedGlb
+                {
+                    Wrapper = dragonRig.Root,
+                    Pivot = dragonRig.Root,
+                    AnimPlayer = null,
+                    Meshes = dragonRig.AllMeshes,
+                };
+            }
+        }
+        else if (e.TypeId is "thorn_wolf" or "boss_sand_sphinx")
+        {
+            glb = GlbHelper.InstantiateNormalized(
+                spec.Path,
+                spec.TargetHeight,
+                yOffset: spec.YOffset,
+                maxHorizontalSpan: spec.MaxSpan,
+                hardenVisibility: true);
+
+            if (glb != null && glb.Meshes.Count > 0)
+            {
+                GlbHelper.ApplyTintAndEmission(glb.Meshes, spec.Tint, spec.TintStrength, spec.Glow, spec.GlowEnergy);
+                root.AddChild(glb.Wrapper);
+            }
+            else
+            {
                 bool isSphinx = e.TypeId == "boss_sand_sphinx";
                 quadrupedRig = BuildArticulatedQuadrupedRig(spec.TargetHeight, isSphinx);
                 root.AddChild(quadrupedRig.SpinePivot);
@@ -1282,7 +1291,12 @@ public partial class EntityRenderer : Node3D
 
             if (glb != null && glb.Meshes.Count > 0)
             {
-                GlbHelper.ApplyTintAndEmission(glb.Meshes, spec.Tint, spec.TintStrength, spec.Glow, spec.GlowEnergy);
+                // Subtle per-instance organic variation for non-boss enemies so groups never look cloned
+                float instanceTintJitter = e.IsBoss ? 0f : Mathf.Sin((float)e.SeedPhase * 3.7f) * 0.05f;
+                Color? variedTint = spec.Tint.HasValue
+                    ? spec.Tint.Value.Lightened(instanceTintJitter)
+                    : null;
+                GlbHelper.ApplyTintAndEmission(glb.Meshes, variedTint, spec.TintStrength, spec.Glow, spec.GlowEnergy);
                 root.AddChild(glb.Wrapper);
             }
             else
@@ -2201,22 +2215,22 @@ public partial class EntityRenderer : Node3D
     {
         "slime_yarn" => new("res://assets/models/external/enemy_slime_new.glb", 1.25f, 1.65f),
         "mouse_goblin" => new("res://assets/models/external/enemy_goblin_new.glb", 1.50f, 1.85f),
-        "thorn_wolf" => new("res://assets/models/external/enemy_wolf_new.glb", 1.52f, 2.20f, Color.FromHtml("#5c7c60"), 0.14f),
+        "thorn_wolf" => new("res://assets/models/characters/enemy_wolf.glb", 1.52f, 2.20f, Color.FromHtml("#5c7c60"), 0.14f),
         // Grounded skeleton with YOffset: -0.14f so feet rest squarely on Y=0
         "fishbone_skeleton" => new("res://assets/models/characters/enemy_skeleton_crossbow.glb", 2.00f, 2.10f, Color.FromHtml("#d6c8ff"), 0.16f, Color.FromHtml("#8e72ff"), 0.35f, YOffset: -0.14f),
         "frost_golem" => new("res://assets/models/external/enemy_ice_golem.glb", 2.35f, 2.65f, Color.FromHtml("#8be0ff"), 0.28f, Color.FromHtml("#38bdf8"), 0.45f),
         "mimic" => new("res://assets/models/external/enemy_mimic.glb", 1.34f, 2.08f),
-        "corsair_crab" => new("res://assets/models/characters/enemy_crab.glb", 1.32f, 1.95f, Color.FromHtml("#e64833"), 0.34f),
-        "swamp_toad" => new("res://assets/models/characters/enemy_slime_frog.glb", 1.50f, 1.95f, Color.FromHtml("#3eb85d"), 0.42f),
-        "dune_viper" => new("res://assets/models/characters/enemy_snake.glb", 1.48f, 2.15f, Color.FromHtml("#d9a438"), 0.36f),
-        "obsidian_spider" => new("res://assets/models/characters/enemy_spider.glb", 1.45f, 2.25f, Color.FromHtml("#3b2c4a"), 0.44f),
-        "lava_knight" => new("res://assets/models/characters/enemy_knight.glb", 2.25f, 2.40f, Color.FromHtml("#4d2222"), 0.52f, Color.FromHtml("#ff5a1f"), 0.65f),
+        "corsair_crab" => new("res://assets/models/characters/enemy_crab.glb", 1.32f, 1.95f, Color.FromHtml("#e64833"), 0.24f),
+        "swamp_toad" => new("res://assets/models/characters/enemy_slime_frog.glb", 1.50f, 1.95f, Color.FromHtml("#3eb85d"), 0.25f),
+        "dune_viper" => new("res://assets/models/characters/enemy_snake.glb", 1.48f, 2.15f, Color.FromHtml("#d9a438"), 0.22f),
+        "obsidian_spider" => new("res://assets/models/characters/enemy_spider.glb", 1.45f, 2.25f, Color.FromHtml("#3b2c4a"), 0.24f, Color.FromHtml("#ff5a1f"), 0.42f),
+        "lava_knight" => new("res://assets/models/characters/enemy_knight.glb", 2.25f, 2.40f, Color.FromHtml("#4d2222"), 0.28f, Color.FromHtml("#ff5a1f"), 0.65f),
         "boss_rat_king" => new("res://assets/models/external/boss_rat_king_new.glb", 3.10f, 3.60f, Color.FromHtml("#9f7aea"), 0.10f, Color.FromHtml("#9e66ff"), 0.40f),
-        "boss_corsair_captain" => new("res://assets/models/characters/enemy_shark.glb", 3.05f, 3.80f, Color.FromHtml("#2b6cb0"), 0.25f),
-        "boss_swamp_hydra" => new("res://assets/models/characters/enemy_snake.glb", 3.25f, 4.00f, Color.FromHtml("#2f855a"), 0.36f, Color.FromHtml("#4ade80"), 0.48f),
-        "boss_sand_sphinx" => new("res://assets/models/external/enemy_wolf_new.glb", 3.15f, 4.00f, Color.FromHtml("#e0a938"), 0.34f, Color.FromHtml("#f5b942"), 0.48f),
-        "boss_frost_colossus" => new("res://assets/models/external/enemy_ice_golem.glb", 3.25f, 3.65f, Color.FromHtml("#93c5fd"), 0.30f, Color.FromHtml("#38bdf8"), 0.62f),
-        "boss_dragon_claw" => new("res://assets/models/external/boss_dragon_new.glb", 4.15f, 5.20f, null, 0f, Color.FromHtml("#ff5a28"), 0.55f),
+        "boss_corsair_captain" => new("res://assets/models/characters/boss_corsair_captain.glb", 3.05f, 3.80f, Color.FromHtml("#7f1d1d"), 0.16f, Color.FromHtml("#f59e0b"), 0.28f),
+        "boss_swamp_hydra" => new("res://assets/models/characters/boss_swamp_hydra.glb", 3.35f, 4.35f, Color.FromHtml("#2f855a"), 0.22f, Color.FromHtml("#4ade80"), 0.48f),
+        "boss_sand_sphinx" => new("res://assets/models/characters/boss_sand_sphinx.glb", 3.20f, 4.25f, Color.FromHtml("#e0a938"), 0.18f, Color.FromHtml("#f5b942"), 0.48f),
+        "boss_frost_colossus" => new("res://assets/models/characters/boss_frost_colossus.glb", 3.45f, 3.90f, Color.FromHtml("#93c5fd"), 0.22f, Color.FromHtml("#38bdf8"), 0.62f),
+        "boss_dragon_claw" => new("res://assets/models/external/boss_dragon_new.glb", 4.25f, 5.40f, null, 0f, Color.FromHtml("#ff5a28"), 0.55f),
         _ => new("res://assets/models/external/enemy_slime_new.glb", Mathf.Clamp(s * 0.72f, 1.25f, 2.2f), 2.10f),
     };
 }

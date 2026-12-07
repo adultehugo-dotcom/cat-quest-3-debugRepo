@@ -969,6 +969,21 @@ public partial class WorldRenderer : Node3D
                     OmniRange = 9.5f,
                 };
                 glb.Wrapper.AddChild(warm);
+
+                var innkeeper = GlbHelper.InstantiateNormalized("res://assets/models/characters/npc_innkeeper.glb", 2.25f, hardenVisibility: true);
+                if (innkeeper != null)
+                {
+                    float ikX = (float)b.X - 2.35f;
+                    float ikZ = (float)b.Z + 3.15f;
+                    innkeeper.Wrapper.Position = new Vector3(ikX, GetOverworldGroundY(ikX, ikZ), ikZ);
+                    if (innkeeper.AnimPlayer != null)
+                    {
+                        GlbHelper.PlayBestAnimation(innkeeper.AnimPlayer, "idle");
+                        innkeeper.AnimPlayer.SpeedScale = 0.90f;
+                    }
+                    _overworldRoot.AddChild(innkeeper.Wrapper);
+                    _npcVisuals.Add((innkeeper.Wrapper, "innkeeper", innkeeper.Wrapper.Position));
+                }
             }
             else if (b.Kind == "forge")
             {
@@ -980,6 +995,21 @@ public partial class WorldRenderer : Node3D
                     OmniRange = 10.5f,
                 };
                 glb.Wrapper.AddChild(forgeGlow);
+
+                var blacksmith = GlbHelper.InstantiateNormalized("res://assets/models/characters/npc_forge.glb", 2.35f, hardenVisibility: true);
+                if (blacksmith != null)
+                {
+                    float bsX = (float)b.X + 2.35f;
+                    float bsZ = (float)b.Z + 3.05f;
+                    blacksmith.Wrapper.Position = new Vector3(bsX, GetOverworldGroundY(bsX, bsZ), bsZ);
+                    if (blacksmith.AnimPlayer != null)
+                    {
+                        GlbHelper.PlayBestAnimation(blacksmith.AnimPlayer, "idle");
+                        blacksmith.AnimPlayer.SpeedScale = 0.95f;
+                    }
+                    _overworldRoot.AddChild(blacksmith.Wrapper);
+                    _npcVisuals.Add((blacksmith.Wrapper, "forgeron_griffe", blacksmith.Wrapper.Position));
+                }
             }
             _overworldRoot.AddChild(glb.Wrapper);
         }
@@ -1269,17 +1299,24 @@ public partial class WorldRenderer : Node3D
         float y = GetOverworldGroundY((float)npc.X, (float)npc.Z);
         string path = npc.Id switch
         {
-            "mayor_moustache" => "res://assets/models/external/npc_start_mai.glb",
+            "mayor_moustache" => "res://assets/models/characters/npc_mayor.glb",
             "forgeron_griffe" => "res://assets/models/characters/npc_forge.glb",
             "innkeeper" => "res://assets/models/characters/npc_innkeeper.glb",
             _ => "res://assets/models/characters/npc_mayor.glb",
         };
-        float targetH = npc.Id == "mayor_moustache" ? 3.45f : 2.35f;
+        float targetH = npc.Id == "mayor_moustache" ? 2.55f : 2.35f;
 
         var root = new Node3D { Name = $"Npc_{npc.Id}", Position = new Vector3((float)npc.X, y, (float)npc.Z) };
-        var glb = GlbHelper.InstantiateNormalized(path, targetH);
+        var glb = GlbHelper.InstantiateNormalized(path, targetH, hardenVisibility: true);
         if (glb != null)
+        {
             root.AddChild(glb.Wrapper);
+            if (glb.AnimPlayer != null)
+            {
+                GlbHelper.PlayBestAnimation(glb.AnimPlayer, "idle");
+                glb.AnimPlayer.SpeedScale = 0.92f;
+            }
+        }
 
         var nameTag = new Label3D
         {

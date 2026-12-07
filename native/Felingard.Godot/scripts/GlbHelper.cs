@@ -666,18 +666,35 @@ public static class GlbHelper
         if (list.Length == 0) return null;
 
         string lower = desiredKeyword.ToLowerInvariant();
+
+        if (lower == "idle")
+        {
+            foreach (string name in list)
+            {
+                string nl = name.ToLowerInvariant();
+                if (nl.Equals("idle") || nl.EndsWith("|idle") || nl.Contains("idle_neutral") || nl.Contains("idle_sword") || nl.Contains("snake_idle") || nl.Contains("frog_idle") || nl.Contains("rat_idle") || nl.Contains("spider_idle"))
+                    return name;
+            }
+            foreach (string name in list)
+            {
+                string nl = name.ToLowerInvariant();
+                if (nl.Contains("idle") && !nl.Contains("gun"))
+                    return name;
+            }
+        }
+
         foreach (string name in list)
         {
             if (name.ToLowerInvariant().Contains(lower))
                 return name;
         }
 
-        if (lower == "walk")
+        if (lower is "walk" or "swim" or "fly" or "glide")
         {
             foreach (string name in list)
             {
                 string nl = name.ToLowerInvariant();
-                if (nl.Contains("run") || nl.Contains("gallop") || nl.Contains("jump") || nl.Contains("swim") || nl.Contains("move"))
+                if (nl.Contains("walk") || nl.Contains("swim") || nl.Contains("fly") || nl.Contains("run") || nl.Contains("gallop") || nl.Contains("jump") || nl.Contains("move"))
                     return name;
             }
         }
@@ -686,7 +703,16 @@ public static class GlbHelper
             foreach (string name in list)
             {
                 string nl = name.ToLowerInvariant();
-                if (nl.Contains("bite") || nl.Contains("slash") || nl.Contains("hit") || nl.Contains("punch") || nl.Contains("claw") || nl.Contains("roar"))
+                if (nl.Contains("sword_slash") || nl.Contains("attack") || nl.Contains("bite") || nl.Contains("slash") || nl.Contains("headbutt") || nl.Contains("punch") || nl.Contains("claw") || nl.Contains("roar"))
+                    return name;
+            }
+        }
+        else if (lower == "hit")
+        {
+            foreach (string name in list)
+            {
+                string nl = name.ToLowerInvariant();
+                if (nl.Contains("hit") || nl.Contains("hurt") || nl.Contains("react") || nl.Contains("damage"))
                     return name;
             }
         }
